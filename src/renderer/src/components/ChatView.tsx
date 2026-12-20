@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronLeft, Send, Square, Wrench } from 'lucide-react'
+import { ChevronDown, ChevronLeft, Play, Send, Square, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import type { HarnessEvent, SessionEvent } from '../types'
 
@@ -152,6 +152,15 @@ export function ChatView({
   const [input, setInput] = useState('')
   const bottomRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => buildTimeline(events), [events])
+  const canContinue = useMemo(() => {
+    if (running || !hasProvider || events.length === 0) return false
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i]
+      if (ev.type === 'turn/failed' || ev.type === 'turn/aborted') return true
+      if (ev.type === 'turn/completed') return ev.reachedMaxSteps === true
+    }
+    return false
+  }, [events, running, hasProvider])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -223,6 +232,17 @@ export function ChatView({
           {running && liveTools.map((t) => <ToolCard key={`live-${t.callId}`} tool={t} />)}
           {running && streamText && <div className="msg msg-assistant">{streamText}</div>}
           {running && statusNote && <div className="status-banner">{statusNote}</div>}
+          {canContinue && (
+            <div style={{ display: 'flex', justifyContent: 'flex-start', paddingTop: 4 }}>
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => onSend('كمل من وين وقفت، تحقّق من آخر خطوة وأكمل المهمة حتى النهاية.')}
+              >
+                <Play size={13} />
+                كمل من وين وقفت
+              </button>
+            </div>
+          )}
           <div ref={bottomRef} />
         </div>
       </div>

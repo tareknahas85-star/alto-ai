@@ -38,6 +38,10 @@ export function findBalancedCutPoints(messages: LoopMessage[]): number[] {
 }
 
 function defaultSummarize(slice: LoopMessage[]): string {
+  const firstUser = slice.find(
+    (msg): msg is Extract<LoopMessage, { role: 'user' }> =>
+      msg.role === 'user' && !msg.content.startsWith('[CONTEXT COMPACTION CHECKPOINT]')
+  )
   const lines: string[] = []
   for (const msg of slice) {
     if (msg.role === 'user') {
@@ -49,7 +53,13 @@ function defaultSummarize(slice: LoopMessage[]): string {
       lines.push(`Tool(${msg.name}): ${msg.content.replace(/\s+/g, ' ').slice(0, 140)}`)
     }
   }
-  return lines.slice(-24).join('\n').slice(0, 4000) || 'Earlier conversation history summarized.'
+  const parts: string[] = []
+  if (firstUser) {
+    parts.push(`Original Task: ${firstUser.content.replace(/\s+/g, ' ').slice(0, 900)}`)
+  }
+  const recent = lines.slice(-24).join('\n').slice(0, 3000)
+  if (recent) parts.push(recent)
+  return parts.join('\n\n').slice(0, 4000) || 'Earlier conversation history summarized.'
 }
 
 export interface CompactOptions {

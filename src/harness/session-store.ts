@@ -50,6 +50,7 @@ export type SessionEventPayload =
       provider: string
       steps: number
       durationMs: number
+      reachedMaxSteps?: boolean
     }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }
   | { type: 'turn/aborted'; turnId: string }

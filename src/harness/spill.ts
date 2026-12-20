@@ -78,11 +78,13 @@ export async function retainOrSpill(
   const written = await writeAtomicVerified(opts.spillDir, finalPath, text)
 
   const noticeTemplate = (omitted: number): string =>
-    `\n\n[... omitted ${omitted} bytes. Full output saved at: ${finalPath} (sha256: ${written.sha256}) ...]\n\n`
+    `\n\n[... omitted ${omitted} bytes. Full output saved at: ${finalPath} (sha256: ${written.sha256}). Use read_spill with this path & sha256 if you need the omitted middle ...]\n\n`
   const reserve = noticeTemplate(totalBytes).length
   const budget = Math.max(0, maxInlineChars - reserve)
-  const head = safeSliceHead(text, Math.ceil(budget / 2))
-  const tail = safeSliceTail(text, Math.floor(budget / 2))
+  const headBudget = Math.floor(budget * 0.35)
+  const tailBudget = budget - headBudget
+  const head = safeSliceHead(text, headBudget)
+  const tail = safeSliceTail(text, tailBudget)
   const retainedBytes = Buffer.byteLength(head, 'utf8') + Buffer.byteLength(tail, 'utf8')
   const omittedBytes = Math.max(0, totalBytes - retainedBytes)
 

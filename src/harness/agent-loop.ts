@@ -24,7 +24,15 @@ export type HarnessEvent =
   | { type: 'provider/fallback'; from: string; to: string; code: LlmErrorCode; reason: string }
   | { type: 'compaction/applied'; summary: string; keptFromSeq: number }
   | { type: 'inbox/claimed'; text: string }
-  | { type: 'turn/completed'; turnId: string; model: string; provider: string; steps: number; durationMs: number }
+  | {
+      type: 'turn/completed'
+      turnId: string
+      model: string
+      provider: string
+      steps: number
+      durationMs: number
+      reachedMaxSteps?: boolean
+    }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }
   | { type: 'turn/aborted'; turnId: string }
 
@@ -122,10 +130,10 @@ export class AgentLoop {
     this.router = opts.router
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
-      'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language (Arabic if the user writes in Arabic, keeping technical terms and filenames in English). Never claim something succeeded without tool evidence.'
-    this.maxSteps = opts.maxSteps ?? 30
-    this.maxContextChars = opts.maxContextChars ?? 48_000
-    this.keepRecentChars = opts.keepRecentChars ?? 16_000
+      'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language (Arabic if the user writes in Arabic, keeping technical terms and filenames in English). Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
+    this.maxSteps = opts.maxSteps ?? 40
+    this.maxContextChars = opts.maxContextChars ?? 160_000
+    this.keepRecentChars = opts.keepRecentChars ?? 48_000
     this.onEvent = opts.onEvent
   }
 
@@ -366,13 +374,26 @@ export class AgentLoop {
         }
       }
 
+      const limitText =
+        finalText.trim() ||
+        `⏸ وصلت إلى الحد الأقصى للخطوات (${this.maxSteps} خطوة) قبل إنهاء المهمة بالكامل. اضغط على «كمل من وين وقفت» للمتابعة من آخر نقطة محفوظة في الجلسة.`
+      this.sessions.append(sessionId, {
+        type: 'assistant/message',
+        turnId,
+        text: limitText,
+        model: lastModel,
+        provider: lastProvider,
+        finishReason: 'max_steps'
+      })
+      const durationMs = Date.now() - startedAt
       this.sessions.append(sessionId, {
         type: 'turn/completed',
         turnId,
         model: lastModel,
         provider: lastProvider,
         steps: this.maxSteps,
-        durationMs: Date.now() - startedAt
+        durationMs,
+        reachedMaxSteps: true
       })
       this.emit(sessionId, {
         type: 'turn/completed',
@@ -380,11 +401,12 @@ export class AgentLoop {
         model: lastModel,
         provider: lastProvider,
         steps: this.maxSteps,
-        durationMs: Date.now() - startedAt
+        durationMs,
+        reachedMaxSteps: true
       })
       return {
         turnId,
-        text: finalText || `Reached max steps (${this.maxSteps}) before completing the task.`,
+        text: limitText,
         model: lastModel,
         provider: lastProvider,
         steps: this.maxSteps,

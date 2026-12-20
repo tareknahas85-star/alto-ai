@@ -568,3 +568,67 @@ test('gemini thought_signature: streaming, non-streaming, unsigned fallback, str
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('v0.1.2: maxSteps persists handoff message, compaction preserves original task, spill biases tail', async () => {
+  // 1) maxSteps persists assistant/message and turn/completed.reachedMaxSteps === true
+  const root = tmp('ac-v012-')
+  try {
+    const sessions = new SessionStore(root)
+    const tools = new ToolRegistry()
+    registerCoreTools(tools)
+    const router = new ProviderRouter()
+    const loop = new AgentLoop({ sessions, tools, router, maxSteps: 2 })
+    const s = sessions.createSession({ title: 'maxsteps' })
+    const alwaysTool = mockAdapter('loop', async () => ({
+      text: '',
+      toolCalls: [{ id: `call_${Math.random().toString(36).slice(2)}`, name: 'echo_time', arguments: '{}' }],
+      model: 'm1',
+      provider: 'loop'
+    }))
+
+    const res = await loop.runTurn({
+      sessionId: s.id,
+      userText: 'keep calling',
+      candidates: [{ providerId: 'loop', model: 'm1', adapter: alwaysTool }]
+    })
+    assert.ok(res.text.includes('الحد الأقصى للخطوات'))
+    const { events } = sessions.readEvents(s.id)
+    const lastAssistant = [...events].reverse().find((e) => e.type === 'assistant/message')
+    assert.ok(lastAssistant && lastAssistant.type === 'assistant/message')
+    assert.ok(lastAssistant.text.includes('الحد الأقصى للخطوات'))
+    const completed = [...events].reverse().find((e) => e.type === 'turn/completed')
+    assert.ok(completed && completed.type === 'turn/completed')
+    assert.equal(completed.reachedMaxSteps, true)
+
+    // 2) compactMessages preserves Original Task in summary
+    const messages: LoopMessage[] = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'Build TaskPulse with GET /api/stats and dark mode' },
+      { role: 'assistant', content: 'A'.repeat(400) },
+      { role: 'user', content: 'step 2' },
+      { role: 'assistant', content: 'B'.repeat(400) },
+      { role: 'user', content: 'step 3' },
+      { role: 'assistant', content: 'C'.repeat(400) }
+    ]
+    const compacted = await compactMessages(messages, { maxChars: 600, keepRecentChars: 200 })
+    assert.equal(compacted.compacted, true)
+    assert.ok(compacted.summary?.includes('Original Task:'))
+    assert.ok(compacted.summary?.includes('Build TaskPulse with GET /api/stats and dark mode'))
+
+    // 3) retainOrSpill mentions read_spill and keeps more tail than head
+    const payload = `${'H'.repeat(5000)}${'T'.repeat(5000)}`
+    const spilled = await retainOrSpill(payload, {
+      maxInlineChars: 1000,
+      spillDir: path.join(root, 'spills'),
+      callId: 'c1',
+      toolName: 'shell_exec'
+    })
+    assert.equal(spilled.spilled, true)
+    assert.ok(spilled.text.includes('read_spill'))
+    const [headPart, tailPart] = spilled.text.split('[... omitted ')
+    const afterNotice = tailPart.split('...]\n\n')[1] ?? ''
+    assert.ok(afterNotice.length > headPart.length, `expected tail (${afterNotice.length}) > head (${headPart.length})`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -77,6 +77,7 @@ export interface SessionEvent {
   spilledPath?: string
   durationMs?: number
   steps?: number
+  reachedMaxSteps?: boolean
   code?: string
   message?: string
   summary?: string
@@ -102,7 +103,15 @@ export type HarnessEvent =
   | { type: 'provider/fallback'; from: string; to: string; code: string; reason: string }
   | { type: 'compaction/applied'; summary: string; keptFromSeq: number }
   | { type: 'inbox/claimed'; text: string }
-  | { type: 'turn/completed'; turnId: string; model: string; provider: string; steps: number; durationMs: number }
+  | {
+      type: 'turn/completed'
+      turnId: string
+      model: string
+      provider: string
+      steps: number
+      durationMs: number
+      reachedMaxSteps?: boolean
+    }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }
   | { type: 'turn/aborted'; turnId: string }
 
