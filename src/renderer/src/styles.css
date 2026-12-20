@@ -360,4 +360,13 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: var(--bg); 
 .field input.ltr { direction: ltr; text-align: left; }
 .field input:focus { border-color: var(--primary); }
 .test-ok { color: var(--ok); font-size: 12px; }
-.test-err { color: var(--danger); font-size: 12px; }
+.test-err {
+  color: var(--danger);
+  font-size: 12px;
+  direction: ltr;
+  text-align: left;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 200px;
+}

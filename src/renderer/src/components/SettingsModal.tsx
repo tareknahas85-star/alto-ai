@@ -235,8 +235,8 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10, width: '100%' }}>
                       <button className="btn btn-sm" disabled={testing[p.id]} onClick={() => void runTest(p)}>
                         {testing[p.id] ? 'جاري الفحص...' : 'فحص الاتصال'}
                       </button>
@@ -246,8 +246,11 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                             <CheckCircle2 size={14} /> متصل ({tr.latencyMs}ms){tr.reply ? ` — "${tr.reply}"` : ''}
                           </span>
                         ) : (
-                          <span className="test-err" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                            <XCircle size={14} /> {tr.status ? `${tr.status} ` : ''}{tr.code ?? ''} {tr.error ?? 'فشل الاتصال'}
+                          <span className="test-err" style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
+                            <XCircle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                            <span>
+                              {tr.status ? `${tr.status} ` : ''}{tr.code ?? ''} {tr.error ?? 'فشل الاتصال'}
+                            </span>
                           </span>
                         ))}
                     </div>

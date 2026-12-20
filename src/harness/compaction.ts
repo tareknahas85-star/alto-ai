@@ -2,12 +2,13 @@ export interface LoopToolCall {
   id: string
   name: string
   arguments: string
+  extraContent?: Record<string, unknown>
 }
 
 export type LoopMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string }
-  | { role: 'assistant'; content: string; toolCalls?: LoopToolCall[] }
+  | { role: 'assistant'; content: string; reasoning?: string; toolCalls?: LoopToolCall[] }
   | { role: 'tool'; toolCallId: string; name: string; content: string }
 
 export function estimateMessageChars(msg: LoopMessage): number {

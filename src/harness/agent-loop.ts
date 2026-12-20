@@ -94,6 +94,7 @@ function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string)
       messages.push({
         role: 'assistant',
         content: ev.text,
+        ...(ev.reasoning ? { reasoning: ev.reasoning } : {}),
         ...(ev.toolCalls?.length ? { toolCalls: ev.toolCalls } : {})
       })
     } else if (ev.type === 'tool/result') {
@@ -270,6 +271,7 @@ export class AgentLoop {
         messages.push({
           role: 'assistant',
           content: response.text,
+          ...(response.reasoning ? { reasoning: response.reasoning } : {}),
           ...(response.toolCalls.length > 0 ? { toolCalls: response.toolCalls } : {})
         })
 

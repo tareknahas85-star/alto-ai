@@ -11,6 +11,7 @@ export interface SessionToolCallRef {
   id: string
   name: string
   arguments: string
+  extraContent?: Record<string, unknown>
 }
 
 export type SessionEventPayload =

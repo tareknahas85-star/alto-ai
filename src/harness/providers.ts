@@ -34,7 +34,7 @@ export const PROVIDER_PRESETS: Record<ProviderPreset, { label: string; baseURL: 
   gemini: {
     label: 'Gemini',
     baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     needsKey: true
   },
   ollama: {
@@ -97,9 +97,49 @@ export interface LlmProviderAdapter {
   complete(req: LlmCompletionRequest, signal?: AbortSignal): Promise<LlmCompletionResponse>
 }
 
+function isGeminiEndpoint(baseURL?: string, model?: string): boolean {
+  return (
+    /generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com/i.test(baseURL ?? '') ||
+    (model ?? '').toLowerCase().startsWith('gemini-')
+  )
+}
+
+function isStrictOpenAIOrAnthropic(baseURL?: string): boolean {
+  return !baseURL || /api\.openai\.com|api\.anthropic\.com/i.test(baseURL)
+}
+
+function isDeepSeekEndpoint(baseURL?: string, model?: string): boolean {
+  return /api\.deepseek\.com/i.test(baseURL ?? '') || /deepseek-reasoner/i.test(model ?? '')
+}
+
+function mergeExtraContent(
+  prev: Record<string, unknown> | undefined,
+  next: Record<string, unknown>
+): Record<string, unknown> {
+  if (!prev) return { ...next }
+  const merged: Record<string, unknown> = { ...prev }
+  for (const [key, value] of Object.entries(next)) {
+    const prevVal = merged[key]
+    if (
+      prevVal &&
+      typeof prevVal === 'object' &&
+      !Array.isArray(prevVal) &&
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value)
+    ) {
+      merged[key] = mergeExtraContent(prevVal as Record<string, unknown>, value as Record<string, unknown>)
+    } else {
+      merged[key] = value
+    }
+  }
+  return merged
+}
+
 function toOpenAIMessages(
   messages: LoopMessage[],
-  systemRole: boolean
+  systemRole: boolean,
+  endpointOpts?: { baseURL?: string; model?: string }
 ): OpenAI.Chat.ChatCompletionMessageParam[] {
   let working = messages
   if (!systemRole) {
@@ -121,20 +161,37 @@ function toOpenAIMessages(
     }
   }
 
+  const gemini = isGeminiEndpoint(endpointOpts?.baseURL, endpointOpts?.model)
+  const strict = isStrictOpenAIOrAnthropic(endpointOpts?.baseURL)
+  const deepseek = isDeepSeekEndpoint(endpointOpts?.baseURL, endpointOpts?.model)
+
   return working.map((m): OpenAI.Chat.ChatCompletionMessageParam => {
     if (m.role === 'system') return { role: 'system', content: m.content }
     if (m.role === 'user') return { role: 'user', content: m.content }
     if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId, content: m.content }
     if (m.toolCalls?.length) {
-      return {
+      const hasAnyExtra = m.toolCalls.some((tc) => Boolean(tc.extraContent))
+      const assistantMsg: Record<string, unknown> = {
         role: 'assistant',
         content: m.content || null,
-        tool_calls: m.toolCalls.map((tc) => ({
-          id: tc.id,
-          type: 'function' as const,
-          function: { name: tc.name, arguments: tc.arguments }
-        }))
+        tool_calls: m.toolCalls.map((tc, idx) => {
+          const out: Record<string, unknown> = {
+            id: tc.id,
+            type: 'function' as const,
+            function: { name: tc.name, arguments: tc.arguments }
+          }
+          if (tc.extraContent && !strict) {
+            out.extra_content = tc.extraContent
+          } else if (gemini && !hasAnyExtra && idx === 0) {
+            out.extra_content = { google: { thought_signature: 'skip_thought_signature_validator' } }
+          }
+          return out
+        })
       }
+      if (m.reasoning && deepseek) {
+        assistantMsg.reasoning_content = m.reasoning
+      }
+      return assistantMsg as unknown as OpenAI.Chat.ChatCompletionMessageParam
     }
     return { role: 'assistant', content: m.content }
   })
@@ -154,11 +211,13 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
   readonly id: string
   readonly name: string
   readonly capabilities: ProviderCapabilities
+  private readonly baseURL?: string
   private readonly client: OpenAI
 
   constructor(opts: OpenAICompatAdapterOptions) {
     this.id = opts.id
     this.name = opts.name
+    this.baseURL = opts.baseURL
     this.capabilities = {
       nativeTools: opts.capabilities?.nativeTools ?? true,
       streaming: opts.capabilities?.streaming ?? true,
@@ -176,7 +235,10 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
   }
 
   async complete(req: LlmCompletionRequest, signal?: AbortSignal): Promise<LlmCompletionResponse> {
-    const messages = toOpenAIMessages(req.messages, this.capabilities.systemRole)
+    const messages = toOpenAIMessages(req.messages, this.capabilities.systemRole, {
+      baseURL: this.baseURL,
+      model: req.model
+    })
     const tools: OpenAI.Chat.ChatCompletionTool[] | undefined =
       this.capabilities.nativeTools && req.tools?.length
         ? req.tools.map((t) => ({
@@ -206,9 +268,13 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
 
         let text = ''
         let reasoning = ''
+        let deltaExtraContent: Record<string, unknown> | undefined
         let finishReason: string | undefined
         let usage: { promptTokens: number; completionTokens: number } | undefined
-        const toolAccum = new Map<number, { id: string; name: string; arguments: string }>()
+        const toolAccum = new Map<
+          number,
+          { id: string; name: string; arguments: string; extraContent?: Record<string, unknown> }
+        >()
 
         for await (const chunk of stream) {
           const choice = chunk.choices?.[0]
@@ -217,10 +283,12 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
             | {
                 content?: string | null
                 reasoning_content?: string | null
+                extra_content?: Record<string, unknown>
                 tool_calls?: Array<{
                   index?: number
                   id?: string
                   function?: { name?: string; arguments?: string }
+                  extra_content?: Record<string, unknown>
                 }>
               }
             | undefined
@@ -230,6 +298,9 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
             req.onDelta?.(delta.content)
           }
           if (delta?.reasoning_content) reasoning += delta.reasoning_content
+          if (delta?.extra_content && typeof delta.extra_content === 'object') {
+            deltaExtraContent = mergeExtraContent(deltaExtraContent, delta.extra_content)
+          }
           if (delta?.tool_calls?.length) {
             for (const tc of delta.tool_calls) {
               const idx = tc.index ?? 0
@@ -237,6 +308,9 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
               if (tc.id) prev.id = tc.id
               if (tc.function?.name) prev.name += tc.function.name
               if (tc.function?.arguments) prev.arguments += tc.function.arguments
+              if (tc.extra_content && typeof tc.extra_content === 'object') {
+                prev.extraContent = mergeExtraContent(prev.extraContent, tc.extra_content)
+              }
               toolAccum.set(idx, prev)
             }
           }
@@ -248,7 +322,17 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
           }
         }
 
-        const toolCalls: LoopToolCall[] = [...toolAccum.entries()].sort(([a], [b]) => a - b).map(([, v]) => v)
+        const toolCalls: LoopToolCall[] = [...toolAccum.entries()]
+          .sort(([a], [b]) => a - b)
+          .map(([, v]) => ({
+            id: v.id,
+            name: v.name,
+            arguments: v.arguments,
+            ...(v.extraContent ? { extraContent: v.extraContent } : {})
+          }))
+        if (deltaExtraContent && toolCalls.length > 0 && !toolCalls[0].extraContent) {
+          toolCalls[0].extraContent = deltaExtraContent
+        }
         if (!text.trim() && toolCalls.length === 0) {
           throw new HarnessError('EMPTY_RESPONSE', `Empty streamed response from ${this.id}:${req.model}`, {
             provider: this.id
@@ -278,10 +362,20 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
       const choice = completion.choices?.[0]
       const msg = choice?.message
       const text = typeof msg?.content === 'string' ? msg.content : ''
+      const reasoningRaw = (msg as { reasoning_content?: string | null } | undefined)?.reasoning_content
+      const reasoning = typeof reasoningRaw === 'string' && reasoningRaw ? reasoningRaw : undefined
       if (text) req.onDelta?.(text)
       const toolCalls: LoopToolCall[] = (msg?.tool_calls ?? [])
         .filter((tc): tc is Extract<typeof tc, { type: 'function' }> => tc.type === 'function')
-        .map((tc) => ({ id: tc.id, name: tc.function.name, arguments: tc.function.arguments }))
+        .map((tc) => {
+          const extra = (tc as { extra_content?: Record<string, unknown> }).extra_content
+          return {
+            id: tc.id,
+            name: tc.function.name,
+            arguments: tc.function.arguments,
+            ...(extra && typeof extra === 'object' ? { extraContent: extra } : {})
+          }
+        })
 
       if (!text.trim() && toolCalls.length === 0) {
         throw new HarnessError('EMPTY_RESPONSE', `Empty response from ${this.id}:${req.model}`, {
@@ -290,6 +384,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
       }
       return {
         text,
+        ...(reasoning ? { reasoning } : {}),
         toolCalls,
         finishReason: choice?.finish_reason ?? undefined,
         usage: completion.usage
@@ -616,7 +711,7 @@ export async function testProviderProfile(
       latencyMs: Date.now() - started,
       code: classified.code,
       status: classified.status,
-      error: classified.message.slice(0, 260)
+      error: classified.message.slice(0, 420)
     }
   }
 }

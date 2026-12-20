@@ -9,6 +9,7 @@ import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../sr
 import { compactMessages, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import {
+  OpenAICompatAdapter,
   ProviderRouter,
   type LlmCompletionRequest,
   type LlmCompletionResponse,
@@ -368,6 +369,202 @@ test('server: auth, CORS preflight, session CRUD, config status zero-leak, and l
     assert.equal((await fetch(`${started.url}/v1/sessions/${created.session.id}`, { method: 'DELETE', headers })).status, 200)
   } finally {
     await server.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('gemini thought_signature: streaming, non-streaming, unsigned fallback, strict strip, JSONL round-trip', async () => {
+  const capturedStream: Array<Record<string, unknown>> = []
+  const streamClient = {
+    chat: {
+      completions: {
+        create: async (body: Record<string, unknown>) => {
+          capturedStream.push(body)
+          if (capturedStream.length === 1) {
+            return (async function* () {
+              yield {
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_g1',
+                          function: { name: 'fs_list', arguments: '{"path":"' },
+                          extra_content: { google: { thought_signature: 'sig_abc123' } }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+              yield {
+                choices: [
+                  {
+                    finish_reason: 'tool_calls',
+                    delta: {
+                      tool_calls: [{ index: 0, function: { arguments: '."}' } }]
+                    }
+                  }
+                ]
+              }
+            })()
+          }
+          return (async function* () {
+            yield { choices: [{ finish_reason: 'stop', delta: { content: 'done' } }] }
+          })()
+        }
+      }
+    }
+  } as unknown as ConstructorParameters<typeof OpenAICompatAdapter>[0]['client']
+
+  const geminiStream = new OpenAICompatAdapter({
+    id: 'gem-stream',
+    name: 'Gemini Stream',
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: 'fake',
+    capabilities: { streaming: true, nativeTools: true, systemRole: true },
+    client: streamClient
+  })
+
+  const r1 = await geminiStream.complete({
+    model: 'gemini-3.5-flash-lite',
+    messages: [{ role: 'user', content: 'list' }]
+  })
+  assert.equal(r1.toolCalls.length, 1)
+  assert.deepEqual(r1.toolCalls[0].extraContent, { google: { thought_signature: 'sig_abc123' } })
+
+  const r2 = await geminiStream.complete({
+    model: 'gemini-3.5-flash-lite',
+    messages: [
+      { role: 'user', content: 'list' },
+      { role: 'assistant', content: '', toolCalls: r1.toolCalls },
+      { role: 'tool', toolCallId: 'call_g1', name: 'fs_list', content: 'ok' }
+    ]
+  })
+  assert.equal(r2.text, 'done')
+  const sentMsgs = capturedStream[1].messages as Array<{ role: string; tool_calls?: Array<{ extra_content?: { google?: { thought_signature?: string } } }> }>
+  const sentAssistant = sentMsgs.find((m) => m.role === 'assistant')
+  assert.equal(sentAssistant?.tool_calls?.[0]?.extra_content?.google?.thought_signature, 'sig_abc123')
+
+  // Non-streaming captures extra_content and reasoning_content
+  const nonStreamClient = {
+    chat: {
+      completions: {
+        create: async () => ({
+          choices: [
+            {
+              finish_reason: 'tool_calls',
+              message: {
+                content: '',
+                reasoning_content: 'thinking...',
+                tool_calls: [
+                  {
+                    id: 'call_ns1',
+                    type: 'function',
+                    function: { name: 'fs_list', arguments: '{}' },
+                    extra_content: { google: { thought_signature: 'sig_ns_99' } }
+                  }
+                ]
+              }
+            }
+          ]
+        })
+      }
+    }
+  } as unknown as ConstructorParameters<typeof OpenAICompatAdapter>[0]['client']
+
+  const geminiNonStream = new OpenAICompatAdapter({
+    id: 'gem-ns',
+    name: 'Gemini NS',
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: 'fake',
+    capabilities: { streaming: false, nativeTools: true, systemRole: true },
+    client: nonStreamClient
+  })
+  const rns = await geminiNonStream.complete({
+    model: 'gemini-3.5-flash-lite',
+    messages: [{ role: 'user', content: 'list' }]
+  })
+  assert.equal(rns.reasoning, 'thinking...')
+  assert.deepEqual(rns.toolCalls[0].extraContent, { google: { thought_signature: 'sig_ns_99' } })
+
+  // Unsigned historical toolCalls -> skip_thought_signature_validator on Gemini, stripped on OpenAI
+  const unsignedCalls = [{ id: 'call_old', name: 'fs_list', arguments: '{}' }]
+  const signedCalls = [{ id: 'call_sig', name: 'fs_list', arguments: '{}', extraContent: { google: { thought_signature: 'sig_x' } } }]
+
+  const capturedUnsigned: Array<Record<string, unknown>> = []
+  const captureClient = {
+    chat: {
+      completions: {
+        create: async (body: Record<string, unknown>) => {
+          capturedUnsigned.push(body)
+          return { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }
+        }
+      }
+    }
+  } as unknown as ConstructorParameters<typeof OpenAICompatAdapter>[0]['client']
+
+  const gemFallback = new OpenAICompatAdapter({
+    id: 'gem-fb',
+    name: 'Gemini FB',
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: 'fake',
+    capabilities: { streaming: false, nativeTools: true, systemRole: true },
+    client: captureClient
+  })
+  await gemFallback.complete({
+    model: 'gemini-3.5-flash-lite',
+    messages: [
+      { role: 'user', content: 'old' },
+      { role: 'assistant', content: '', toolCalls: unsignedCalls },
+      { role: 'tool', toolCallId: 'call_old', name: 'fs_list', content: 'ok' }
+    ]
+  })
+  const gemSent = (capturedUnsigned[0].messages as Array<{ role: string; tool_calls?: Array<{ extra_content?: { google?: { thought_signature?: string } } }> }>).find(
+    (m) => m.role === 'assistant'
+  )
+  assert.equal(gemSent?.tool_calls?.[0]?.extra_content?.google?.thought_signature, 'skip_thought_signature_validator')
+
+  const openaiStrict = new OpenAICompatAdapter({
+    id: 'oai',
+    name: 'OpenAI',
+    baseURL: 'https://api.openai.com/v1',
+    apiKey: 'fake',
+    capabilities: { streaming: false, nativeTools: true, systemRole: true },
+    client: captureClient
+  })
+  await openaiStrict.complete({
+    model: 'gpt-4.1',
+    messages: [
+      { role: 'user', content: 'x' },
+      { role: 'assistant', content: '', toolCalls: signedCalls },
+      { role: 'tool', toolCallId: 'call_sig', name: 'fs_list', content: 'ok' }
+    ]
+  })
+  const oaiSent = (capturedUnsigned[1].messages as Array<{ role: string; tool_calls?: Array<{ extra_content?: unknown }> }>).find(
+    (m) => m.role === 'assistant'
+  )
+  assert.equal(oaiSent?.tool_calls?.[0]?.extra_content, undefined)
+
+  // SessionStore JSONL round-trip preserves extraContent
+  const root = tmp('ac-sig-')
+  try {
+    const store = new SessionStore(root)
+    const s = store.createSession({ title: 'sig' })
+    store.append(s.id, {
+      type: 'assistant/message',
+      turnId: 't1',
+      text: '',
+      toolCalls: signedCalls,
+      model: 'gemini-3.5-flash-lite',
+      provider: 'gem'
+    })
+    const { events } = store.readEvents(s.id)
+    const am = events.find((e) => e.type === 'assistant/message')
+    assert.ok(am && am.type === 'assistant/message')
+    assert.deepEqual(am.toolCalls?.[0]?.extraContent, { google: { thought_signature: 'sig_x' } })
+  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
