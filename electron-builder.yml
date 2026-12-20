@@ -1,0 +1,22 @@
+appId: com.tareknahas.altoclean
+productName: Alto Clean
+directories:
+  buildResources: resources
+  output: release
+files:
+  - out/**
+  - package.json
+  - resources/**
+win:
+  executableName: alto-clean
+  target:
+    - nsis
+  icon: resources/icon.png
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: Alto-Clean-${version}-setup.${ext}
+  shortcutName: Alto Clean
+  uninstallDisplayName: Alto Clean
+  createDesktopShortcut: always
+npmRebuild: false

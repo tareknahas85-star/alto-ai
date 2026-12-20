@@ -1,0 +1,415 @@
+import { randomUUID } from 'node:crypto'
+import { compactMessages, type LoopMessage } from './compaction'
+import { classifyError, HarnessError, type LlmErrorCode } from './errors'
+import type { ProviderCandidate, ProviderRouter } from './providers'
+import type { SessionEvent, SessionStore } from './session-store'
+import type { ToolRegistry } from './tools'
+
+export type HarnessEvent =
+  | { type: 'turn/started'; turnId: string }
+  | { type: 'stream/delta'; turnId: string; delta: string }
+  | { type: 'tool/start'; turnId: string; callId: string; name: string; argsPreview: string }
+  | {
+      type: 'tool/end'
+      turnId: string
+      callId: string
+      name: string
+      isError: boolean
+      errorCode?: string
+      durationMs: number
+      outputPreview: string
+      spilledPath?: string
+    }
+  | { type: 'provider/retry'; providerId: string; model: string; attempt: number; delayMs: number; code: LlmErrorCode }
+  | { type: 'provider/fallback'; from: string; to: string; code: LlmErrorCode; reason: string }
+  | { type: 'compaction/applied'; summary: string; keptFromSeq: number }
+  | { type: 'inbox/claimed'; text: string }
+  | { type: 'turn/completed'; turnId: string; model: string; provider: string; steps: number; durationMs: number }
+  | { type: 'turn/failed'; turnId: string; code: string; message: string }
+  | { type: 'turn/aborted'; turnId: string }
+
+export interface AgentLoopOptions {
+  sessions: SessionStore
+  tools: ToolRegistry
+  router: ProviderRouter
+  defaultSystemPrompt?: string
+  maxSteps?: number
+  maxContextChars?: number
+  keepRecentChars?: number
+  onEvent?: (sessionId: string, ev: HarnessEvent) => void
+}
+
+export interface RunTurnOptions {
+  sessionId: string
+  userText: string
+  candidates: ProviderCandidate[]
+  systemPrompt?: string
+  maxTools?: number
+  cwd?: string
+  temperature?: number
+  maxTokens?: number
+}
+
+export interface RunTurnResult {
+  turnId: string
+  text: string
+  model: string
+  provider: string
+  steps: number
+  toolCallsCount: number
+}
+
+function errorSignature(name: string, content: string): string {
+  const normalized = content
+    .replace(/[A-Za-z]:\\[^\s"'`]+/g, '<path>')
+    .replace(/\/[^\s"'`]+/g, '<path>')
+    .replace(/\d+/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140)
+  return `${name}:${normalized}`
+}
+
+function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string): LoopMessage[] {
+  const messages: LoopMessage[] = [{ role: 'system', content: systemPrompt }]
+  let startIdx = 0
+  let checkpointSummary: string | undefined
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i]
+    if (ev.type === 'compaction/checkpoint') {
+      checkpointSummary = ev.summary
+      const keptIdx = events.findIndex((e) => e.seq >= ev.keptFromSeq)
+      startIdx = keptIdx >= 0 ? keptIdx : i + 1
+      break
+    }
+  }
+  if (checkpointSummary) {
+    messages.push({ role: 'user', content: `[CONTEXT COMPACTION CHECKPOINT]\n${checkpointSummary}` })
+  }
+  for (let i = startIdx; i < events.length; i++) {
+    const ev = events[i]
+    if (ev.type === 'user/message') {
+      messages.push({ role: 'user', content: ev.text })
+    } else if (ev.type === 'assistant/message') {
+      messages.push({
+        role: 'assistant',
+        content: ev.text,
+        ...(ev.toolCalls?.length ? { toolCalls: ev.toolCalls } : {})
+      })
+    } else if (ev.type === 'tool/result') {
+      messages.push({ role: 'tool', toolCallId: ev.callId, name: ev.name, content: ev.content })
+    }
+  }
+  return messages
+}
+
+export class AgentLoop {
+  private readonly sessions: SessionStore
+  private readonly tools: ToolRegistry
+  private readonly router: ProviderRouter
+  private readonly defaultSystemPrompt: string
+  private readonly maxSteps: number
+  private readonly maxContextChars: number
+  private readonly keepRecentChars: number
+  private readonly onEvent?: (sessionId: string, ev: HarnessEvent) => void
+  private readonly activeControllers = new Map<string, AbortController>()
+  private readonly inboxes = new Map<string, string[]>()
+
+  constructor(opts: AgentLoopOptions) {
+    this.sessions = opts.sessions
+    this.tools = opts.tools
+    this.router = opts.router
+    this.defaultSystemPrompt =
+      opts.defaultSystemPrompt ??
+      'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language (Arabic if the user writes in Arabic, keeping technical terms and filenames in English). Never claim something succeeded without tool evidence.'
+    this.maxSteps = opts.maxSteps ?? 30
+    this.maxContextChars = opts.maxContextChars ?? 48_000
+    this.keepRecentChars = opts.keepRecentChars ?? 16_000
+    this.onEvent = opts.onEvent
+  }
+
+  private emit(sessionId: string, ev: HarnessEvent): void {
+    this.onEvent?.(sessionId, ev)
+  }
+
+  enqueueInbox(sessionId: string, text: string): number {
+    const queue = this.inboxes.get(sessionId) ?? []
+    queue.push(text)
+    this.inboxes.set(sessionId, queue)
+    return queue.length
+  }
+
+  private drainInbox(sessionId: string): string[] {
+    const queue = this.inboxes.get(sessionId)
+    if (!queue || queue.length === 0) return []
+    this.inboxes.set(sessionId, [])
+    return queue
+  }
+
+  isRunning(sessionId: string): boolean {
+    return this.activeControllers.has(sessionId)
+  }
+
+  abortSession(sessionId: string): boolean {
+    const controller = this.activeControllers.get(sessionId)
+    if (!controller) return false
+    controller.abort(new HarnessError('ABORTED', 'Session turn aborted by user', { retryable: false }))
+    return true
+  }
+
+  async runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
+    const { sessionId } = opts
+    if (this.activeControllers.has(sessionId)) {
+      throw new HarnessError('BAD_REQUEST', `Session "${sessionId}" is already running a turn.`, {
+        retryable: false,
+        status: 409
+      })
+    }
+
+    const session = this.sessions.getSession(sessionId)
+    if (!session) {
+      throw new HarnessError('BAD_REQUEST', `Session "${sessionId}" does not exist.`, {
+        retryable: false,
+        status: 404
+      })
+    }
+
+    const controller = new AbortController()
+    this.activeControllers.set(sessionId, controller)
+    const startedAt = Date.now()
+    const turnId = randomUUID()
+    let toolCallsCount = 0
+
+    try {
+      this.sessions.recoverInterruptedTurn(sessionId)
+      this.sessions.append(sessionId, { type: 'user/message', id: randomUUID(), text: opts.userText, source: 'user' })
+      this.sessions.append(sessionId, { type: 'turn/started', turnId })
+      this.emit(sessionId, { type: 'turn/started', turnId })
+
+      const { events } = this.sessions.readEvents(sessionId)
+      const effectiveCwd = opts.cwd ?? session.cwd ?? this.sessions.workspaceDir(sessionId)
+      const basePrompt = opts.systemPrompt ?? this.defaultSystemPrompt
+      const systemPrompt = `${basePrompt}\n\nWorking directory: ${effectiveCwd}`
+      let messages = rebuildMessagesFromEvents(events, systemPrompt)
+      const selectedTools = this.tools.selectForTask(opts.maxTools ?? 12)
+      const spillDir = this.sessions.spillDir(sessionId)
+      const workingCandidates = [...opts.candidates]
+
+      let lastSig = ''
+      let repeatCount = 0
+      let finalText = ''
+      let lastModel = opts.candidates[0]?.model ?? 'unknown'
+      let lastProvider = opts.candidates[0]?.providerId ?? 'unknown'
+      let steps = 0
+
+      for (let step = 1; step <= this.maxSteps; step++) {
+        if (controller.signal.aborted) throw new HarnessError('ABORTED', 'Turn aborted', { retryable: false })
+
+        for (const text of this.drainInbox(sessionId)) {
+          this.sessions.append(sessionId, { type: 'user/message', id: randomUUID(), text, source: 'inbox' })
+          messages.push({ role: 'user', content: text })
+          this.emit(sessionId, { type: 'inbox/claimed', text })
+        }
+
+        const compacted = await compactMessages(messages, {
+          maxChars: this.maxContextChars,
+          keepRecentChars: this.keepRecentChars
+        })
+        if (compacted.compacted && compacted.summary) {
+          const allEvents = this.sessions.readEvents(sessionId).events
+          const lastSeq = allEvents[allEvents.length - 1]?.seq ?? 1
+          this.sessions.append(sessionId, {
+            type: 'compaction/checkpoint',
+            summary: compacted.summary,
+            replacedUpToSeq: lastSeq,
+            keptFromSeq: lastSeq + 1
+          })
+          messages = compacted.messages
+          this.emit(sessionId, { type: 'compaction/applied', summary: compacted.summary, keptFromSeq: lastSeq + 1 })
+        }
+
+        steps = step
+        const response = await this.router.complete(
+          workingCandidates,
+          {
+            messages,
+            tools: selectedTools.length > 0 ? selectedTools : undefined,
+            temperature: opts.temperature,
+            maxTokens: opts.maxTokens,
+            onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta })
+          },
+          {
+            signal: controller.signal,
+            onEvent: (ev) => this.emit(sessionId, ev)
+          }
+        )
+
+        const winIdx = workingCandidates.findIndex(
+          (c) => c.providerId === response.provider && c.model === response.model
+        )
+        if (winIdx > 0) {
+          const [winner] = workingCandidates.splice(winIdx, 1)
+          workingCandidates.unshift(winner)
+        }
+
+        lastModel = response.model
+        lastProvider = response.provider
+        finalText = response.text
+
+        this.sessions.append(sessionId, {
+          type: 'assistant/message',
+          turnId,
+          text: response.text,
+          reasoning: response.reasoning,
+          toolCalls: response.toolCalls.length > 0 ? response.toolCalls : undefined,
+          model: response.model,
+          provider: response.provider,
+          finishReason: response.finishReason,
+          usage: response.usage
+        })
+        messages.push({
+          role: 'assistant',
+          content: response.text,
+          ...(response.toolCalls.length > 0 ? { toolCalls: response.toolCalls } : {})
+        })
+
+        if (response.toolCalls.length === 0) {
+          this.sessions.append(sessionId, {
+            type: 'turn/completed',
+            turnId,
+            model: lastModel,
+            provider: lastProvider,
+            steps,
+            durationMs: Date.now() - startedAt
+          })
+          this.emit(sessionId, {
+            type: 'turn/completed',
+            turnId,
+            model: lastModel,
+            provider: lastProvider,
+            steps,
+            durationMs: Date.now() - startedAt
+          })
+          return { turnId, text: finalText, model: lastModel, provider: lastProvider, steps, toolCallsCount }
+        }
+
+        let stuckInjected = false
+        for (const call of response.toolCalls) {
+          toolCallsCount += 1
+          this.sessions.append(sessionId, {
+            type: 'tool/call',
+            turnId,
+            callId: call.id,
+            name: call.name,
+            arguments: call.arguments
+          })
+          this.emit(sessionId, {
+            type: 'tool/start',
+            turnId,
+            callId: call.id,
+            name: call.name,
+            argsPreview: call.arguments.slice(0, 240)
+          })
+
+          const result = await this.tools.execute(call.name, call.arguments, {
+            signal: controller.signal,
+            sessionId,
+            callId: call.id,
+            cwd: effectiveCwd,
+            spillDir
+          })
+
+          this.sessions.append(sessionId, {
+            type: 'tool/result',
+            turnId,
+            callId: call.id,
+            name: call.name,
+            content: result.content,
+            isError: result.isError,
+            errorCode: result.errorCode,
+            spilledPath: result.spilledPath,
+            sha256: result.sha256,
+            durationMs: result.durationMs
+          })
+          this.emit(sessionId, {
+            type: 'tool/end',
+            turnId,
+            callId: call.id,
+            name: call.name,
+            isError: result.isError,
+            errorCode: result.errorCode,
+            durationMs: result.durationMs,
+            outputPreview: result.content.slice(0, 320),
+            spilledPath: result.spilledPath
+          })
+
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result.content })
+
+          if (result.isError) {
+            const sig = errorSignature(call.name, result.content)
+            repeatCount = sig === lastSig ? repeatCount + 1 : 1
+            lastSig = sig
+            if (repeatCount >= 3) stuckInjected = true
+          } else {
+            lastSig = ''
+            repeatCount = 0
+          }
+        }
+
+        if (stuckInjected) {
+          messages.push({
+            role: 'user',
+            content: `[SYSTEM] The same tool failure repeated ${repeatCount} times. Change your approach or report honestly what failed.`
+          })
+        }
+      }
+
+      this.sessions.append(sessionId, {
+        type: 'turn/completed',
+        turnId,
+        model: lastModel,
+        provider: lastProvider,
+        steps: this.maxSteps,
+        durationMs: Date.now() - startedAt
+      })
+      this.emit(sessionId, {
+        type: 'turn/completed',
+        turnId,
+        model: lastModel,
+        provider: lastProvider,
+        steps: this.maxSteps,
+        durationMs: Date.now() - startedAt
+      })
+      return {
+        turnId,
+        text: finalText || `Reached max steps (${this.maxSteps}) before completing the task.`,
+        model: lastModel,
+        provider: lastProvider,
+        steps: this.maxSteps,
+        toolCallsCount
+      }
+    } catch (err) {
+      const classified = classifyError(err)
+      if (classified.code === 'ABORTED') {
+        this.sessions.append(sessionId, { type: 'turn/aborted', turnId })
+        this.emit(sessionId, { type: 'turn/aborted', turnId })
+      } else {
+        this.sessions.append(sessionId, {
+          type: 'turn/failed',
+          turnId,
+          code: classified.code,
+          message: classified.message.slice(0, 400)
+        })
+        this.emit(sessionId, {
+          type: 'turn/failed',
+          turnId,
+          code: classified.code,
+          message: classified.message.slice(0, 400)
+        })
+      }
+      throw classified
+    } finally {
+      this.activeControllers.delete(sessionId)
+    }
+  }
+}

@@ -1,0 +1,406 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import { URL } from 'node:url'
+import { WebSocket, WebSocketServer } from 'ws'
+import { AgentLoop, type HarnessEvent } from './agent-loop'
+import { HarnessError } from './errors'
+import {
+  buildCandidatesFromProfiles,
+  ProviderRouter,
+  testProviderProfile,
+  type ConfiguredProviderProfile,
+  type ProviderCandidate
+} from './providers'
+import { SessionStore } from './session-store'
+import { ToolRegistry } from './tools'
+
+export interface HarnessServerOptions {
+  sessionsRoot: string
+  token?: string
+  host?: string
+  port?: number
+  registry?: ToolRegistry
+  router?: ProviderRouter
+  candidatesResolver?: (body: Record<string, unknown>) => ProviderCandidate[]
+}
+
+export interface StartedHarnessServer {
+  port: number
+  url: string
+  wsUrl: string
+  token: string
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8')
+  const bufB = Buffer.from(b, 'utf8')
+  if (bufA.length !== bufB.length) return false
+  return timingSafeEqual(bufA, bufB)
+}
+
+function corsHeaders(req: IncomingMessage): Record<string, string> {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined
+  const headers: Record<string, string> = {
+    'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'access-control-allow-headers': 'authorization, content-type',
+    'access-control-max-age': '600',
+    vary: 'Origin'
+  }
+  if (origin === 'null' || (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))) {
+    headers['access-control-allow-origin'] = origin
+  } else if (!origin) {
+    headers['access-control-allow-origin'] = '*'
+  }
+  return headers
+}
+
+function sendJson(req: IncomingMessage, res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    ...corsHeaders(req),
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload, 'utf8'),
+    'cache-control': 'no-store'
+  })
+  res.end(payload)
+}
+
+function readJsonBody(req: IncomingMessage, maxBytes: number = 1_000_000): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.byteLength
+      if (total > maxBytes) {
+        req.destroy()
+        reject(new HarnessError('BAD_REQUEST', 'Request body too large', { retryable: false, status: 413 }))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim()
+      if (!raw) {
+        resolve({})
+        return
+      }
+      try {
+        const parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(new HarnessError('BAD_REQUEST', 'Body must be a JSON object', { retryable: false, status: 400 }))
+          return
+        }
+        resolve(parsed as Record<string, unknown>)
+      } catch {
+        reject(new HarnessError('BAD_REQUEST', 'Invalid JSON body', { retryable: false, status: 400 }))
+      }
+    })
+    req.on('error', (err) => reject(err))
+  })
+}
+
+export class HarnessServer {
+  readonly sessions: SessionStore
+  readonly registry: ToolRegistry
+  readonly router: ProviderRouter
+  readonly loop: AgentLoop
+  readonly token: string
+  private readonly host: string
+  private readonly requestedPort: number
+  private readonly startedAt = Date.now()
+  private readonly candidatesResolver?: (body: Record<string, unknown>) => ProviderCandidate[]
+  private profiles: ConfiguredProviderProfile[] = []
+  private activeProfileId: string | undefined
+  private server: http.Server | null = null
+  private wss: WebSocketServer | null = null
+  private readonly clients = new Set<WebSocket>()
+
+  constructor(opts: HarnessServerOptions) {
+    this.token = opts.token ?? randomBytes(32).toString('hex')
+    this.host = opts.host ?? '127.0.0.1'
+    this.requestedPort = opts.port ?? 0
+    this.sessions = new SessionStore(opts.sessionsRoot)
+    this.registry = opts.registry ?? new ToolRegistry()
+    this.router = opts.router ?? new ProviderRouter()
+    this.candidatesResolver = opts.candidatesResolver
+    this.loop = new AgentLoop({
+      sessions: this.sessions,
+      tools: this.registry,
+      router: this.router,
+      onEvent: (sessionId, event) => this.broadcast(sessionId, event)
+    })
+  }
+
+  private broadcast(sessionId: string, event: HarnessEvent): void {
+    if (this.clients.size === 0) return
+    const payload = JSON.stringify({ sessionId, event })
+    for (const ws of this.clients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(payload)
+    }
+  }
+
+  private publicConfigStatus(): { count: number; enabledCount: number; activeId?: string; activeModel?: string; activeLabel?: string } {
+    const enabled = this.profiles.filter((p) => p.enabled && p.model.trim())
+    const active = enabled.find((p) => p.id === this.activeProfileId) ?? enabled[0]
+    return {
+      count: this.profiles.length,
+      enabledCount: enabled.length,
+      activeId: active?.id,
+      activeModel: active?.model,
+      activeLabel: active?.label
+    }
+  }
+
+  private isAuthorized(req: IncomingMessage, url: URL): boolean {
+    const auth = req.headers.authorization
+    const provided =
+      typeof auth === 'string' && auth.startsWith('Bearer ')
+        ? auth.slice('Bearer '.length).trim()
+        : url.searchParams.get('token') ?? undefined
+    return provided ? constantTimeEquals(provided, this.token) : false
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', `http://${this.host}`)
+    const method = req.method ?? 'GET'
+    const pathname = url.pathname
+
+    if (method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders(req))
+      res.end()
+      return
+    }
+
+    if (method === 'GET' && pathname === '/health') {
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.1.0' })
+      return
+    }
+
+    if (pathname.startsWith('/v1/') && !this.isAuthorized(req, url)) {
+      sendJson(req, res, 401, { error: 'Unauthorized' })
+      return
+    }
+
+    try {
+      if (method === 'GET' && pathname === '/v1/sessions') {
+        sendJson(req, res, 200, { sessions: this.sessions.listSessions() })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/sessions') {
+        const body = await readJsonBody(req)
+        const session = this.sessions.createSession({
+          id: typeof body.id === 'string' ? body.id : undefined,
+          title: typeof body.title === 'string' ? body.title : undefined,
+          cwd: typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+        })
+        sendJson(req, res, 201, { session })
+        return
+      }
+
+      const sessionMatch = pathname.match(/^\/v1\/sessions\/([^/]+)$/)
+      if (sessionMatch) {
+        const sessionId = decodeURIComponent(sessionMatch[1])
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req)
+          const updated = this.sessions.updateSessionMeta(sessionId, {
+            title: typeof body.title === 'string' ? body.title : undefined,
+            cwd: body.cwd === null ? null : typeof body.cwd === 'string' ? body.cwd : undefined
+          })
+          if (!updated) {
+            sendJson(req, res, 404, { error: 'Session not found' })
+            return
+          }
+          sendJson(req, res, 200, { session: updated })
+          return
+        }
+        if (method === 'DELETE') {
+          this.loop.abortSession(sessionId)
+          const ok = this.sessions.deleteSession(sessionId)
+          sendJson(req, res, ok ? 200 : 404, { ok })
+          return
+        }
+      }
+
+      const eventsMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/events$/)
+      if (method === 'GET' && eventsMatch) {
+        const sessionId = decodeURIComponent(eventsMatch[1])
+        if (!this.sessions.getSession(sessionId)) {
+          sendJson(req, res, 404, { error: 'Session not found' })
+          return
+        }
+        sendJson(req, res, 200, this.sessions.readEvents(sessionId))
+        return
+      }
+
+      const abortMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/abort$/)
+      if (method === 'POST' && abortMatch) {
+        sendJson(req, res, 200, { aborted: this.loop.abortSession(decodeURIComponent(abortMatch[1])) })
+        return
+      }
+
+      const inboxMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/inbox$/)
+      if (method === 'POST' && inboxMatch) {
+        const body = await readJsonBody(req)
+        const text = typeof body.text === 'string' ? body.text : ''
+        if (!text.trim()) {
+          sendJson(req, res, 400, { error: 'text is required' })
+          return
+        }
+        sendJson(req, res, 200, { queued: this.loop.enqueueInbox(decodeURIComponent(inboxMatch[1]), text) })
+        return
+      }
+
+      const turnsMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/turns$/)
+      if (method === 'POST' && turnsMatch) {
+        const sessionId = decodeURIComponent(turnsMatch[1])
+        const body = await readJsonBody(req)
+        const userText = typeof body.text === 'string' ? body.text : ''
+        if (!userText.trim()) {
+          sendJson(req, res, 400, { error: 'text is required' })
+          return
+        }
+        const preferredId = typeof body.providerId === 'string' ? body.providerId : this.activeProfileId
+        const candidates = this.candidatesResolver
+          ? this.candidatesResolver(body)
+          : buildCandidatesFromProfiles(this.profiles, preferredId)
+        if (candidates.length === 0) {
+          sendJson(req, res, 400, {
+            error: 'لا يوجد مزوّد ذكاء اصطناعي مفعّل. افتح الإعدادات وأضف مزوّداً مع مفتاح API صالح.',
+            code: 'AUTH'
+          })
+          return
+        }
+        const result = await this.loop.runTurn({
+          sessionId,
+          userText,
+          candidates,
+          systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
+          maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
+          cwd: typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+        })
+        sendJson(req, res, 200, { result })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/config/providers') {
+        const body = await readJsonBody(req)
+        this.profiles = Array.isArray(body.profiles) ? (body.profiles as ConfiguredProviderProfile[]) : []
+        this.activeProfileId = typeof body.activeId === 'string' ? body.activeId : undefined
+        this.router.clearAllCooldowns()
+        sendJson(req, res, 200, { ok: true, status: this.publicConfigStatus() })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/config/status') {
+        sendJson(req, res, 200, this.publicConfigStatus())
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/providers/test') {
+        const body = await readJsonBody(req)
+        const raw = body.profile as ConfiguredProviderProfile | undefined
+        if (!raw || typeof raw !== 'object') {
+          sendJson(req, res, 400, { error: 'profile is required' })
+          return
+        }
+        const saved = this.profiles.find((p) => p.id === raw.id)
+        const merged: ConfiguredProviderProfile = {
+          ...raw,
+          apiKey: raw.apiKey && raw.apiKey.trim() ? raw.apiKey.trim() : saved?.apiKey ?? ''
+        }
+        const result = await testProviderProfile(merged)
+        sendJson(req, res, 200, result)
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/providers/health') {
+        sendJson(req, res, 200, { health: this.router.getHealth() })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/tools') {
+        const tools = this.registry.listAll().map((t) => ({
+          name: t.name,
+          description: t.description,
+          category: t.category,
+          timeoutMs: t.timeoutMs ?? 60_000
+        }))
+        sendJson(req, res, 200, { tools })
+        return
+      }
+
+      sendJson(req, res, 404, { error: 'Not found' })
+    } catch (err) {
+      if (err instanceof HarnessError) {
+        sendJson(req, res, err.status ?? 500, { error: err.message, code: err.code })
+        return
+      }
+      sendJson(req, res, 500, { error: err instanceof Error ? err.message : 'Internal error' })
+    }
+  }
+
+  async start(): Promise<StartedHarnessServer> {
+    if (this.server) throw new Error('HarnessServer is already started')
+    const wss = new WebSocketServer({ noServer: true })
+    this.wss = wss
+    wss.on('connection', (ws) => {
+      this.clients.add(ws)
+      ws.on('close', () => this.clients.delete(ws))
+      ws.on('error', () => this.clients.delete(ws))
+    })
+
+    const server = http.createServer((req, res) => {
+      void this.handleRequest(req, res)
+    })
+
+    server.on('upgrade', (req, socket, head) => {
+      const url = new URL(req.url ?? '/', `http://${this.host}`)
+      if (url.pathname !== '/v1/events') {
+        socket.write('HTTP/1.1 404 Not Found\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      if (!this.isAuthorized(req, url)) {
+        wss.handleUpgrade(req, socket, head, (ws) => ws.close(4401, 'Unauthorized'))
+        return
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
+    })
+
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(this.requestedPort, this.host, () => {
+        server.off('error', reject)
+        resolve()
+      })
+    })
+
+    this.server = server
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Failed to bind HarnessServer TCP address')
+    const port = address.port
+    return { port, url: `http://${this.host}:${port}`, wsUrl: `ws://${this.host}:${port}/v1/events`, token: this.token }
+  }
+
+  async stop(): Promise<void> {
+    for (const ws of this.clients) {
+      try {
+        ws.terminate()
+      } catch {
+        /* ignore */
+      }
+    }
+    this.clients.clear()
+    if (this.wss) {
+      const wss = this.wss
+      this.wss = null
+      await new Promise<void>((resolve) => wss.close(() => resolve()))
+    }
+    if (this.server) {
+      const server = this.server
+      this.server = null
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+}

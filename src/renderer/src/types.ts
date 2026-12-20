@@ -1,0 +1,185 @@
+export type ProviderPreset = 'openrouter' | 'deepseek' | 'openai' | 'anthropic' | 'gemini' | 'ollama' | 'custom'
+
+export interface PublicProviderProfile {
+  id: string
+  label: string
+  preset: ProviderPreset
+  baseURL: string
+  model: string
+  enabled: boolean
+  systemRole?: boolean
+  streaming?: boolean
+  nativeTools?: boolean
+  hasKey: boolean
+  keyHint: string
+}
+
+export interface SaveProfileInput {
+  id: string
+  label: string
+  preset: ProviderPreset
+  baseURL: string
+  model: string
+  enabled: boolean
+  apiKey?: string
+  clearKey?: boolean
+  systemRole?: boolean
+  streaming?: boolean
+  nativeTools?: boolean
+}
+
+export interface PublicProviderState {
+  activeId?: string
+  profiles: PublicProviderProfile[]
+}
+
+export interface HarnessStatus {
+  state: 'stopped' | 'starting' | 'ready' | 'crashed'
+  url?: string
+  wsUrl?: string
+  pid?: number
+  restarts: number
+  lastFailure?: { kind: string; message: string; at: number; exitCode?: number | null; stderrTail: string }
+}
+
+export interface HarnessRuntimeInfo {
+  url?: string
+  wsUrl?: string
+  token: string
+  status: HarnessStatus
+}
+
+export interface SessionMeta {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  cwd?: string
+  eventCount: number
+}
+
+export interface SessionEvent {
+  seq: number
+  ts: number
+  type: string
+  turnId?: string
+  id?: string
+  text?: string
+  source?: string
+  model?: string
+  provider?: string
+  callId?: string
+  name?: string
+  arguments?: string
+  content?: string
+  isError?: boolean
+  errorCode?: string
+  spilledPath?: string
+  durationMs?: number
+  steps?: number
+  code?: string
+  message?: string
+  summary?: string
+  toolCalls?: Array<{ id: string; name: string; arguments: string }>
+}
+
+export type HarnessEvent =
+  | { type: 'turn/started'; turnId: string }
+  | { type: 'stream/delta'; turnId: string; delta: string }
+  | { type: 'tool/start'; turnId: string; callId: string; name: string; argsPreview: string }
+  | {
+      type: 'tool/end'
+      turnId: string
+      callId: string
+      name: string
+      isError: boolean
+      errorCode?: string
+      durationMs: number
+      outputPreview: string
+      spilledPath?: string
+    }
+  | { type: 'provider/retry'; providerId: string; model: string; attempt: number; delayMs: number; code: string }
+  | { type: 'provider/fallback'; from: string; to: string; code: string; reason: string }
+  | { type: 'compaction/applied'; summary: string; keptFromSeq: number }
+  | { type: 'inbox/claimed'; text: string }
+  | { type: 'turn/completed'; turnId: string; model: string; provider: string; steps: number; durationMs: number }
+  | { type: 'turn/failed'; turnId: string; code: string; message: string }
+  | { type: 'turn/aborted'; turnId: string }
+
+export interface ProviderTestResult {
+  ok: boolean
+  latencyMs: number
+  reply?: string
+  code?: string
+  status?: number
+  error?: string
+}
+
+declare global {
+  interface Window {
+    altoClean: {
+      getRuntimeInfo: () => Promise<HarnessRuntimeInfo>
+      restartHarness: () => Promise<HarnessStatus>
+      pickFolder: () => Promise<string | null>
+      getProviders: () => Promise<PublicProviderState>
+      saveProviders: (payload: { activeId?: string; profiles: SaveProfileInput[] }) => Promise<PublicProviderState>
+      openExternal: (url: string) => Promise<boolean>
+      getAppInfo: () => Promise<{ name: string; version: string; platform: string; arch: string; electronVersion: string }>
+    }
+  }
+}
+
+export const PRESET_META: Record<
+  ProviderPreset,
+  { label: string; baseURL: string; defaultModel: string; needsKey: boolean; placeholder: string }
+> = {
+  openrouter: {
+    label: 'OpenRouter',
+    baseURL: 'https://openrouter.ai/api/v1',
+    defaultModel: 'anthropic/claude-sonnet-4',
+    needsKey: true,
+    placeholder: 'sk-or-v1-...'
+  },
+  deepseek: {
+    label: 'DeepSeek',
+    baseURL: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    needsKey: true,
+    placeholder: 'sk-...'
+  },
+  openai: {
+    label: 'OpenAI',
+    baseURL: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4.1',
+    needsKey: true,
+    placeholder: 'sk-...'
+  },
+  anthropic: {
+    label: 'Anthropic',
+    baseURL: 'https://api.anthropic.com/v1/',
+    defaultModel: 'claude-sonnet-4-20250514',
+    needsKey: true,
+    placeholder: 'sk-ant-...'
+  },
+  gemini: {
+    label: 'Gemini',
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.5-flash',
+    needsKey: true,
+    placeholder: 'AIza...'
+  },
+  ollama: {
+    label: 'Ollama (محلي)',
+    baseURL: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen3:8b',
+    needsKey: false,
+    placeholder: 'غير مطلوب للمحلي'
+  },
+  custom: {
+    label: 'Custom (OpenAI-compatible)',
+    baseURL: '',
+    defaultModel: '',
+    needsKey: false,
+    placeholder: 'اختياري'
+  }
+}

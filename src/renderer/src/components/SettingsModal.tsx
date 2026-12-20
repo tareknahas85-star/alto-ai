@@ -1,0 +1,275 @@
+import { ArrowDown, ArrowUp, CheckCircle2, Plus, Trash2, X, XCircle } from 'lucide-react'
+import { useState, type ReactElement } from 'react'
+import { harnessClient } from '../lib/harness-client'
+import {
+  PRESET_META,
+  type ProviderPreset,
+  type ProviderTestResult,
+  type PublicProviderState,
+  type SaveProfileInput
+} from '../types'
+
+interface DraftProfile extends SaveProfileInput {
+  hasKey: boolean
+  keyHint: string
+}
+
+interface SettingsModalProps {
+  initial: PublicProviderState
+  onSaved: (next: PublicProviderState) => void
+  onClose: () => void
+}
+
+const PRESET_LIST: ProviderPreset[] = ['openrouter', 'deepseek', 'openai', 'anthropic', 'gemini', 'ollama', 'custom']
+
+export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps): ReactElement {
+  const [profiles, setProfiles] = useState<DraftProfile[]>(() =>
+    initial.profiles.map((p) => ({
+      id: p.id,
+      label: p.label,
+      preset: p.preset,
+      baseURL: p.baseURL,
+      model: p.model,
+      enabled: p.enabled,
+      systemRole: p.systemRole,
+      streaming: p.streaming,
+      nativeTools: p.nativeTools,
+      apiKey: '',
+      hasKey: p.hasKey,
+      keyHint: p.keyHint
+    }))
+  )
+  const [activeId, setActiveId] = useState<string | undefined>(initial.activeId ?? initial.profiles[0]?.id)
+  const [testing, setTesting] = useState<Record<string, boolean>>({})
+  const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({})
+  const [saving, setSaving] = useState(false)
+  const [saveMsg, setSaveMsg] = useState('')
+
+  const addPreset = (preset: ProviderPreset): void => {
+    const meta = PRESET_META[preset]
+    const id = `${preset}-${Date.now().toString(36)}`
+    const next: DraftProfile = {
+      id,
+      label: meta.label,
+      preset,
+      baseURL: meta.baseURL,
+      model: meta.defaultModel,
+      enabled: true,
+      apiKey: '',
+      hasKey: false,
+      keyHint: ''
+    }
+    setProfiles((prev) => [...prev, next])
+    if (!activeId) setActiveId(id)
+  }
+
+  const update = (id: string, patch: Partial<DraftProfile>): void => {
+    setProfiles((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)))
+  }
+
+  const remove = (id: string): void => {
+    setProfiles((prev) => {
+      const next = prev.filter((p) => p.id !== id)
+      if (activeId === id) setActiveId(next[0]?.id)
+      return next
+    })
+  }
+
+  const move = (idx: number, dir: -1 | 1): void => {
+    setProfiles((prev) => {
+      const target = idx + dir
+      if (target < 0 || target >= prev.length) return prev
+      const copy = [...prev]
+      const [item] = copy.splice(idx, 1)
+      copy.splice(target, 0, item)
+      return copy
+    })
+  }
+
+  const runTest = async (p: DraftProfile): Promise<void> => {
+    setTesting((t) => ({ ...t, [p.id]: true }))
+    setTestResults((r) => {
+      const copy = { ...r }
+      delete copy[p.id]
+      return copy
+    })
+    try {
+      const res = await harnessClient.testProvider({
+        id: p.id,
+        label: p.label,
+        preset: p.preset,
+        baseURL: p.baseURL,
+        apiKey: p.apiKey ?? '',
+        model: p.model,
+        enabled: p.enabled,
+        systemRole: p.systemRole
+      })
+      setTestResults((r) => ({ ...r, [p.id]: res }))
+    } catch (err) {
+      setTestResults((r) => ({
+        ...r,
+        [p.id]: { ok: false, latencyMs: 0, error: err instanceof Error ? err.message : String(err) }
+      }))
+    } finally {
+      setTesting((t) => ({ ...t, [p.id]: false }))
+    }
+  }
+
+  const handleSave = async (): Promise<void> => {
+    setSaving(true)
+    setSaveMsg('')
+    try {
+      const payload: SaveProfileInput[] = profiles.map(({ hasKey: _h, keyHint: _k, ...rest }) => rest)
+      const saved = await window.altoClean.saveProviders({ activeId, profiles: payload })
+      onSaved(saved)
+      setSaveMsg('تم الحفظ والمزامنة مع محرك Harness بنجاح.')
+      setTimeout(() => onClose(), 350)
+    } catch (err) {
+      setSaveMsg('فشل الحفظ: ' + (err instanceof Error ? err.message : String(err)))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>إعدادات المزوّدين والموديلات</h3>
+          <button className="btn-icon" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+            أضف مزوّداً واحداً رئيسياً ومزوّداً احتياطياً (اختياري)، واضغط <strong>فحص الاتصال</strong> للتأكد قبل الحفظ.
+            المفاتيح تُشفَّر محلياً ولا تُرسَل إلا للذاكرة داخل عملية Harness.
+          </div>
+
+          <div className="preset-row">
+            {PRESET_LIST.map((preset) => (
+              <button key={preset} className="btn btn-sm" onClick={() => addPreset(preset)}>
+                <Plus size={13} />
+                {PRESET_META[preset].label}
+              </button>
+            ))}
+          </div>
+
+          {profiles.length === 0 ? (
+            <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
+              اختر مزوّداً من الأزرار أعلاه للبدء.
+            </div>
+          ) : (
+            profiles.map((p, idx) => {
+              const meta = PRESET_META[p.preset]
+              const tr = testResults[p.id]
+              const isPrimary = activeId === p.id
+              return (
+                <div key={p.id} className={`profile-card ${isPrimary ? 'active-card' : ''}`}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <input
+                        type="radio"
+                        name="activeProvider"
+                        checked={isPrimary}
+                        onChange={() => setActiveId(p.id)}
+                        title="المزوّد الأساسي"
+                      />
+                      <strong>{p.label || meta.label}</strong>
+                      {isPrimary && <span className="chip" style={{ fontSize: 11, padding: '2px 8px' }}>أساسي</span>}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <label style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 4, marginLeft: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={p.enabled}
+                          onChange={(e) => update(p.id, { enabled: e.target.checked })}
+                        />
+                        مفعّل
+                      </label>
+                      <button className="btn-icon" onClick={() => move(idx, -1)} disabled={idx === 0} title="تحريك لأعلى">
+                        <ArrowUp size={14} />
+                      </button>
+                      <button className="btn-icon" onClick={() => move(idx, 1)} disabled={idx === profiles.length - 1} title="تحريك لأسفل">
+                        <ArrowDown size={14} />
+                      </button>
+                      <button className="btn-icon" onClick={() => remove(p.id)} title="حذف">
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="field-grid">
+                    <div className="field">
+                      <label>الاسم</label>
+                      <input value={p.label} onChange={(e) => update(p.id, { label: e.target.value })} />
+                    </div>
+                    <div className="field">
+                      <label>Model ID</label>
+                      <input
+                        className="ltr"
+                        value={p.model}
+                        placeholder={meta.defaultModel}
+                        onChange={(e) => update(p.id, { model: e.target.value })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Base URL</label>
+                      <input
+                        className="ltr"
+                        value={p.baseURL}
+                        placeholder={meta.baseURL}
+                        onChange={(e) => update(p.id, { baseURL: e.target.value })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>API Key {p.hasKey ? `(محفوظ: ${p.keyHint})` : ''}</label>
+                      <input
+                        className="ltr"
+                        type="password"
+                        value={p.apiKey ?? ''}
+                        placeholder={p.hasKey ? 'اتركه فارغاً للإبقاء على المفتاح المحفوظ' : meta.placeholder}
+                        onChange={(e) => update(p.id, { apiKey: e.target.value, clearKey: false })}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <button className="btn btn-sm" disabled={testing[p.id]} onClick={() => void runTest(p)}>
+                        {testing[p.id] ? 'جاري الفحص...' : 'فحص الاتصال'}
+                      </button>
+                      {tr &&
+                        (tr.ok ? (
+                          <span className="test-ok" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <CheckCircle2 size={14} /> متصل ({tr.latencyMs}ms){tr.reply ? ` — "${tr.reply}"` : ''}
+                          </span>
+                        ) : (
+                          <span className="test-err" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <XCircle size={14} /> {tr.status ? `${tr.status} ` : ''}{tr.code ?? ''} {tr.error ?? 'فشل الاتصال'}
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+
+        <div className="modal-foot">
+          <span style={{ fontSize: 12, color: 'var(--muted)' }}>{saveMsg}</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn" onClick={onClose}>
+              إغلاق
+            </button>
+            <button className="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>
+              {saving ? 'جاري الحفظ...' : 'حفظ ومزامنة'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

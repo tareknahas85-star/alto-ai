@@ -1,0 +1,373 @@
+import assert from 'node:assert/strict'
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { WebSocket } from 'ws'
+import { AgentLoop, type HarnessEvent } from '../src/harness/agent-loop'
+import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../src/harness/builtin-tools'
+import { compactMessages, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
+import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
+import {
+  ProviderRouter,
+  type LlmCompletionRequest,
+  type LlmCompletionResponse,
+  type LlmProviderAdapter
+} from '../src/harness/providers'
+import { computeLocalDelay, decideRetry, DEFAULT_RETRY_POLICY, withRetry } from '../src/harness/retry'
+import { HarnessServer } from '../src/harness/server'
+import { SessionStore } from '../src/harness/session-store'
+import { readVerifiedSpill, retainOrSpill, safeSliceHead, safeSliceTail } from '../src/harness/spill'
+import { ToolRegistry } from '../src/harness/tools'
+
+function tmp(prefix: string): string {
+  return mkdtempSync(path.join(os.tmpdir(), prefix))
+}
+
+function mockAdapter(
+  id: string,
+  fn: (req: LlmCompletionRequest, signal?: AbortSignal) => Promise<LlmCompletionResponse>
+): LlmProviderAdapter {
+  return {
+    id,
+    name: `Mock ${id}`,
+    capabilities: { nativeTools: true, streaming: true, systemRole: true, maxContextTokens: 64_000 },
+    complete: fn
+  }
+}
+
+test('errors: classifies HTTP, DEGRADED 400, context length, network, abort, Retry-After', () => {
+  assert.equal(classifyError({ status: 429, message: 'slow', headers: { 'retry-after': '2' } }).retryAfterMs, 2000)
+  assert.equal(classifyError({ status: 401, message: 'bad' }).code, 'AUTH')
+  assert.equal(classifyError({ status: 402, message: 'credit' }).code, 'BILLING')
+  const degraded = classifyError({ status: 400, message: "Function id 'x': DEGRADED function cannot be invoked" })
+  assert.equal(degraded.code, 'SERVER')
+  assert.equal(degraded.retryable, true)
+  assert.equal(classifyError({ status: 400, message: 'maximum context length exceeded' }).code, 'CONTEXT_LENGTH')
+  assert.equal(classifyError(Object.assign(new Error('reset'), { code: 'ECONNRESET' })).code, 'TRANSPORT')
+  assert.equal(classifyError(Object.assign(new Error('aborted'), { name: 'AbortError' })).code, 'ABORTED')
+  assert.equal(parseRetryAfterMs({ 'retry-after-ms': '450' }), 450)
+})
+
+test('retry: exponential backoff, jitter bounds, Retry-After cap, and AbortSignal', async () => {
+  const policy = { ...DEFAULT_RETRY_POLICY, initialDelayMs: 100, maxDelayMs: 500, jitterRatio: 0.1 }
+  assert.equal(computeLocalDelay(policy, 1, () => 0.5), 100)
+  assert.equal(computeLocalDelay(policy, 2, () => 0.5), 200)
+  assert.equal(computeLocalDelay(policy, 4, () => 1.0), 500)
+  assert.deepEqual(decideRetry({ code: 'RATE_LIMIT', retryAfterMs: 300 }, policy, 0), {
+    retry: true,
+    delayMs: 300,
+    nextAttemptCount: 1
+  })
+  assert.deepEqual(decideRetry({ code: 'RATE_LIMIT', retryAfterMs: 60_000 }, policy, 0), { retry: false })
+
+  let attempts = 0
+  const ok = await withRetry(
+    async () => {
+      attempts += 1
+      if (attempts < 3) throw new HarnessError('SERVER', 'down', { status: 503 })
+      return 'ok'
+    },
+    { policy: { initialDelayMs: 5, maxDelayMs: 20, maxRetries: 3 } }
+  )
+  assert.equal(ok, 'ok')
+  assert.equal(attempts, 3)
+
+  const ac = new AbortController()
+  setTimeout(() => ac.abort(new HarnessError('ABORTED', 'stop', { retryable: false })), 15)
+  await assert.rejects(
+    () =>
+      withRetry(
+        async () => {
+          throw new HarnessError('SERVER', 'retry', { status: 503 })
+        },
+        { policy: { initialDelayMs: 200, maxDelayMs: 500, maxRetries: 5 }, signal: ac.signal }
+      ),
+    (e: unknown) => e instanceof HarnessError && e.code === 'ABORTED'
+  )
+})
+
+test('spill: surrogate safety, atomic spill, verify-before-read rejects tampering', async () => {
+  const dir = tmp('ac-spill-')
+  try {
+    assert.equal(safeSliceHead('abc😀def', 4), 'abc')
+    assert.equal(safeSliceTail('abc😀def', 4), 'def')
+
+    const huge = `START_${'Z'.repeat(4000)}_END`
+    const sp = await retainOrSpill(huge, { maxInlineChars: 500, spillDir: dir, callId: 'c1', toolName: 'shell_exec' })
+    assert.equal(sp.spilled, true)
+    assert.ok(sp.spilledPath && sp.sha256)
+    const buf = await readVerifiedSpill(sp.spilledPath, { sha256: sp.sha256, bytes: sp.totalBytes })
+    assert.equal(buf.toString('utf8'), huge)
+
+    writeFileSync(sp.spilledPath, `${huge}!`, 'utf8')
+    await assert.rejects(() => readVerifiedSpill(sp.spilledPath!, { sha256: sp.sha256! }), /checksum mismatch/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('session-store: JSONL append, truncated EOF recovery, interrupted turn healing, workspaceDir', () => {
+  const root = tmp('ac-sess-')
+  try {
+    const store = new SessionStore(root)
+    const s = store.createSession({ title: 'Demo' })
+    assert.equal(store.listSessions().length, 1)
+    assert.ok(store.workspaceDir(s.id).endsWith('workspace'))
+
+    store.append(s.id, { type: 'turn/started', turnId: 't1' })
+    store.append(s.id, { type: 'tool/call', turnId: 't1', callId: 'o1', name: 'shell_exec', arguments: '{}' })
+    appendFileSync(path.join(root, s.id, 'events.jsonl'), '{"type":"tool/result","trunc', 'utf8')
+
+    const read = store.readEvents(s.id)
+    assert.equal(read.recoveredTruncatedTail, true)
+    assert.equal(read.events.length, 3)
+
+    const rec = store.recoverInterruptedTurn(s.id)
+    assert.equal(rec.length, 2)
+    assert.equal(rec[0].type, 'tool/result')
+    assert.equal(rec[1].type, 'turn/aborted')
+    assert.equal(store.deleteSession(s.id), true)
+    assert.equal(store.listSessions().length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('compaction: balanced cuts never split tool_call/tool_result pairs', async () => {
+  const messages: LoopMessage[] = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'u1 '.repeat(120) },
+    {
+      role: 'assistant',
+      content: 'call',
+      toolCalls: [
+        { id: 'c1', name: 't1', arguments: '{}' },
+        { id: 'c2', name: 't2', arguments: '{}' }
+      ]
+    },
+    { role: 'tool', toolCallId: 'c1', name: 't1', content: 'r1 '.repeat(120) },
+    { role: 'tool', toolCallId: 'c2', name: 't2', content: 'r2 '.repeat(120) },
+    { role: 'user', content: 'latest' }
+  ]
+  const cuts = findBalancedCutPoints(messages)
+  assert.ok(!cuts.includes(3) && !cuts.includes(4))
+  const res = await compactMessages(messages, { maxChars: 300, keepRecentChars: 10 })
+  assert.equal(res.compacted, true)
+  assert.ok(res.messages[1].content.includes('[CONTEXT COMPACTION CHECKPOINT]'))
+})
+
+test('core tools: strict validation, fs confinement, atomic edit, shell block & AbortSignal kill', async () => {
+  const ws = tmp('ac-tools-')
+  try {
+    const reg = new ToolRegistry()
+    registerCoreTools(reg)
+    assert.equal(reg.listAll().length, 9)
+    assert.throws(() => resolveSafePath('../escape.txt', ws), /escapes workspace/)
+    assert.ok(isBlockedShellCommand('diskpart'))
+
+    const badJson = await reg.execute('fs_read', '{bad', { sessionId: 's', callId: '1', cwd: ws })
+    assert.equal(badJson.errorCode, 'INVALID_JSON')
+    const badArgs = await reg.execute('fs_read', { path: 123 }, { sessionId: 's', callId: '2', cwd: ws })
+    assert.equal(badArgs.errorCode, 'INVALID_ARGUMENTS')
+
+    assert.equal((await reg.execute('fs_mkdir', { path: 'src' }, { sessionId: 's', callId: '3', cwd: ws })).isError, false)
+    assert.equal(
+      (await reg.execute('fs_write', { path: 'src/a.txt', content: 'hello\nTARGET\nbye' }, { sessionId: 's', callId: '4', cwd: ws })).isError,
+      false
+    )
+    assert.equal(
+      (await reg.execute('fs_edit', { path: 'src/a.txt', target: 'TARGET', replacement: 'UPDATED' }, { sessionId: 's', callId: '5', cwd: ws })).isError,
+      false
+    )
+    const search = await reg.execute('fs_search', { query: 'UPDATED' }, { sessionId: 's', callId: '6', cwd: ws })
+    assert.ok(search.content.includes('src/a.txt:2:'))
+
+    const ac = new AbortController()
+    const t0 = Date.now()
+    setTimeout(() => ac.abort(), 150)
+    const ab = await reg.execute(
+      'shell_exec',
+      { command: process.platform === 'win32' ? 'Start-Sleep -Seconds 15' : 'sleep 15' },
+      { sessionId: 's', callId: '7', cwd: ws, signal: ac.signal }
+    )
+    assert.equal(ab.errorCode, 'TOOL_ABORTED')
+    assert.ok(Date.now() - t0 < 5_000)
+  } finally {
+    rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('router + agent-loop: skip cooldown before cap, short 429 wait, sticky winner, inbox', async () => {
+  const root = tmp('ac-loop-')
+  try {
+    const router = new ProviderRouter({
+      maxChainLength: 2,
+      maxRateLimitWaitMs: 0,
+      retryPolicy: { maxRetries: 0 }
+    })
+    const mk = (id: string, fn: () => Promise<LlmCompletionResponse>) => ({
+      providerId: id,
+      model: id,
+      adapter: mockAdapter(id, fn)
+    })
+    const d1 = mk('d1', async () => {
+      throw new HarnessError('AUTH', 'bad', { status: 401 })
+    })
+    const d2 = mk('d2', async () => {
+      throw new HarnessError('SERVER', 'DEGRADED function cannot be invoked', { status: 400 })
+    })
+    const ok = mk('ok', async () => ({ text: 'fine', toolCalls: [], model: 'ok', provider: 'ok' }))
+    await assert.rejects(() => router.complete([d1, d2, ok], { messages: [] }))
+    assert.equal((await router.complete([d1, d2, ok], { messages: [] })).text, 'fine')
+
+    let rlCalls = 0
+    const rlRouter = new ProviderRouter({ maxChainLength: 1, maxRateLimitWaitMs: 500, retryPolicy: { maxRetries: 0 } })
+    const rlRes = await rlRouter.complete(
+      [
+        mk('rl', async () => {
+          rlCalls += 1
+          if (rlCalls === 1) throw new HarnessError('RATE_LIMIT', 'wait', { status: 429, retryAfterMs: 25 })
+          return { text: 'rl-ok', toolCalls: [], model: 'rl', provider: 'rl' }
+        })
+      ],
+      { messages: [] }
+    )
+    assert.equal(rlRes.text, 'rl-ok')
+    assert.equal(rlCalls, 2)
+
+    const sessions = new SessionStore(root)
+    const session = sessions.createSession({ title: 'Loop' })
+    const reg = new ToolRegistry()
+    registerCoreTools(reg)
+    let badHits = 0
+    let goodStep = 0
+    let loop!: AgentLoop
+    loop = new AgentLoop({
+      sessions,
+      tools: reg,
+      router: new ProviderRouter({ maxChainLength: 3, retryPolicy: { maxRetries: 0 } })
+    })
+    const result = await loop.runTurn({
+      sessionId: session.id,
+      userText: 'check time',
+      candidates: [
+        mk('bad', async () => {
+          badHits += 1
+          throw new HarnessError('AUTH', 'no', { status: 401 })
+        }),
+        {
+          providerId: 'good',
+          model: 'good-m',
+          adapter: mockAdapter('good', async (req) => {
+            goodStep += 1
+            if (goodStep === 1) {
+              loop.enqueueInbox(session.id, 'extra note')
+              return { text: '', toolCalls: [{ id: 'tc1', name: 'echo_time', arguments: '{}' }], model: 'good-m', provider: 'good' }
+            }
+            assert.ok(req.messages.some((m) => m.role === 'user' && m.content.includes('extra note')))
+            req.onDelta?.('done!')
+            return { text: 'done!', toolCalls: [], model: 'good-m', provider: 'good' }
+          })
+        }
+      ]
+    })
+    assert.equal(result.text, 'done!')
+    assert.equal(badHits, 1) // Sticky winner skipped 'bad' on step 2
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('server: auth, CORS preflight, session CRUD, config status zero-leak, and live WS turn', async () => {
+  const root = tmp('ac-srv-')
+  const reg = new ToolRegistry()
+  registerCoreTools(reg)
+  let step = 0
+  const server = new HarnessServer({
+    sessionsRoot: root,
+    registry: reg,
+    candidatesResolver: () => [
+      {
+        providerId: 'mock',
+        model: 'm1',
+        adapter: mockAdapter('mock', async (req) => {
+          step += 1
+          if (step === 1) {
+            return { text: '', toolCalls: [{ id: 'w1', name: 'echo_time', arguments: '{}' }], model: 'm1', provider: 'mock' }
+          }
+          req.onDelta?.('hello ')
+          req.onDelta?.('clean')
+          return { text: 'hello clean', toolCalls: [], model: 'm1', provider: 'mock' }
+        })
+      }
+    ]
+  })
+  const started = await server.start()
+  try {
+    const preflight = await fetch(`${started.url}/v1/sessions`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'null',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization, content-type'
+      }
+    })
+    assert.equal(preflight.status, 204)
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'null')
+
+    assert.equal((await fetch(`${started.url}/v1/sessions`)).status, 401)
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+
+    const cfg = await fetch(`${started.url}/v1/config/providers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        activeId: 'p1',
+        profiles: [
+          { id: 'p1', label: 'P1', preset: 'openai', baseURL: 'https://api.openai.com/v1', apiKey: 'sk-SUPER-SECRET', model: 'gpt-4.1', enabled: true }
+        ]
+      })
+    })
+    assert.equal(cfg.status, 200)
+    const cfgJson = JSON.stringify(await cfg.json())
+    assert.ok(!cfgJson.includes('sk-SUPER-SECRET'))
+
+    const events: HarnessEvent[] = []
+    const ws = new WebSocket(`${started.wsUrl}?token=${encodeURIComponent(started.token)}`)
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve())
+      ws.once('error', reject)
+    })
+    ws.on('message', (d) => {
+      const msg = JSON.parse(d.toString()) as { event: HarnessEvent }
+      events.push(msg.event)
+    })
+
+    const created = (await (
+      await fetch(`${started.url}/v1/sessions`, { method: 'POST', headers, body: JSON.stringify({ title: 'Test' }) })
+    ).json()) as { session: { id: string } }
+
+    const turn = (await (
+      await fetch(`${started.url}/v1/sessions/${created.session.id}/turns`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: 'time?' })
+      })
+    ).json()) as { result: { text: string; steps: number } }
+    assert.equal(turn.result.text, 'hello clean')
+    assert.equal(turn.result.steps, 2)
+
+    await new Promise((r) => setTimeout(r, 40))
+    assert.ok(events.some((e) => e.type === 'stream/delta'))
+    assert.ok(events.some((e) => e.type === 'tool/start'))
+    assert.ok(events.some((e) => e.type === 'tool/end'))
+    assert.ok(events.some((e) => e.type === 'turn/completed'))
+
+    ws.close()
+    assert.equal((await fetch(`${started.url}/v1/sessions/${created.session.id}`, { method: 'DELETE', headers })).status, 200)
+  } finally {
+    await server.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

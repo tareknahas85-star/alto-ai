@@ -1,0 +1,427 @@
+import { spawn } from 'node:child_process'
+import type { Dirent } from 'node:fs'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { readVerifiedSpill, writeAtomicVerified } from './spill'
+import type { ToolRegistry } from './tools'
+
+const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'out', '.next', '.turbo', 'coverage'])
+const BINARY_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp',
+  '.mp3', '.mp4', '.wav', '.webm', '.ogg', '.avi', '.mov',
+  '.zip', '.tar', '.gz', '.7z', '.rar', '.exe', '.dll', '.so',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot', '.pdf', '.docx', '.xlsx', '.pptx'
+])
+
+const BLOCKED_PATTERNS: ReadonlyArray<{ pattern: RegExp; label: string }> = [
+  { pattern: /\bformat-volume\b/i, label: 'format-volume' },
+  { pattern: /\bformat\s+[a-z]:/i, label: 'format drive' },
+  { pattern: /\bdiskpart\b/i, label: 'diskpart' },
+  { pattern: /\bclear-disk\b/i, label: 'clear-disk' },
+  { pattern: /\bbcdedit\b/i, label: 'bcdedit' },
+  { pattern: /\bvssadmin\b/i, label: 'vssadmin' },
+  { pattern: /\bshutdown\b/i, label: 'shutdown' },
+  { pattern: /\bstop-computer\b/i, label: 'stop-computer' },
+  { pattern: /\brestart-computer\b/i, label: 'restart-computer' },
+  { pattern: /\bcipher\s+\/w\b/i, label: 'cipher /w' },
+  { pattern: /\breg(\.exe)?\s+delete\b/i, label: 'reg delete' },
+  { pattern: /\bwevtutil\s+cl\b/i, label: 'wevtutil cl' },
+  { pattern: /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/(\s|$)/i, label: 'rm -rf /' }
+]
+
+export function resolveSafePath(rawPath: string, cwd?: string): string {
+  const base = cwd ? path.resolve(cwd) : process.cwd()
+  const resolved = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(base, rawPath)
+  if (cwd) {
+    const rel = path.relative(base, resolved)
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(`Path "${rawPath}" escapes workspace directory "${base}".`)
+    }
+  }
+  return resolved
+}
+
+export function isBlockedShellCommand(cmd: string): string | null {
+  for (const rule of BLOCKED_PATTERNS) {
+    if (rule.pattern.test(cmd)) return `Blocked catastrophic command (${rule.label}).`
+  }
+  return null
+}
+
+export function killProcessTree(pid: number): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve()
+  if (process.platform === 'win32') {
+    return new Promise<void>((resolve) => {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+      killer.once('close', () => resolve())
+      killer.once('error', () => {
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          /* already exited */
+        }
+        resolve()
+      })
+    })
+  }
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      /* already exited */
+    }
+  }
+  return Promise.resolve()
+}
+
+export function registerCoreTools(registry: ToolRegistry): void {
+  registry.register({
+    name: 'echo_time',
+    description: 'Return the current server ISO timestamp.',
+    category: 'core',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    timeoutMs: 5_000,
+    execute: async () => new Date().toISOString()
+  })
+
+  registry.register({
+    name: 'read_spill',
+    description: 'Read a spilled tool output file after verifying its SHA-256 checksum.',
+    category: 'core',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute path to the spilled file' },
+        sha256: { type: 'string', description: 'Expected SHA-256 hex digest' }
+      },
+      required: ['path', 'sha256'],
+      additionalProperties: false
+    },
+    timeoutMs: 10_000,
+    execute: async (args) => {
+      const buf = await readVerifiedSpill(String(args.path), { sha256: String(args.sha256) })
+      return buf.toString('utf8')
+    }
+  })
+
+  registry.register({
+    name: 'fs_read',
+    description: 'Read a UTF-8 text file inside the workspace (optional 1-based inclusive startLine/endLine).',
+    category: 'fs',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'File path (relative to workspace or inside it)' },
+        startLine: { type: 'integer', description: 'Optional 1-based start line' },
+        endLine: { type: 'integer', description: 'Optional 1-based end line' }
+      },
+      required: ['path'],
+      additionalProperties: false
+    },
+    timeoutMs: 20_000,
+    execute: async (args, ctx) => {
+      const target = resolveSafePath(String(args.path), ctx.cwd)
+      const content = await fs.readFile(target, 'utf8')
+      const startLine = typeof args.startLine === 'number' ? args.startLine : undefined
+      const endLine = typeof args.endLine === 'number' ? args.endLine : undefined
+      if (startLine === undefined && endLine === undefined) return content
+      const lines = content.split(/\r?\n/)
+      const from = Math.max(1, startLine ?? 1)
+      const to = Math.min(lines.length, endLine ?? lines.length)
+      if (from > lines.length) return `File has ${lines.length} lines; startLine=${from} is past EOF.`
+      return lines
+        .slice(from - 1, to)
+        .map((line, i) => `${from + i}: ${line}`)
+        .join('\n')
+    }
+  })
+
+  registry.register({
+    name: 'fs_write',
+    description: 'Atomically write UTF-8 text to a file (temp -> fsync -> rename) inside the workspace.',
+    category: 'fs',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Target file path' },
+        content: { type: 'string', description: 'Full UTF-8 content' }
+      },
+      required: ['path', 'content'],
+      additionalProperties: false
+    },
+    timeoutMs: 20_000,
+    execute: async (args, ctx) => {
+      const target = resolveSafePath(String(args.path), ctx.cwd)
+      const written = await writeAtomicVerified(path.dirname(target), target, String(args.content))
+      return `Written ${written.bytes} bytes to ${written.path} (sha256: ${written.sha256.slice(0, 16)})`
+    }
+  })
+
+  registry.register({
+    name: 'fs_edit',
+    description: 'Replace an exact unique substring in a file atomically. Fails if target is missing or occurs multiple times.',
+    category: 'fs',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Target file path' },
+        target: { type: 'string', description: 'Exact text to replace (must occur once)' },
+        replacement: { type: 'string', description: 'Replacement text' }
+      },
+      required: ['path', 'target', 'replacement'],
+      additionalProperties: false
+    },
+    timeoutMs: 20_000,
+    execute: async (args, ctx) => {
+      const filePath = resolveSafePath(String(args.path), ctx.cwd)
+      const target = String(args.target)
+      const replacement = String(args.replacement)
+      if (!target) throw new Error('target string cannot be empty.')
+      const original = await fs.readFile(filePath, 'utf8')
+      const firstIdx = original.indexOf(target)
+      if (firstIdx < 0) throw new Error(`Target text not found in "${filePath}".`)
+      if (original.indexOf(target, firstIdx + 1) >= 0) {
+        throw new Error(`Target text appears multiple times in "${filePath}". Provide more surrounding context.`)
+      }
+      const updated = `${original.slice(0, firstIdx)}${replacement}${original.slice(firstIdx + target.length)}`
+      const written = await writeAtomicVerified(path.dirname(filePath), filePath, updated)
+      return `Edited ${written.path} (${written.bytes} bytes, sha256: ${written.sha256.slice(0, 16)})`
+    }
+  })
+
+  registry.register({
+    name: 'fs_mkdir',
+    description: 'Create a directory (including missing parent directories) inside the workspace.',
+    category: 'fs',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Directory path to create' } },
+      required: ['path'],
+      additionalProperties: false
+    },
+    timeoutMs: 10_000,
+    execute: async (args, ctx) => {
+      const target = resolveSafePath(String(args.path), ctx.cwd)
+      await fs.mkdir(target, { recursive: true })
+      return `Directory ready: ${target}`
+    }
+  })
+
+  registry.register({
+    name: 'fs_list',
+    description: 'List files and directories inside the workspace, skipping node_modules, .git, dist, out.',
+    category: 'fs',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Directory path (defaults to workspace root)' },
+        maxDepth: { type: 'integer', description: 'Traversal depth (default 2, max 5)' },
+        maxEntries: { type: 'integer', description: 'Maximum entries (default 200, max 500)' }
+      },
+      additionalProperties: false
+    },
+    timeoutMs: 15_000,
+    execute: async (args, ctx) => {
+      const root = resolveSafePath(typeof args.path === 'string' && args.path ? args.path : '.', ctx.cwd)
+      const maxDepth = Math.min(Math.max(typeof args.maxDepth === 'number' ? args.maxDepth : 2, 1), 5)
+      const maxEntries = Math.min(Math.max(typeof args.maxEntries === 'number' ? args.maxEntries : 200, 1), 500)
+      const lines: string[] = []
+
+      const walk = async (dir: string, depth: number): Promise<void> => {
+        if (ctx.signal.aborted || lines.length >= maxEntries) return
+        const entries: Dirent<string>[] = await fs.readdir(dir, { withFileTypes: true })
+        entries.sort((a, b) => a.name.localeCompare(b.name))
+        for (const ent of entries) {
+          if (ctx.signal.aborted || lines.length >= maxEntries) return
+          if (ent.isDirectory() && IGNORED_DIRS.has(ent.name)) continue
+          const full = path.join(dir, ent.name)
+          const rel = path.relative(root, full).replace(/\\/g, '/')
+          lines.push(ent.isDirectory() ? `${rel}/` : rel)
+          if (ent.isDirectory() && depth < maxDepth) await walk(full, depth + 1)
+        }
+      }
+
+      await walk(root, 1)
+      return lines.length > 0 ? lines.join('\n') : '(empty directory)'
+    }
+  })
+
+  registry.register({
+    name: 'fs_search',
+    description: 'Recursively search text or regex across files inside the workspace.',
+    category: 'fs',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Literal text or regex pattern' },
+        path: { type: 'string', description: 'Root directory (defaults to workspace root)' },
+        isRegex: { type: 'boolean', description: 'Treat query as RegExp (default false)' },
+        maxMatches: { type: 'integer', description: 'Maximum matches (default 50, max 200)' }
+      },
+      required: ['query'],
+      additionalProperties: false
+    },
+    timeoutMs: 25_000,
+    execute: async (args, ctx) => {
+      const root = resolveSafePath(typeof args.path === 'string' && args.path ? args.path : '.', ctx.cwd)
+      const query = String(args.query)
+      if (!query) throw new Error('query cannot be empty.')
+      const matcher = args.isRegex === true ? new RegExp(query, 'i') : null
+      const lowerQuery = query.toLowerCase()
+      const maxMatches = Math.min(Math.max(typeof args.maxMatches === 'number' ? args.maxMatches : 50, 1), 200)
+      const matches: string[] = []
+
+      const walk = async (dir: string): Promise<void> => {
+        if (ctx.signal.aborted || matches.length >= maxMatches) return
+        let entries: Dirent<string>[]
+        try {
+          entries = await fs.readdir(dir, { withFileTypes: true })
+        } catch {
+          return
+        }
+        for (const ent of entries) {
+          if (ctx.signal.aborted || matches.length >= maxMatches) return
+          if (ent.isDirectory()) {
+            if (!IGNORED_DIRS.has(ent.name)) await walk(path.join(dir, ent.name))
+            continue
+          }
+          if (BINARY_EXTS.has(path.extname(ent.name).toLowerCase())) continue
+          const full = path.join(dir, ent.name)
+          try {
+            const stat = await fs.stat(full)
+            if (stat.size > 2_000_000) continue
+            const text = await fs.readFile(full, 'utf8')
+            if (text.includes('\0')) continue
+            const rel = path.relative(root, full).replace(/\\/g, '/')
+            const lines = text.split(/\r?\n/)
+            for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
+              const hit = matcher ? matcher.test(lines[i]) : lines[i].toLowerCase().includes(lowerQuery)
+              if (hit) matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 220)}`)
+            }
+          } catch {
+            continue
+          }
+        }
+      }
+
+      await walk(root)
+      if (ctx.signal.aborted) throw new Error('Search aborted.')
+      return matches.length > 0 ? matches.join('\n') : 'No matches found.'
+    }
+  })
+
+  registry.register({
+    name: 'shell_exec',
+    description: 'Run a shell command (PowerShell on Windows, /bin/sh on POSIX). Cancels cleanly via full process-tree termination.',
+    category: 'shell',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Shell command to execute' },
+        cwd: { type: 'string', description: 'Optional working directory inside workspace' },
+        timeoutMs: { type: 'integer', description: 'Timeout in ms (default 60000, max 300000)' }
+      },
+      required: ['command'],
+      additionalProperties: false
+    },
+    timeoutMs: 300_000,
+    execute: async (args, ctx) => {
+      const command = String(args.command).trim()
+      if (!command) throw new Error('command cannot be empty.')
+      const blocked = isBlockedShellCommand(command)
+      if (blocked) throw new Error(blocked)
+
+      const cwd =
+        typeof args.cwd === 'string' && args.cwd.trim()
+          ? resolveSafePath(args.cwd.trim(), ctx.cwd)
+          : ctx.cwd
+            ? resolveSafePath('.', ctx.cwd)
+            : process.cwd()
+      const timeoutMs = Math.min(Math.max(typeof args.timeoutMs === 'number' ? args.timeoutMs : 60_000, 500), 300_000)
+
+      return new Promise<string>((resolve, reject) => {
+        const isWin = process.platform === 'win32'
+        const child = isWin
+          ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+              cwd,
+              windowsHide: true,
+              stdio: ['ignore', 'pipe', 'pipe']
+            })
+          : spawn('/bin/sh', ['-c', command], {
+              cwd,
+              detached: true,
+              stdio: ['ignore', 'pipe', 'pipe']
+            })
+
+        let stdout = ''
+        let stderr = ''
+        let settled = false
+        let aborted = false
+        let timedOut = false
+
+        const cleanup = (): void => {
+          clearTimeout(timer)
+          ctx.signal.removeEventListener('abort', onAbort)
+        }
+
+        const terminateAndSettle = (reason: string): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          const pid = child.pid
+          const exitWait = new Promise<void>((res) => {
+            if (child.exitCode !== null || child.signalCode !== null) {
+              res()
+              return
+            }
+            const guard = setTimeout(res, 1_500)
+            child.once('close', () => {
+              clearTimeout(guard)
+              res()
+            })
+          })
+          const killWait = pid ? killProcessTree(pid) : Promise.resolve()
+          void Promise.all([killWait, exitWait]).then(() => reject(new Error(reason)))
+        }
+
+        const onAbort = (): void => {
+          aborted = true
+          terminateAndSettle('Command aborted and process tree terminated.')
+        }
+
+        const timer = setTimeout(() => {
+          timedOut = true
+          terminateAndSettle(`Command timed out after ${timeoutMs}ms and process tree was terminated.`)
+        }, timeoutMs)
+
+        ctx.signal.addEventListener('abort', onAbort, { once: true })
+        child.stdout?.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8')
+        })
+        child.stderr?.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8')
+        })
+        child.on('error', (err) => {
+          if (settled) return
+          cleanup()
+          settled = true
+          reject(err)
+        })
+        child.on('close', (code) => {
+          if (settled || aborted || timedOut) return
+          cleanup()
+          settled = true
+          const parts = [`exitCode: ${String(code ?? -1)}`]
+          if (stdout.trim()) parts.push(`stdout:\n${stdout.trimEnd()}`)
+          if (stderr.trim()) parts.push(`stderr:\n${stderr.trimEnd()}`)
+          resolve(parts.join('\n\n'))
+        })
+      })
+    }
+  })
+}

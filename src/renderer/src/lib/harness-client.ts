@@ -1,0 +1,235 @@
+import type {
+  HarnessEvent,
+  ProviderPreset,
+  ProviderTestResult,
+  SessionEvent,
+  SessionMeta
+} from '../types'
+
+interface RuntimeConn {
+  url: string
+  wsUrl: string
+  token: string
+}
+
+type Listener = (ev: HarnessEvent) => void
+
+class HarnessClient {
+  private conn: RuntimeConn | null = null
+  private ws: WebSocket | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private attempts = 0
+  private readonly listeners = new Map<string, Set<Listener>>()
+
+  private async getConn(force: boolean = false): Promise<RuntimeConn | null> {
+    if (!force && this.conn) return this.conn
+    try {
+      const info = await window.altoClean.getRuntimeInfo()
+      if (info?.status?.state === 'ready' && info.url && info.wsUrl && info.token) {
+        this.conn = { url: info.url, wsUrl: info.wsUrl, token: info.token }
+        return this.conn
+      }
+      this.conn = null
+      return null
+    } catch {
+      this.conn = null
+      return null
+    }
+  }
+
+  invalidate(): void {
+    this.conn = null
+    if (this.ws) {
+      try {
+        this.ws.close()
+      } catch {
+        /* ignore */
+      }
+      this.ws = null
+    }
+  }
+
+  private async req<T>(pathname: string, init: RequestInit = {}, retryAuth: boolean = true): Promise<{ status: number; data: T }> {
+    const conn = await this.getConn(false)
+    if (!conn) throw new Error('محرك Harness غير جاهز حالياً.')
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${conn.token}`,
+      ...((init.headers as Record<string, string> | undefined) ?? {})
+    }
+    if (init.body && !headers['content-type']) headers['content-type'] = 'application/json'
+    const res = await fetch(`${conn.url}${pathname}`, { ...init, headers })
+    if (res.status === 401 && retryAuth) {
+      await this.getConn(true)
+      return this.req<T>(pathname, init, false)
+    }
+    const data = (await res.json().catch(() => ({}))) as T
+    return { status: res.status, data }
+  }
+
+  async checkHealth(): Promise<{ ok: boolean; pid?: number; version?: string; url?: string }> {
+    const conn = await this.getConn(true)
+    if (!conn) return { ok: false }
+    try {
+      const res = await fetch(`${conn.url}/health`)
+      if (!res.ok) return { ok: false }
+      const body = (await res.json()) as { ok?: boolean; pid?: number; version?: string }
+      return { ok: body.ok === true, pid: body.pid, version: body.version, url: conn.url }
+    } catch {
+      this.conn = null
+      return { ok: false }
+    }
+  }
+
+  private ensureSocket(): void {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return
+    void this.getConn(false).then((conn) => {
+      if (!conn) return
+      if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return
+      const ws = new WebSocket(`${conn.wsUrl}?token=${encodeURIComponent(conn.token)}`)
+      this.ws = ws
+      ws.addEventListener('open', () => {
+        this.attempts = 0
+      })
+      ws.addEventListener('message', (msg) => {
+        try {
+          const parsed = JSON.parse(String(msg.data)) as { sessionId?: string; event?: HarnessEvent }
+          if (!parsed.sessionId || !parsed.event) return
+          const subs = this.listeners.get(parsed.sessionId)
+          if (!subs) return
+          for (const cb of subs) cb(parsed.event)
+        } catch {
+          /* ignore */
+        }
+      })
+      ws.addEventListener('close', () => {
+        if (this.ws === ws) this.ws = null
+        if (this.listeners.size === 0 || this.reconnectTimer) return
+        this.attempts += 1
+        const delayMs = Math.min(500 * 2 ** Math.min(this.attempts, 4), 6_000)
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null
+          this.ensureSocket()
+        }, delayMs)
+      })
+      ws.addEventListener('error', () => {
+        try {
+          ws.close()
+        } catch {
+          /* ignore */
+        }
+      })
+    })
+  }
+
+  subscribe(sessionId: string, listener: Listener): () => void {
+    let set = this.listeners.get(sessionId)
+    if (!set) {
+      set = new Set<Listener>()
+      this.listeners.set(sessionId, set)
+    }
+    set.add(listener)
+    this.ensureSocket()
+    return () => {
+      const cur = this.listeners.get(sessionId)
+      if (!cur) return
+      cur.delete(listener)
+      if (cur.size === 0) this.listeners.delete(sessionId)
+    }
+  }
+
+  async listSessions(): Promise<SessionMeta[]> {
+    const { status, data } = await this.req<{ sessions?: SessionMeta[] }>('/v1/sessions')
+    return status === 200 && Array.isArray(data.sessions) ? data.sessions : []
+  }
+
+  async createSession(opts: { title?: string; cwd?: string } = {}): Promise<SessionMeta> {
+    const { status, data } = await this.req<{ session?: SessionMeta; error?: string }>('/v1/sessions', {
+      method: 'POST',
+      body: JSON.stringify(opts)
+    })
+    if (status !== 201 || !data.session) throw new Error(data.error ?? `Create session failed (${status})`)
+    return data.session
+  }
+
+  async updateSession(sessionId: string, patch: { title?: string; cwd?: string | null }): Promise<SessionMeta | null> {
+    const { status, data } = await this.req<{ session?: SessionMeta }>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    })
+    return status === 200 ? data.session ?? null : null
+  }
+
+  async deleteSession(sessionId: string): Promise<boolean> {
+    const { status } = await this.req<{ ok?: boolean }>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE'
+    })
+    return status === 200
+  }
+
+  async getEvents(sessionId: string): Promise<SessionEvent[]> {
+    const { status, data } = await this.req<{ events?: SessionEvent[] }>(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    return status === 200 && Array.isArray(data.events) ? data.events : []
+  }
+
+  async runTurn(
+    sessionId: string,
+    payload: { text: string; providerId?: string; cwd?: string }
+  ): Promise<{ turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }> {
+    const { status, data } = await this.req<{
+      result?: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }
+      error?: string
+      code?: string
+    }>(`/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
+    if (status !== 200 || !data.result) {
+      const err = new Error(data.error ?? `Request failed (${status})`) as Error & { code?: string }
+      err.code = data.code
+      throw err
+    }
+    return data.result
+  }
+
+  async abort(sessionId: string): Promise<boolean> {
+    const { status, data } = await this.req<{ aborted?: boolean }>(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/abort`,
+      { method: 'POST' }
+    )
+    return status === 200 && data.aborted === true
+  }
+
+  async enqueueInbox(sessionId: string, text: string): Promise<boolean> {
+    const { status, data } = await this.req<{ queued?: number }>(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/inbox`,
+      { method: 'POST', body: JSON.stringify({ text }) }
+    )
+    return status === 200 && (data.queued ?? 0) > 0
+  }
+
+  async testProvider(profile: {
+    id: string
+    label: string
+    preset: ProviderPreset
+    baseURL: string
+    apiKey: string
+    model: string
+    enabled: boolean
+    systemRole?: boolean
+  }): Promise<ProviderTestResult> {
+    const { data } = await this.req<ProviderTestResult>('/v1/providers/test', {
+      method: 'POST',
+      body: JSON.stringify({ profile })
+    })
+    return data
+  }
+
+  async listTools(): Promise<Array<{ name: string; description: string; category: string }>> {
+    const { status, data } = await this.req<{ tools?: Array<{ name: string; description: string; category: string }> }>('/v1/tools')
+    return status === 200 && Array.isArray(data.tools) ? data.tools : []
+  }
+}
+
+export const harnessClient = new HarnessClient()
