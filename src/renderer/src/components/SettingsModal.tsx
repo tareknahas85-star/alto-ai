@@ -3,6 +3,7 @@ import { useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import {
   PRESET_META,
+  type ProviderModelEntry,
   type ProviderPreset,
   type ProviderTestResult,
   type PublicProviderState,
@@ -34,7 +35,8 @@ const PRESET_LIST: ProviderPreset[] = [
 
 interface FetchedModelState {
   loading: boolean
-  models: string[]
+  entries: ProviderModelEntry[]
+  tier: 'all' | 'free' | 'paid'
   filter: string
   error?: string
 }
@@ -136,7 +138,12 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
   const fetchModels = async (p: DraftProfile): Promise<void> => {
     setFetchedModels((prev) => ({
       ...prev,
-      [p.id]: { loading: true, models: prev[p.id]?.models ?? [], filter: '' }
+      [p.id]: {
+        loading: true,
+        entries: prev[p.id]?.entries ?? [],
+        tier: prev[p.id]?.tier ?? 'all',
+        filter: ''
+      }
     }))
     try {
       const res = await harnessClient.listProviderModels({
@@ -148,17 +155,29 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
         model: p.model,
         enabled: p.enabled
       })
-      if (res.ok && res.models.length > 0) {
+      const entries: ProviderModelEntry[] =
+        res.entries && res.entries.length > 0
+          ? res.entries
+          : res.models.map((id) => ({ id, isFree: /:free$|^free\//i.test(id) || id === 'openrouter/free' }))
+      if (res.ok && entries.length > 0) {
+        const hasFree = entries.some((e) => e.isFree)
+        const hasPaid = entries.some((e) => !e.isFree)
         setFetchedModels((prev) => ({
           ...prev,
-          [p.id]: { loading: false, models: res.models, filter: '' }
+          [p.id]: {
+            loading: false,
+            entries,
+            tier: hasFree && hasPaid ? 'free' : 'all',
+            filter: ''
+          }
         }))
       } else {
         setFetchedModels((prev) => ({
           ...prev,
           [p.id]: {
             loading: false,
-            models: [],
+            entries: [],
+            tier: 'all',
             filter: '',
             error: res.error ?? 'لم يتم العثور على موديلات.'
           }
@@ -169,7 +188,8 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
         ...prev,
         [p.id]: {
           loading: false,
-          models: [],
+          entries: [],
+          tier: 'all',
           filter: '',
           error: err instanceof Error ? err.message : String(err)
         }
@@ -275,20 +295,66 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                         placeholder={meta.defaultModel}
                         onChange={(e) => update(p.id, { model: e.target.value })}
                       />
-                      {fetchedModels[p.id] && fetchedModels[p.id].models.length > 0 && (() => {
+                      {fetchedModels[p.id] && fetchedModels[p.id].entries.length > 0 && (() => {
                         const fm = fetchedModels[p.id]
+                        const freeCount = fm.entries.filter((e) => e.isFree).length
+                        const paidCount = fm.entries.length - freeCount
+                        const byTier =
+                          fm.tier === 'free'
+                            ? fm.entries.filter((e) => e.isFree)
+                            : fm.tier === 'paid'
+                              ? fm.entries.filter((e) => !e.isFree)
+                              : fm.entries
                         const needle = fm.filter.trim().toLowerCase()
                         const visible = needle
-                          ? fm.models.filter((m) => m.toLowerCase().includes(needle))
-                          : fm.models
+                          ? byTier.filter((m) => m.id.toLowerCase().includes(needle))
+                          : byTier
                         return (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
-                            {fm.models.length > 15 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
+                            <div className="tier-row">
+                              <button
+                                type="button"
+                                className={`tier-pill ${fm.tier === 'free' ? 'active' : ''}`}
+                                onClick={() =>
+                                  setFetchedModels((prev) => ({
+                                    ...prev,
+                                    [p.id]: { ...prev[p.id], tier: 'free' }
+                                  }))
+                                }
+                              >
+                                مجاني فقط ({freeCount})
+                              </button>
+                              <button
+                                type="button"
+                                className={`tier-pill ${fm.tier === 'paid' ? 'active' : ''}`}
+                                onClick={() =>
+                                  setFetchedModels((prev) => ({
+                                    ...prev,
+                                    [p.id]: { ...prev[p.id], tier: 'paid' }
+                                  }))
+                                }
+                              >
+                                مدفوع ({paidCount})
+                              </button>
+                              <button
+                                type="button"
+                                className={`tier-pill ${fm.tier === 'all' ? 'active' : ''}`}
+                                onClick={() =>
+                                  setFetchedModels((prev) => ({
+                                    ...prev,
+                                    [p.id]: { ...prev[p.id], tier: 'all' }
+                                  }))
+                                }
+                              >
+                                الكل ({fm.entries.length})
+                              </button>
+                            </div>
+                            {byTier.length > 12 && (
                               <input
                                 className="ltr"
                                 style={{ fontSize: 11, padding: '4px 8px' }}
                                 value={fm.filter}
-                                placeholder={`بحث ضمن ${fm.models.length} موديل...`}
+                                placeholder={`بحث ضمن ${byTier.length} موديل...`}
                                 onChange={(e) =>
                                   setFetchedModels((prev) => ({
                                     ...prev,
@@ -299,15 +365,15 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                             )}
                             <select
                               className="model-select ltr"
-                              value={fm.models.includes(p.model) ? p.model : ''}
+                              value={visible.some((e) => e.id === p.model) ? p.model : ''}
                               onChange={(e) => {
                                 if (e.target.value) update(p.id, { model: e.target.value })
                               }}
                             >
                               <option value="">اختر من {visible.length} موديل متاح...</option>
                               {visible.map((m) => (
-                                <option key={m} value={m}>
-                                  {m}
+                                <option key={m.id} value={m.id}>
+                                  {m.isFree ? `🆓 ${m.id}` : m.id}
                                 </option>
                               ))}
                             </select>

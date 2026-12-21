@@ -10,6 +10,7 @@ import { compactMessages, estimateMessageChars, findBalancedCutPoints, type Loop
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import {
   filterNvidiaChatModels,
+  listProviderModels,
   OpenAICompatAdapter,
   PROVIDER_PRESETS,
   ProviderRouter,
@@ -719,5 +720,101 @@ test('v0.2.0: multimodal image & text attachments round-trip through adapter, co
     assert.equal(um.attachments?.[1].data, 'console.log(42)')
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.2.1: thinking-only response succeeds, OpenRouter defaults to openrouter/free, listProviderModels removes 150 cap and sorts free first', async () => {
+  assert.equal(PROVIDER_PRESETS.openrouter.defaultModel, 'openrouter/free')
+
+  // Non-streaming reasoning-only response does not throw EMPTY_RESPONSE
+  const nsClient = {
+    chat: {
+      completions: {
+        create: async () => ({
+          choices: [{ finish_reason: 'length', message: { content: '', reasoning: 'thinking step 1' } }]
+        })
+      }
+    }
+  } as unknown as ConstructorParameters<typeof OpenAICompatAdapter>[0]['client']
+
+  const nsAdapter = new OpenAICompatAdapter({
+    id: 'think-ns',
+    name: 'Think NS',
+    baseURL: 'https://openrouter.ai/api/v1',
+    apiKey: 'fake',
+    capabilities: { streaming: false, nativeTools: false, systemRole: true },
+    client: nsClient
+  })
+  const nsRes = await nsAdapter.complete({
+    model: 'deepseek/deepseek-v4.1-flash',
+    messages: [{ role: 'user', content: 'OK' }]
+  })
+  assert.equal(nsRes.reasoning, 'thinking step 1')
+
+  // Streaming reasoning-only response does not throw EMPTY_RESPONSE
+  const streamClient = {
+    chat: {
+      completions: {
+        create: async () =>
+          (async function* () {
+            yield { choices: [{ delta: { reasoning: 'stream thought' } }] }
+            yield { choices: [{ finish_reason: 'stop', delta: {} }] }
+          })()
+      }
+    }
+  } as unknown as ConstructorParameters<typeof OpenAICompatAdapter>[0]['client']
+
+  const streamAdapter = new OpenAICompatAdapter({
+    id: 'think-s',
+    name: 'Think S',
+    baseURL: 'https://openrouter.ai/api/v1',
+    apiKey: 'fake',
+    capabilities: { streaming: true, nativeTools: false, systemRole: true },
+    client: streamClient
+  })
+  const sRes = await streamAdapter.complete({
+    model: 'deepseek/deepseek-v4.1-flash',
+    messages: [{ role: 'user', content: 'OK' }]
+  })
+  assert.equal(sRes.reasoning, 'stream thought')
+
+  // listProviderModels keeps >150 OpenRouter models, marks free via :free and pricing=0, puts free first
+  const origFetch = globalThis.fetch
+  const fakeModels = Array.from({ length: 220 }, (_, i) => ({
+    id: `vendor-${String(i).padStart(3, '0')}/model`,
+    pricing: { prompt: '0.000001', completion: '0.000002' }
+  }))
+  fakeModels.push(
+    { id: 'z-vendor/chat:free', pricing: { prompt: '0', completion: '0' } },
+    { id: 'y-vendor/zero-priced', pricing: { prompt: '0', completion: '0' } }
+  )
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ data: fakeModels }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })) as typeof fetch
+
+  try {
+    const listed = await listProviderModels({
+      id: 'or1',
+      label: 'OpenRouter',
+      preset: 'openrouter',
+      baseURL: 'https://openrouter.ai/api/v1',
+      apiKey: 'fake-key',
+      model: 'openrouter/free',
+      enabled: true
+    })
+    assert.equal(listed.ok, true)
+    assert.equal(listed.models.length, 223) // 222 + auto-injected openrouter/free
+    assert.equal(listed.models[0], 'openrouter/free')
+    assert.equal(listed.entries[0].isFree, true)
+    assert.equal(listed.entries[1].id, 'y-vendor/zero-priced')
+    assert.equal(listed.entries[1].isFree, true)
+    assert.equal(listed.entries[2].id, 'z-vendor/chat:free')
+    assert.equal(listed.entries[2].isFree, true)
+    assert.equal(listed.entries[3].isFree, false)
+  } finally {
+    globalThis.fetch = origFetch
   }
 })

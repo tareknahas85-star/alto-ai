@@ -142,9 +142,16 @@ export interface ProviderTestResult {
   error?: string
 }
 
+export interface ProviderModelEntry {
+  id: string
+  isFree: boolean
+  supportsTools?: boolean
+}
+
 export interface ProviderModelsResult {
   ok: boolean
   models: string[]
+  entries?: ProviderModelEntry[]
   latencyMs: number
   error?: string
 }
@@ -170,7 +177,7 @@ export const PRESET_META: Record<
   openrouter: {
     label: 'OpenRouter',
     baseURL: 'https://openrouter.ai/api/v1',
-    defaultModel: 'anthropic/claude-sonnet-4',
+    defaultModel: 'openrouter/free',
     needsKey: true,
     placeholder: 'sk-or-v1-...'
   },

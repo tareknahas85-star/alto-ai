@@ -397,6 +397,23 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: var(--bg); 
   outline: none;
 }
 .model-select:focus { border-color: var(--primary); }
+.tier-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.tier-pill {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.tier-pill:hover { color: var(--text); border-color: #354764; }
+.tier-pill.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--primary);
+  color: var(--primary);
+  font-weight: 600;
+}
 
 /* Markdown & code highlighting */
 .md-root { display: flex; flex-direction: column; gap: 8px; white-space: normal; }

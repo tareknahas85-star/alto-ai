@@ -19,7 +19,7 @@ export const PROVIDER_PRESETS: Record<ProviderPreset, { label: string; baseURL: 
   openrouter: {
     label: 'OpenRouter',
     baseURL: 'https://openrouter.ai/api/v1',
-    defaultModel: 'anthropic/claude-sonnet-4',
+    defaultModel: 'openrouter/free',
     needsKey: true
   },
   apinex: {
@@ -333,6 +333,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
             | {
                 content?: string | null
                 reasoning_content?: string | null
+                reasoning?: string | null
                 extra_content?: Record<string, unknown>
                 tool_calls?: Array<{
                   index?: number
@@ -347,7 +348,8 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
             text += delta.content
             req.onDelta?.(delta.content)
           }
-          if (delta?.reasoning_content) reasoning += delta.reasoning_content
+          const deltaReasoning = delta?.reasoning_content ?? delta?.reasoning
+          if (deltaReasoning) reasoning += deltaReasoning
           if (delta?.extra_content && typeof delta.extra_content === 'object') {
             deltaExtraContent = mergeExtraContent(deltaExtraContent, delta.extra_content)
           }
@@ -383,7 +385,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
         if (deltaExtraContent && toolCalls.length > 0 && !toolCalls[0].extraContent) {
           toolCalls[0].extraContent = deltaExtraContent
         }
-        if (!text.trim() && toolCalls.length === 0) {
+        if (!text.trim() && !reasoning.trim() && toolCalls.length === 0) {
           throw new HarnessError('EMPTY_RESPONSE', `Empty streamed response from ${this.id}:${req.model}`, {
             provider: this.id
           })
@@ -412,7 +414,8 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
       const choice = completion.choices?.[0]
       const msg = choice?.message
       const text = typeof msg?.content === 'string' ? msg.content : ''
-      const reasoningRaw = (msg as { reasoning_content?: string | null } | undefined)?.reasoning_content
+      const msgWithReasoning = msg as { reasoning_content?: string | null; reasoning?: string | null } | undefined
+      const reasoningRaw = msgWithReasoning?.reasoning_content ?? msgWithReasoning?.reasoning
       const reasoning = typeof reasoningRaw === 'string' && reasoningRaw ? reasoningRaw : undefined
       if (text) req.onDelta?.(text)
       const toolCalls: LoopToolCall[] = (msg?.tool_calls ?? [])
@@ -427,7 +430,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
           }
         })
 
-      if (!text.trim() && toolCalls.length === 0) {
+      if (!text.trim() && !reasoning?.trim() && toolCalls.length === 0) {
         throw new HarnessError('EMPTY_RESPONSE', `Empty response from ${this.id}:${req.model}`, {
           provider: this.id
         })
@@ -736,7 +739,7 @@ export async function testProviderProfile(
     name: profile.label || 'Probe',
     baseURL: baseURL || undefined,
     apiKey: profile.apiKey.trim() || 'local',
-    timeoutMs: 20_000,
+    timeoutMs: 35_000,
     capabilities: {
       nativeTools: false,
       streaming: false,
@@ -748,12 +751,16 @@ export async function testProviderProfile(
       {
         model: profile.model.trim(),
         messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
-        maxTokens: 8,
+        maxTokens: 128,
         temperature: 0
       },
       signal
     )
-    return { ok: true, latencyMs: Date.now() - started, reply: res.text.trim().slice(0, 60) }
+    return {
+      ok: true,
+      latencyMs: Date.now() - started,
+      reply: (res.text.trim() || res.reasoning?.trim() || 'OK').slice(0, 60)
+    }
   } catch (err) {
     const classified = classifyError(err, profile.id)
     return {
@@ -788,55 +795,97 @@ export function filterNvidiaChatModels(ids: string[]): string[] {
   return [...pref, ...rest]
 }
 
-function dedupeCap(ids: string[], cap: number = 150): string[] {
-  const out: string[] = []
+export interface ProviderModelEntry {
+  id: string
+  isFree: boolean
+  supportsTools?: boolean
+}
+
+function dedupeCapEntries(entries: ProviderModelEntry[], cap: number = 1000): ProviderModelEntry[] {
+  const out: ProviderModelEntry[] = []
   const seen = new Set<string>()
-  for (const raw of ids) {
-    const id = raw.trim()
+  for (const entry of entries) {
+    const id = entry.id.trim()
     if (!id || seen.has(id)) continue
     seen.add(id)
-    out.push(id)
+    out.push({ ...entry, id })
     if (out.length >= cap) break
   }
   return out
 }
 
-function extractModelIds(payload: unknown): string[] {
-  const items = Array.isArray(payload)
-    ? payload
-    : payload && typeof payload === 'object'
-      ? Array.isArray((payload as { data?: unknown }).data)
-        ? (payload as { data: unknown[] }).data
-        : Array.isArray((payload as { models?: unknown }).models)
-          ? (payload as { models: unknown[] }).models
-          : []
-      : []
-  const ids: string[] = []
-  for (const item of items) {
-    if (typeof item === 'string') ids.push(item)
-    else if (item && typeof item === 'object') {
-      const id = (item as { id?: unknown }).id
-      const name = (item as { name?: unknown }).name
-      if (typeof id === 'string' && id.trim()) ids.push(id)
-      else if (typeof name === 'string' && name.trim()) ids.push(name)
-    }
+function extractModelArray(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload
+  if (payload && typeof payload === 'object') {
+    const rec = payload as { data?: unknown; models?: unknown }
+    if (Array.isArray(rec.data)) return rec.data
+    if (Array.isArray(rec.models)) return rec.models
   }
-  return ids
+  return []
+}
+
+function parseModelEntries(payload: unknown, preset: ProviderPreset): ProviderModelEntry[] {
+  const items = extractModelArray(payload)
+  const out: ProviderModelEntry[] = []
+  for (const item of items) {
+    if (typeof item === 'string') {
+      const id = item.trim()
+      if (!id) continue
+      out.push({
+        id,
+        isFree:
+          preset === 'nvidia' ||
+          preset === 'ollama' ||
+          /:free$/i.test(id) ||
+          /^free\//i.test(id) ||
+          id === 'openrouter/free'
+      })
+      continue
+    }
+    if (!item || typeof item !== 'object') continue
+    const rec = item as {
+      id?: unknown
+      name?: unknown
+      allowFree?: unknown
+      supportsTools?: unknown
+      pricing?: { prompt?: unknown; completion?: unknown }
+    }
+    const rawId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : typeof rec.name === 'string' ? rec.name.trim() : ''
+    if (!rawId) continue
+    let isFree =
+      preset === 'nvidia' ||
+      preset === 'ollama' ||
+      /:free$/i.test(rawId) ||
+      /^free\//i.test(rawId) ||
+      rawId === 'openrouter/free'
+    if (preset === 'apinex' && rec.allowFree === true) isFree = true
+    if (preset === 'openrouter' && rec.pricing) {
+      const p = Number(rec.pricing.prompt)
+      const c = Number(rec.pricing.completion)
+      if (Number.isFinite(p) && Number.isFinite(c) && p === 0 && c === 0) isFree = true
+    }
+    out.push({
+      id: rawId,
+      isFree,
+      ...(typeof rec.supportsTools === 'boolean' ? { supportsTools: rec.supportsTools } : {})
+    })
+  }
+  return out
 }
 
 export async function listProviderModels(
   profile: ConfiguredProviderProfile,
   signal?: AbortSignal
-): Promise<{ ok: boolean; models: string[]; latencyMs: number; error?: string }> {
+): Promise<{ ok: boolean; models: string[]; entries: ProviderModelEntry[]; latencyMs: number; error?: string }> {
   const started = Date.now()
   const baseURL = (profile.baseURL.trim() || PROVIDER_PRESETS[profile.preset]?.baseURL || '').replace(/\/+$/, '')
   const apiKey = profile.apiKey.trim()
 
   if (!baseURL) {
-    return { ok: false, models: [], latencyMs: 0, error: 'Base URL is required.' }
+    return { ok: false, models: [], entries: [], latencyMs: 0, error: 'Base URL is required.' }
   }
   if (PROVIDER_PRESETS[profile.preset]?.needsKey && !apiKey && profile.preset !== 'apinex') {
-    return { ok: false, models: [], latencyMs: 0, error: 'API key is required to list models.' }
+    return { ok: false, models: [], entries: [], latencyMs: 0, error: 'API key is required to list models.' }
   }
 
   const timeoutSignal = AbortSignal.timeout(15_000)
@@ -856,26 +905,16 @@ export async function listProviderModels(
       try {
         const pubRes = await fetch('https://apinex.bond/api/public/models', { signal: fetchSignal })
         if (pubRes.ok) {
-          const pubJson = (await pubRes.json()) as unknown
-          const entries = Array.isArray(pubJson)
-            ? pubJson
-            : pubJson && typeof pubJson === 'object' && Array.isArray((pubJson as { data?: unknown }).data)
-              ? (pubJson as { data: unknown[] }).data
-              : pubJson && typeof pubJson === 'object' && Array.isArray((pubJson as { models?: unknown }).models)
-                ? (pubJson as { models: unknown[] }).models
-                : []
-          const typed = entries.filter((e): e is { id?: string; allowFree?: boolean; supportsTools?: boolean } =>
-            Boolean(e && typeof e === 'object' && typeof (e as { id?: unknown }).id === 'string')
-          )
-          const sorted = [...typed].sort((a, b) => {
-            const sa = (a.allowFree ? 2 : 0) + (a.supportsTools ? 1 : 0)
-            const sb = (b.allowFree ? 2 : 0) + (b.supportsTools ? 1 : 0)
+          const parsed = parseModelEntries(await pubRes.json(), 'apinex')
+          const sorted = [...parsed].sort((a, b) => {
+            const sa = (a.isFree ? 2 : 0) + (a.supportsTools ? 1 : 0)
+            const sb = (b.isFree ? 2 : 0) + (b.supportsTools ? 1 : 0)
             if (sb !== sa) return sb - sa
-            return String(a.id).localeCompare(String(b.id))
+            return a.id.localeCompare(b.id)
           })
-          const models = dedupeCap(sorted.map((e) => String(e.id)))
-          if (models.length > 0) {
-            return { ok: true, models, latencyMs: Date.now() - started }
+          const entries = dedupeCapEntries(sorted)
+          if (entries.length > 0) {
+            return { ok: true, models: entries.map((e) => e.id), entries, latencyMs: Date.now() - started }
           }
         }
       } catch {
@@ -887,8 +926,10 @@ export async function listProviderModels(
       try {
         const r1 = await fetch(`${baseURL}/models`, { headers, signal: fetchSignal })
         if (r1.ok) {
-          const models = dedupeCap(extractModelIds(await r1.json()))
-          if (models.length > 0) return { ok: true, models, latencyMs: Date.now() - started }
+          const entries = dedupeCapEntries(parseModelEntries(await r1.json(), 'ollama'))
+          if (entries.length > 0) {
+            return { ok: true, models: entries.map((e) => e.id), entries, latencyMs: Date.now() - started }
+          }
         }
       } catch {
         /* try /api/tags */
@@ -896,10 +937,10 @@ export async function listProviderModels(
       const tagsUrl = `${baseURL.replace(/\/v1$/, '')}/api/tags`
       const r2 = await fetch(tagsUrl, { signal: fetchSignal })
       if (!r2.ok) {
-        return { ok: false, models: [], latencyMs: Date.now() - started, error: `HTTP ${r2.status}` }
+        return { ok: false, models: [], entries: [], latencyMs: Date.now() - started, error: `HTTP ${r2.status}` }
       }
-      const models = dedupeCap(extractModelIds(await r2.json()))
-      return { ok: true, models, latencyMs: Date.now() - started }
+      const entries = dedupeCapEntries(parseModelEntries(await r2.json(), 'ollama'))
+      return { ok: true, models: entries.map((e) => e.id), entries, latencyMs: Date.now() - started }
     }
 
     const res = await fetch(`${baseURL}/models`, { headers, signal: fetchSignal })
@@ -908,25 +949,42 @@ export async function listProviderModels(
       return {
         ok: false,
         models: [],
+        entries: [],
         latencyMs: Date.now() - started,
         error: `HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`
       }
     }
-    let ids = extractModelIds(await res.json())
+    let parsed = parseModelEntries(await res.json(), profile.preset)
     if (profile.preset === 'gemini') {
-      const normalized = ids.map((id) => id.replace(/^models\//, ''))
-      const onlyGemini = normalized.filter((id) => id.toLowerCase().startsWith('gemini-'))
-      ids = onlyGemini.length > 0 ? onlyGemini : normalized
+      const normalized = parsed.map((e) => ({ ...e, id: e.id.replace(/^models\//, '') }))
+      const onlyGemini = normalized.filter((e) => e.id.toLowerCase().startsWith('gemini-'))
+      parsed = onlyGemini.length > 0 ? onlyGemini : normalized
+      parsed.sort((a, b) => a.id.localeCompare(b.id))
     } else if (profile.preset === 'nvidia') {
-      ids = filterNvidiaChatModels(ids)
+      const filteredIds = filterNvidiaChatModels(parsed.map((e) => e.id))
+      parsed = filteredIds.map((id) => ({ id, isFree: true }))
+    } else if (profile.preset === 'openrouter') {
+      const hasAutoFree = parsed.some((e) => e.id === 'openrouter/free')
+      if (!hasAutoFree) parsed.unshift({ id: 'openrouter/free', isFree: true })
+      parsed.sort((a, b) => {
+        if (a.id === 'openrouter/free') return -1
+        if (b.id === 'openrouter/free') return 1
+        if (a.isFree !== b.isFree) return a.isFree ? -1 : 1
+        return a.id.localeCompare(b.id)
+      })
     } else {
-      ids = ids.sort((a, b) => a.localeCompare(b))
+      parsed.sort((a, b) => {
+        if (a.isFree !== b.isFree) return a.isFree ? -1 : 1
+        return a.id.localeCompare(b.id)
+      })
     }
-    return { ok: true, models: dedupeCap(ids), latencyMs: Date.now() - started }
+    const entries = dedupeCapEntries(parsed)
+    return { ok: true, models: entries.map((e) => e.id), entries, latencyMs: Date.now() - started }
   } catch (err) {
     return {
       ok: false,
       models: [],
+      entries: [],
       latencyMs: Date.now() - started,
       error: err instanceof Error ? err.message : String(err)
     }
