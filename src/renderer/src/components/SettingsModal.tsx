@@ -5,6 +5,7 @@ import {
   PRESET_META,
   type ProviderModelEntry,
   type ProviderPreset,
+  type ProviderRole,
   type ProviderTestResult,
   type PublicProviderState,
   type SaveProfileInput
@@ -50,6 +51,8 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
       baseURL: p.baseURL,
       model: p.model,
       enabled: p.enabled,
+      autoPool: Boolean(p.autoPool),
+      role: p.role ?? 'auto',
       systemRole: p.systemRole,
       streaming: p.streaming,
       nativeTools: p.nativeTools,
@@ -75,6 +78,8 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
       baseURL: meta.baseURL,
       model: meta.defaultModel,
       enabled: true,
+      autoPool: preset === 'apinex' || preset === 'nvidia' || preset === 'openrouter',
+      role: 'auto',
       apiKey: '',
       hasKey: false,
       keyHint: ''
@@ -405,6 +410,31 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                         onChange={(e) => update(p.id, { apiKey: e.target.value, clearKey: false })}
                       />
                     </div>
+                  </div>
+
+                  <div className="profile-orch-row">
+                    <label className="orch-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(p.autoPool)}
+                        onChange={(e) => update(p.id, { autoPool: e.target.checked })}
+                      />
+                      <span>تدوير تلقائي للموديلات المجانية (Auto Pool)</span>
+                    </label>
+                    <label className="orch-role">
+                      <span>الدور بالأوركستريتور:</span>
+                      <select
+                        className="model-select"
+                        style={{ width: 'auto', padding: '3px 8px' }}
+                        value={p.role ?? 'auto'}
+                        onChange={(e) => update(p.id, { role: e.target.value as ProviderRole })}
+                      >
+                        <option value="auto">تلقائي (الكل)</option>
+                        <option value="fast">سريع للدردشة</option>
+                        <option value="coding">برمجة وأدوات</option>
+                        <option value="planning">تخطيط وتفكير</option>
+                      </select>
+                    </label>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>

@@ -4,7 +4,19 @@ import { ChatView, type LiveToolCard } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { harnessClient } from './lib/harness-client'
-import type { AttachmentInput, PublicProviderState, SessionEvent, SessionMeta } from './types'
+import type { AttachmentInput, PublicProviderState, RoutingMode, SessionEvent, SessionMeta } from './types'
+
+const MODE_STORAGE_KEY = 'alto-clean:routing-mode'
+
+function loadSavedMode(): RoutingMode {
+  try {
+    const raw = localStorage.getItem(MODE_STORAGE_KEY)
+    if (raw === 'auto' || raw === 'manual' || raw === 'plan_execute') return raw
+  } catch {
+    /* ignore */
+  }
+  return 'auto'
+}
 
 export function App(): ReactElement {
   const [health, setHealth] = useState<{ ok: boolean; pid?: number; version?: string }>({ ok: false })
@@ -14,6 +26,8 @@ export function App(): ReactElement {
   const [events, setEvents] = useState<SessionEvent[]>([])
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [routingMode, setRoutingMode] = useState<RoutingMode>(loadSavedMode)
+  const [poolRefreshing, setPoolRefreshing] = useState(false)
 
   const [running, setRunning] = useState(false)
   const [streamText, setStreamText] = useState('')
@@ -142,9 +156,12 @@ export function App(): ReactElement {
     providers.profiles.find((p) => p.id === providers.activeId && p.enabled) ??
     providers.profiles.find((p) => p.enabled)
   const hasProvider = Boolean(
-    activeProfile &&
-      activeProfile.model.trim() &&
-      (activeProfile.preset === 'ollama' || activeProfile.preset === 'custom' || activeProfile.hasKey)
+    providers.profiles.some(
+      (p) =>
+        p.enabled &&
+        (p.model.trim() || p.autoPool) &&
+        (p.preset === 'ollama' || p.preset === 'custom' || p.hasKey)
+    )
   )
 
   const sendMessage = async (text: string, attachments?: AttachmentInput[]): Promise<void> => {
@@ -164,7 +181,9 @@ export function App(): ReactElement {
     activeRunSidRef.current = sid
 
     const unsub = harnessClient.subscribe(sid, (ev) => {
-      if (ev.type === 'stream/delta') {
+      if (ev.type === 'routing/selected') {
+        setStatusNote(`⚡ ${ev.intentLabel} ← ${ev.model} (من ${ev.poolSize} مرشحين)`)
+      } else if (ev.type === 'stream/delta') {
         setStreamText((prev) => prev + ev.delta)
         setStatusNote('')
       } else if (ev.type === 'tool/start') {
@@ -218,7 +237,8 @@ export function App(): ReactElement {
         text,
         providerId: activeProfile?.id,
         cwd: workspace ?? undefined,
-        attachments
+        attachments,
+        mode: routingMode
       })
     } catch {
       /* turn/failed or turn/aborted is already persisted in JSONL */
@@ -266,7 +286,31 @@ export function App(): ReactElement {
     }
   }
 
-  const enabledProfiles = providers.profiles.filter((p) => p.enabled && p.model.trim())
+  const changeMode = (next: RoutingMode): void => {
+    setRoutingMode(next)
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, next)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const refreshPools = async (): Promise<void> => {
+    if (poolRefreshing) return
+    setPoolRefreshing(true)
+    try {
+      const res = await harnessClient.refreshOrchestratorPools()
+      const total = res.pools.reduce((sum, p) => sum + p.freeCount, 0)
+      setStatusNote(`تم تحديث مجمّع الموديلات المجانية (${total} موديل مجاني)`)
+      setTimeout(() => setStatusNote(''), 2500)
+    } catch (err) {
+      setStatusNote('تعذّر تحديث الموديلات: ' + (err instanceof Error ? err.message : String(err)))
+    } finally {
+      setPoolRefreshing(false)
+    }
+  }
+
+  const enabledProfiles = providers.profiles.filter((p) => p.enabled && (p.model.trim() || p.autoPool))
   const activeSession = sessions.find((s) => s.id === activeSessionId)
 
   return (
@@ -297,22 +341,67 @@ export function App(): ReactElement {
             <button className="btn btn-sm" onClick={() => void restartHarness()} title="إعادة تشغيل المحرك">
               <RefreshCw size={12} />
             </button>
-            {enabledProfiles.length > 0 ? (
-              <div className="chip model-switcher" title="تبديل الموديل بسرعة">
-                <span className={`dot ${hasProvider ? 'dot-ok' : 'dot-err'}`} />
-                <select
-                  className="model-switcher-select"
-                  value={activeProfile?.id ?? enabledProfiles[0].id}
-                  onChange={(e) => void switchActiveProvider(e.target.value)}
+            {enabledProfiles.length > 0 && (
+              <div className="mode-group" title="وضع التوجيه">
+                <button
+                  type="button"
+                  className={`mode-btn ${routingMode === 'auto' ? 'active' : ''}`}
                   disabled={running}
+                  onClick={() => changeMode('auto')}
                 >
-                  {enabledProfiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.model} ({p.label})
-                    </option>
-                  ))}
-                </select>
+                  ⚡ تلقائي
+                </button>
+                <button
+                  type="button"
+                  className={`mode-btn ${routingMode === 'manual' ? 'active' : ''}`}
+                  disabled={running}
+                  onClick={() => changeMode('manual')}
+                >
+                  📌 يدوي
+                </button>
+                <button
+                  type="button"
+                  className={`mode-btn ${routingMode === 'plan_execute' ? 'active' : ''}`}
+                  disabled={running}
+                  onClick={() => changeMode('plan_execute')}
+                >
+                  🧠 خطة ← تنفيذ
+                </button>
               </div>
+            )}
+            {enabledProfiles.length > 0 ? (
+              routingMode === 'manual' ? (
+                <div className="chip model-switcher" title="تبديل الموديل بسرعة">
+                  <span className={`dot ${hasProvider ? 'dot-ok' : 'dot-err'}`} />
+                  <select
+                    className="model-switcher-select"
+                    value={activeProfile?.id ?? enabledProfiles[0].id}
+                    onChange={(e) => void switchActiveProvider(e.target.value)}
+                    disabled={running}
+                  >
+                    {enabledProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.model || 'Auto Pool'} ({p.label})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="chip" style={{ gap: 6 }}>
+                  <span className={`dot ${hasProvider ? 'dot-ok' : 'dot-err'}`} />
+                  <span>الأوركستريتور · {enabledProfiles.length} مزوّدات</span>
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    style={{ padding: 2 }}
+                    disabled={poolRefreshing}
+                    onClick={() => void refreshPools()}
+                    title="تحديث قائمة الموديلات المجانية"
+                  >
+                    <RefreshCw size={11} />
+                  </button>
+                </div>
+              )
             ) : (
               <button className="chip" onClick={() => setSettingsOpen(true)} style={{ cursor: 'pointer' }}>
                 <span className="dot dot-err" />

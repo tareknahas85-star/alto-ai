@@ -1,0 +1,360 @@
+import {
+  createAdapterForProfile,
+  listProviderModels,
+  PROVIDER_PRESETS,
+  type ConfiguredProviderProfile,
+  type ProviderCandidate,
+  type ProviderModelEntry,
+  type ProviderPreset,
+  type ProviderRouter
+} from './providers'
+
+export type RoutingMode = 'auto' | 'manual' | 'plan_execute'
+export type TaskIntentKind = 'fast' | 'coding' | 'planning'
+
+export interface TaskClassification {
+  intent: TaskIntentKind
+  labelAr: string
+  reason: string
+}
+
+export interface RoutingDecision {
+  mode: RoutingMode
+  intent: TaskIntentKind
+  intentLabel: string
+  provider: string
+  providerLabel: string
+  model: string
+  poolSize: number
+  reason: string
+  candidates: ProviderCandidate[]
+}
+
+const PLANNING_RE =
+  /خطة|خطط|صمم|معمارية|قارن|راجع|حلل بعمق|استراتيجية|architecture|design doc|roadmap|audit|refactor plan|compare/i
+
+const CODING_RE =
+  /ابني|أنشئ|انشئ|عدّل|عدل|صلح|أصلح|اختبر|شغّل|شغل|ملف|مجلد|كود|سيرفر|برمج|مشروع|نقطة|خطأ|\b(build|create|fix|edit|test|run|npm|node|git|debug|bug|error|script|function|server|api|component|refactor|install|write|read|shell)\b/i
+
+const CODE_EXT_RE = /\.(ts|tsx|js|mjs|cjs|py|json|html|css|yml|yaml|sql|sh|ps1)\b/i
+
+export function classifyTask(userText: string, hasAttachments: boolean = false): TaskClassification {
+  const text = userText.trim()
+  if (
+    PLANNING_RE.test(text) ||
+    (text.length > 650 && /\n\s*(1\.|-|\*)/.test(text) && !CODING_RE.test(text.slice(0, 140)))
+  ) {
+    return { intent: 'planning', labelAr: 'تخطيط وتفكير', reason: 'طلب تخطيط أو تحليل معقّد' }
+  }
+  if (CODING_RE.test(text) || text.includes('```') || CODE_EXT_RE.test(text)) {
+    return { intent: 'coding', labelAr: 'برمجة وأدوات', reason: 'مهمة كود أو تنفيذ أدوات' }
+  }
+  if (hasAttachments && text.length > 40) {
+    return { intent: 'coding', labelAr: 'برمجة وأدوات', reason: 'تحليل مرفق مع طلب تفصيلي' }
+  }
+  return { intent: 'fast', labelAr: 'سريع / دردشة', reason: 'سؤال مباشر أو محادثة سريعة' }
+}
+
+const BAD_MODEL_RE = /gemma-3-(1|4|12)b|embed|guard|rerank|whisper|tts|diffusion/i
+
+const CODING_STRONG_RE =
+  /coder|claude-sonnet|claude-opus|gpt-5|gpt-4\.1|qwen-?3\.8-max|qwen3-coder|qwen4|deepseek-v4|deepseek-v3|deepseek-chat|kimi-k3|kimi-k2|gemini-3\.5-flash(?!-lite)|gemini-3\.5-pro|gemini-2\.5-pro|glm-5|mistral-large|llama-3\.3-70b/i
+
+const PLANNING_STRONG_RE =
+  /opus|sonnet|pro|max|ultra|reasoner|\br1\b|thinking|480b|550b|120b|kimi-k3|qwen-?3\.8-max|gpt-5|\bo3\b/i
+
+const FAST_STRONG_RE = /flash-lite|flash|mini|haiku|35b|8b|fast|lightning|openrouter\/free/i
+
+export function scoreModelForIntent(
+  modelId: string,
+  preset: ProviderPreset,
+  intent: TaskIntentKind,
+  supportsTools?: boolean
+): number {
+  const id = modelId.toLowerCase()
+  let score = 0
+
+  if (BAD_MODEL_RE.test(id)) return -100
+  if (supportsTools === false && intent !== 'fast') score -= 80
+  if (supportsTools === true && intent !== 'fast') score += 10
+
+  if (intent === 'coding') {
+    if (CODING_STRONG_RE.test(id)) score += 45
+    if (/-coder|coder-/i.test(id)) score += 10
+    if (/lite|mini|3b|4b/i.test(id)) score -= 10
+  } else if (intent === 'planning') {
+    if (PLANNING_STRONG_RE.test(id)) score += 50
+    if (/lite|mini|3b|4b/i.test(id)) score -= 12
+  } else {
+    if (FAST_STRONG_RE.test(id)) score += 42
+    if (preset === 'ollama') score += 20
+    if (/480b|550b|opus/i.test(id)) score -= 8
+  }
+
+  return score
+}
+
+export type ModelListFetcher = (
+  profile: ConfiguredProviderProfile
+) => Promise<{ ok: boolean; entries?: ProviderModelEntry[]; models: string[] }>
+
+interface CacheRecord {
+  profileId: string
+  entries: ProviderModelEntry[]
+  updatedAt: number
+}
+
+export class ModelPoolCache {
+  private readonly ttlMs: number
+  private readonly fetcher: ModelListFetcher
+  private readonly now: () => number
+  private readonly cache = new Map<string, CacheRecord>()
+
+  constructor(
+    opts: {
+      ttlMs?: number
+      fetcher?: ModelListFetcher
+      now?: () => number
+    } = {}
+  ) {
+    this.ttlMs = opts.ttlMs ?? 6 * 60 * 60 * 1000
+    this.fetcher = opts.fetcher ?? ((p) => listProviderModels(p))
+    this.now = opts.now ?? Date.now
+  }
+
+  private keyOf(p: ConfiguredProviderProfile): string {
+    return `${p.id}:${p.baseURL.trim().replace(/\/+$/, '')}:${p.preset}`
+  }
+
+  async getEntries(profile: ConfiguredProviderProfile, forceRefresh: boolean = false): Promise<ProviderModelEntry[]> {
+    const key = this.keyOf(profile)
+    const cached = this.cache.get(key)
+    const currentNow = this.now()
+    if (!forceRefresh && cached && currentNow - cached.updatedAt < this.ttlMs) {
+      return cached.entries
+    }
+
+    try {
+      const res = await this.fetcher(profile)
+      if (res.ok) {
+        const entries: ProviderModelEntry[] =
+          res.entries && res.entries.length > 0
+            ? res.entries
+            : res.models.map((id) => ({
+                id,
+                isFree:
+                  profile.preset === 'nvidia' ||
+                  profile.preset === 'ollama' ||
+                  /:free$|^free\//i.test(id) ||
+                  id === 'openrouter/free'
+              }))
+        this.cache.set(key, { profileId: profile.id, entries, updatedAt: currentNow })
+        return entries
+      }
+    } catch {
+      /* fall through to stale cache */
+    }
+    return cached?.entries ?? []
+  }
+
+  clear(): void {
+    this.cache.clear()
+  }
+
+  getStatus(): Array<{ profileId: string; count: number; freeCount: number; updatedAt: number }> {
+    return [...this.cache.values()].map((rec) => ({
+      profileId: rec.profileId,
+      count: rec.entries.length,
+      freeCount: rec.entries.filter((e) => e.isFree).length,
+      updatedAt: rec.updatedAt
+    }))
+  }
+}
+
+function isUsableProfile(p: ConfiguredProviderProfile): boolean {
+  if (!p.enabled) return false
+  if (!p.model.trim() && !p.autoPool) return false
+  const presetInfo = PROVIDER_PRESETS[p.preset]
+  if (presetInfo?.needsKey && !p.apiKey.trim()) return false
+  return true
+}
+
+function intentLabelAr(intent: TaskIntentKind): string {
+  if (intent === 'planning') return 'تخطيط وتفكير'
+  if (intent === 'coding') return 'برمجة وأدوات'
+  return 'سريع / دردشة'
+}
+
+export async function resolveOrchestratedRoute(opts: {
+  profiles: ConfiguredProviderProfile[]
+  activeId?: string
+  preferredProviderId?: string
+  mode: RoutingMode
+  userText: string
+  hasAttachments?: boolean
+  poolCache: ModelPoolCache
+  router: ProviderRouter
+  intentOverride?: TaskIntentKind
+  now?: () => number
+}): Promise<RoutingDecision> {
+  const usable = opts.profiles.filter(isUsableProfile)
+  if (usable.length === 0) {
+    return {
+      mode: opts.mode,
+      intent: opts.intentOverride ?? 'fast',
+      intentLabel: intentLabelAr(opts.intentOverride ?? 'fast'),
+      provider: '',
+      providerLabel: '',
+      model: '',
+      poolSize: 0,
+      reason: 'لا يوجد مزوّد مفعّل',
+      candidates: []
+    }
+  }
+
+  const now = (opts.now ?? Date.now)()
+  const healthMap = new Map(opts.router.getHealth().map((h) => [h.key, h]))
+  const isHealthy = (providerId: string, model: string): boolean => {
+    const h = healthMap.get(`${providerId}:${model}`)
+    return !(h?.blockedUntil && h.blockedUntil > now)
+  }
+
+  if (opts.mode === 'manual') {
+    const targetId = opts.preferredProviderId ?? opts.activeId
+    const sortedProfiles = targetId
+      ? [...usable.filter((p) => p.id === targetId), ...usable.filter((p) => p.id !== targetId)]
+      : usable
+    const candidates: ProviderCandidate[] = []
+    const seen = new Set<string>()
+
+    for (const p of sortedProfiles) {
+      const adapter = createAdapterForProfile(p)
+      const primaryModel = p.model.trim()
+      if (primaryModel && !seen.has(`${p.id}:${primaryModel}`)) {
+        seen.add(`${p.id}:${primaryModel}`)
+        candidates.push({ providerId: p.id, providerLabel: p.label, model: primaryModel, adapter })
+      }
+      if (p.autoPool) {
+        const entries = await opts.poolCache.getEntries(p)
+        const free = entries.filter((e) => e.isFree)
+        const pool = free.length > 0 ? free : entries
+        const ranked = [...pool]
+          .filter((e) => e.id !== primaryModel && e.supportsTools !== false && !BAD_MODEL_RE.test(e.id))
+          .sort(
+            (a, b) =>
+              scoreModelForIntent(b.id, p.preset, 'coding', b.supportsTools) -
+              scoreModelForIntent(a.id, p.preset, 'coding', a.supportsTools)
+          )
+          .slice(0, 3)
+        for (const e of ranked) {
+          if (seen.has(`${p.id}:${e.id}`)) continue
+          seen.add(`${p.id}:${e.id}`)
+          candidates.push({ providerId: p.id, providerLabel: p.label, model: e.id, adapter })
+        }
+      }
+    }
+
+    const capped = candidates.slice(0, 12)
+    const top = capped[0]
+    return {
+      mode: 'manual',
+      intent: opts.intentOverride ?? 'coding',
+      intentLabel: 'يدوي',
+      provider: top?.providerId ?? '',
+      providerLabel: top?.providerLabel ?? '',
+      model: top?.model ?? '',
+      poolSize: capped.length,
+      reason: 'اختيار يدوي للموديل',
+      candidates: capped
+    }
+  }
+
+  const classification: TaskClassification = opts.intentOverride
+    ? {
+        intent: opts.intentOverride,
+        labelAr: intentLabelAr(opts.intentOverride),
+        reason: opts.intentOverride === 'planning' ? 'مرحلة التخطيط' : 'مرحلة التنفيذ'
+      }
+    : classifyTask(opts.userText, Boolean(opts.hasAttachments))
+
+  const intent = classification.intent
+  interface RankedCandidate {
+    candidate: ProviderCandidate
+    healthy: boolean
+    score: number
+    order: number
+  }
+  const expanded: RankedCandidate[] = []
+  const seen = new Set<string>()
+  let orderCounter = 0
+
+  for (let pIdx = 0; pIdx < usable.length; pIdx++) {
+    const p = usable[pIdx]
+    const adapter = createAdapterForProfile(p)
+    const roleBonus =
+      p.role === intent ? 40 : !p.role || p.role === 'auto' ? 0 : -35
+
+    const primaryModel = p.model.trim()
+    if (primaryModel && !seen.has(`${p.id}:${primaryModel}`)) {
+      seen.add(`${p.id}:${primaryModel}`)
+      const baseScore = scoreModelForIntent(primaryModel, p.preset, intent)
+      expanded.push({
+        candidate: { providerId: p.id, providerLabel: p.label, model: primaryModel, adapter },
+        healthy: isHealthy(p.id, primaryModel),
+        score: roleBonus + baseScore + 4,
+        order: orderCounter++
+      })
+    }
+
+    if (p.autoPool) {
+      const entries = await opts.poolCache.getEntries(p)
+      const freeOnly = entries.filter((e) => e.isFree)
+      const pool = freeOnly.length > 0 ? freeOnly : entries
+      const filtered = pool.filter((e) => {
+        if (e.id === primaryModel) return false
+        if (BAD_MODEL_RE.test(e.id)) return false
+        if (intent !== 'fast' && e.supportsTools === false) return false
+        return true
+      })
+      const rankedPool = filtered
+        .sort(
+          (a, b) =>
+            scoreModelForIntent(b.id, p.preset, intent, b.supportsTools) -
+            scoreModelForIntent(a.id, p.preset, intent, a.supportsTools)
+        )
+        .slice(0, 4)
+
+      for (const entry of rankedPool) {
+        const key = `${p.id}:${entry.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        expanded.push({
+          candidate: { providerId: p.id, providerLabel: p.label, model: entry.id, adapter },
+          healthy: isHealthy(p.id, entry.id),
+          score: roleBonus + scoreModelForIntent(entry.id, p.preset, intent, entry.supportsTools),
+          order: orderCounter++
+        })
+      }
+    }
+  }
+
+  expanded.sort((a, b) => {
+    if (a.healthy !== b.healthy) return a.healthy ? -1 : 1
+    if (b.score !== a.score) return b.score - a.score
+    return a.order - b.order
+  })
+
+  const candidates = expanded.slice(0, 12).map((r) => r.candidate)
+  const top = candidates[0]
+  return {
+    mode: opts.mode,
+    intent,
+    intentLabel: classification.labelAr,
+    provider: top?.providerId ?? '',
+    providerLabel: top?.providerLabel ?? '',
+    model: top?.model ?? '',
+    poolSize: candidates.length,
+    reason: classification.reason,
+    candidates
+  }
+}

@@ -9,6 +9,12 @@ import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../sr
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import {
+  classifyTask,
+  ModelPoolCache,
+  resolveOrchestratedRoute,
+  scoreModelForIntent
+} from '../src/harness/orchestrator'
+import {
   filterNvidiaChatModels,
   listProviderModels,
   OpenAICompatAdapter,
@@ -816,5 +822,181 @@ test('v0.2.1: thinking-only response succeeds, OpenRouter defaults to openrouter
     assert.equal(listed.entries[3].isFree, false)
   } finally {
     globalThis.fetch = origFetch
+  }
+})
+
+test('v0.3.0: orchestrator classifyTask, model ranking per intent, and NVIDIA gemma filter', () => {
+  assert.equal(classifyTask('مرحبا كيف حالك اليوم؟').intent, 'fast')
+  assert.equal(classifyTask('ابني لي سيرفر Node.js مع اختبارات').intent, 'coding')
+  assert.equal(classifyTask('Build a REST API and fix server.mjs').intent, 'coding')
+  assert.equal(classifyTask('اعمل خطة معمارية لمشروع جديد').intent, 'planning')
+  assert.equal(classifyTask('Compare these two architectures carefully').intent, 'planning')
+
+  const coderScore = scoreModelForIntent('qwen/qwen3-coder-480b-a35b-instruct', 'nvidia', 'coding', true)
+  const liteCodeScore = scoreModelForIntent('gemini-3.5-flash-lite', 'gemini', 'coding', true)
+  assert.ok(coderScore > liteCodeScore, `expected coder (${coderScore}) > lite (${liteCodeScore})`)
+
+  const liteFastScore = scoreModelForIntent('gemini-3.5-flash-lite', 'gemini', 'fast', true)
+  const giantFastScore = scoreModelForIntent('nvidia/nemotron-3-ultra-550b-a55b', 'nvidia', 'fast', true)
+  assert.ok(liteFastScore > giantFastScore, `expected fast lite (${liteFastScore}) > giant (${giantFastScore})`)
+
+  const nv = filterNvidiaChatModels(['google/gemma-3-4b-it', 'qwen/qwen4-35b-a3b'])
+  assert.deepEqual(nv, ['qwen/qwen4-35b-a3b'])
+})
+
+test('v0.3.0: ModelPoolCache autoPool caches 6h, expands free models, and deprioritizes cooled-down models', async () => {
+  let fetches = 0
+  let clock = 1_000_000
+  const poolCache = new ModelPoolCache({
+    now: () => clock,
+    fetcher: async () => {
+      fetches += 1
+      return {
+        ok: true,
+        models: ['paid/big', 'free/weak-no-tools', 'free/deepseek-v4.1-flash', 'free/qwen-3.8-max'],
+        entries: [
+          { id: 'paid/big', isFree: false, supportsTools: true },
+          { id: 'free/weak-no-tools', isFree: true, supportsTools: false },
+          { id: 'free/deepseek-v4.1-flash', isFree: true, supportsTools: true },
+          { id: 'free/qwen-3.8-max', isFree: true, supportsTools: true }
+        ]
+      }
+    }
+  })
+
+  const router = new ProviderRouter({ now: () => clock })
+  const profiles = [
+    {
+      id: 'apx',
+      label: 'APInex',
+      preset: 'apinex' as const,
+      baseURL: 'https://api.apinex.bond/v1',
+      apiKey: 'sk-test',
+      model: 'free/deepseek-v4.1-flash',
+      enabled: true,
+      autoPool: true,
+      role: 'auto' as const
+    }
+  ]
+
+  const d1 = await resolveOrchestratedRoute({
+    profiles,
+    mode: 'auto',
+    userText: 'ابني مشروع Node.js كامل',
+    poolCache,
+    router
+  })
+  assert.equal(fetches, 1)
+  assert.ok(d1.candidates.length >= 2)
+  assert.ok(!d1.candidates.some((c) => c.model === 'free/weak-no-tools'))
+  assert.ok(!d1.candidates.some((c) => c.model === 'paid/big'))
+
+  // Within 6h TTL, cache hit avoids refetch
+  clock += 30 * 60 * 1000
+  const d2 = await resolveOrchestratedRoute({
+    profiles,
+    mode: 'auto',
+    userText: 'عدّل ملف src/server.mjs',
+    poolCache,
+    router
+  })
+  assert.equal(fetches, 1)
+  assert.equal(d2.candidates.length, d1.candidates.length)
+
+  // Force cooldown on top candidate and ensure next route puts healthy candidate first
+  const top = d1.candidates[0]
+  try {
+    await router.complete(
+      [
+        {
+          providerId: top.providerId,
+          model: top.model,
+          adapter: mockAdapter(top.providerId, async () => {
+            throw new HarnessError('AUTH', 'bad', { status: 401, retryable: false })
+          })
+        }
+      ],
+      { messages: [{ role: 'user', content: 'hi' }] }
+    )
+  } catch {
+    /* expected */
+  }
+  const d3 = await resolveOrchestratedRoute({
+    profiles,
+    mode: 'auto',
+    userText: 'ابني مشروع Node.js كامل',
+    poolCache,
+    router,
+    now: () => clock
+  })
+  assert.notEqual(d3.candidates[0].model, top.model)
+})
+
+test('v0.3.0: plan_execute mode runs planner tool-free then executor calls tool and records routing', async () => {
+  const root = tmp('ac-pe-')
+  try {
+    const sessions = new SessionStore(root)
+    const tools = new ToolRegistry()
+    registerCoreTools(tools)
+    const router = new ProviderRouter()
+    const emitted: HarnessEvent[] = []
+    const loop = new AgentLoop({
+      sessions,
+      tools,
+      router,
+      onEvent: (_sid, ev) => emitted.push(ev)
+    })
+    const s = sessions.createSession({ title: 'plan-exec' })
+
+    const callLog: string[] = []
+    const planner = mockAdapter('planner', async (req) => {
+      callLog.push(`plan:${req.tools?.length ?? 0}`)
+      return { text: '1. اقرأ الوقت\n2. أعد التقرير', toolCalls: [], model: 'plan-pro', provider: 'planner' }
+    })
+
+    let execStep = 0
+    const executor = mockAdapter('exec', async () => {
+      execStep += 1
+      callLog.push(`exec:${execStep}`)
+      if (execStep === 1) {
+        return {
+          text: '',
+          toolCalls: [{ id: 'c_t1', name: 'echo_time', arguments: '{}' }],
+          model: 'exec-coder',
+          provider: 'exec'
+        }
+      }
+      return { text: 'تم التنفيذ بنجاح', toolCalls: [], model: 'exec-coder', provider: 'exec' }
+    })
+
+    const res = await loop.runTurn({
+      sessionId: s.id,
+      userText: 'نفذ خطة للتحقق من الوقت',
+      routingMode: 'plan_execute',
+      routing: {
+        mode: 'plan_execute',
+        intent: 'coding',
+        intentLabel: 'برمجة وأدوات',
+        reason: 'خطة ثم تنفيذ',
+        provider: 'exec',
+        model: 'exec-coder',
+        poolSize: 2
+      },
+      plannerCandidates: [{ providerId: 'planner', model: 'plan-pro', adapter: planner }],
+      candidates: [{ providerId: 'exec', model: 'exec-coder', adapter: executor }]
+    })
+
+    assert.deepEqual(callLog, ['plan:0', 'exec:1', 'exec:2'])
+    assert.equal(res.text, 'تم التنفيذ بنجاح')
+    assert.equal(res.routing?.plannerModel, 'plan-pro')
+    assert.ok(emitted.some((e) => e.type === 'routing/selected'))
+
+    const { events } = sessions.readEvents(s.id)
+    assert.ok(events.some((e) => e.type === 'assistant/message' && e.text.includes('خطة التنفيذ (plan-pro)')))
+    const done = [...events].reverse().find((e) => e.type === 'turn/completed')
+    assert.ok(done && done.type === 'turn/completed')
+    assert.equal(done.routing?.plannerModel, 'plan-pro')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

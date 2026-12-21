@@ -1,6 +1,6 @@
 {
   "name": "alto-clean",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Clean minimal desktop AI agent with isolated Harness runtime",
   "main": "./out/main/index.js",
   "author": "Tarek Nahas <tareknahas@live.com>",

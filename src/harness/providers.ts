@@ -72,6 +72,8 @@ export const PROVIDER_PRESETS: Record<ProviderPreset, { label: string; baseURL: 
   }
 }
 
+export type ProviderRole = 'auto' | 'fast' | 'coding' | 'planning'
+
 export interface ConfiguredProviderProfile {
   id: string
   label: string
@@ -80,6 +82,8 @@ export interface ConfiguredProviderProfile {
   apiKey: string
   model: string
   enabled: boolean
+  autoPool?: boolean
+  role?: ProviderRole
   systemRole?: boolean
   streaming?: boolean
   nativeTools?: boolean
@@ -496,7 +500,7 @@ export class ProviderRouter {
   private readonly health = new Map<string, ProviderHealthEntry>()
 
   constructor(opts: ProviderRouterOptions = {}) {
-    this.maxChainLength = opts.maxChainLength ?? 3
+    this.maxChainLength = opts.maxChainLength ?? 6
     this.maxRateLimitWaitMs = opts.maxRateLimitWaitMs ?? 20_000
     this.retryPolicy = opts.retryPolicy
     this.onEvent = opts.onEvent
@@ -685,6 +689,22 @@ export class ProviderRouter {
   }
 }
 
+export function createAdapterForProfile(p: ConfiguredProviderProfile): OpenAICompatAdapter {
+  const baseURL = (p.baseURL.trim() || PROVIDER_PRESETS[p.preset]?.baseURL || '').replace(/\/+$/, '')
+  return new OpenAICompatAdapter({
+    id: p.id,
+    name: p.label,
+    baseURL: baseURL || undefined,
+    apiKey: p.apiKey.trim() || 'local',
+    capabilities: {
+      nativeTools: p.nativeTools ?? true,
+      streaming: p.streaming ?? true,
+      systemRole: p.systemRole ?? true,
+      maxContextTokens: p.preset === 'ollama' ? 32_000 : 128_000
+    }
+  })
+}
+
 export function buildCandidatesFromProfiles(
   profiles: ConfiguredProviderProfile[],
   activeId?: string
@@ -700,26 +720,12 @@ export function buildCandidatesFromProfiles(
     ? [...enabled.filter((p) => p.id === activeId), ...enabled.filter((p) => p.id !== activeId)]
     : enabled
 
-  return sorted.map((p) => {
-    const baseURL = (p.baseURL.trim() || PROVIDER_PRESETS[p.preset]?.baseURL || '').replace(/\/+$/, '')
-    return {
-      providerId: p.id,
-      providerLabel: p.label,
-      model: p.model.trim(),
-      adapter: new OpenAICompatAdapter({
-        id: p.id,
-        name: p.label,
-        baseURL: baseURL || undefined,
-        apiKey: p.apiKey.trim() || 'local',
-        capabilities: {
-          nativeTools: p.nativeTools ?? true,
-          streaming: p.streaming ?? true,
-          systemRole: p.systemRole ?? true,
-          maxContextTokens: p.preset === 'ollama' ? 32_000 : 128_000
-        }
-      })
-    }
-  })
+  return sorted.map((p) => ({
+    providerId: p.id,
+    providerLabel: p.label,
+    model: p.model.trim(),
+    adapter: createAdapterForProfile(p)
+  }))
 }
 
 export async function testProviderProfile(
@@ -774,7 +780,7 @@ export async function testProviderProfile(
 }
 
 const NVIDIA_NOT_CHAT =
-  /starcoder|detector|calibration|ising|-e4b|embed|rerank|retriev|guard|safety|reward|-vl\b|vl-|clip|parse|whisper|tts|riva|canary|parakeet|image|diffusion|flux|sdxl|stable|cosmos|gliner|nemoguard|content-safety|topic-control|jailbreak|segment|ocr|paddle|bge|e5-|arctic-embed|nv-embed|nvclip|fuyu|neva|kosmos|deplot|audio|speech|translate|sana|trellis|usdcode|molmim|genmol|diffdock|esm|alphafold|boltz|evo2|proteinmpnn|rfdiffusion/i
+  /starcoder|gemma-3-(1|4|12)b|detector|calibration|ising|-e4b|embed|rerank|retriev|guard|safety|reward|-vl\b|vl-|clip|parse|whisper|tts|riva|canary|parakeet|image|diffusion|flux|sdxl|stable|cosmos|gliner|nemoguard|content-safety|topic-control|jailbreak|segment|ocr|paddle|bge|e5-|arctic-embed|nv-embed|nvclip|fuyu|neva|kosmos|deplot|audio|speech|translate|sana|trellis|usdcode|molmim|genmol|diffdock|esm|alphafold|boltz|evo2|proteinmpnn|rfdiffusion/i
 
 const NVIDIA_PREFERRED = [
   'qwen/qwen3-coder-480b-a35b-instruct',

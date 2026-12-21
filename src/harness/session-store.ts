@@ -52,6 +52,13 @@ export type SessionEventPayload =
       steps: number
       durationMs: number
       reachedMaxSteps?: boolean
+      routing?: {
+        mode: string
+        intent: string
+        intentLabel: string
+        reason: string
+        plannerModel?: string
+      }
     }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }
   | { type: 'turn/aborted'; turnId: string }

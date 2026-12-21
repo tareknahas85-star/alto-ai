@@ -4,6 +4,7 @@ import type {
   ProviderModelsResult,
   ProviderPreset,
   ProviderTestResult,
+  RoutingMode,
   SessionEvent,
   SessionMeta
 } from '../types'
@@ -177,7 +178,13 @@ class HarnessClient {
 
   async runTurn(
     sessionId: string,
-    payload: { text: string; providerId?: string; cwd?: string; attachments?: AttachmentInput[] }
+    payload: {
+      text: string
+      providerId?: string
+      cwd?: string
+      attachments?: AttachmentInput[]
+      mode?: RoutingMode
+    }
   ): Promise<{ turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }> {
     const { status, data } = await this.req<{
       result?: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }
@@ -242,6 +249,20 @@ class HarnessClient {
       body: JSON.stringify({ profile })
     })
     return data
+  }
+
+  async refreshOrchestratorPools(): Promise<{
+    ok: boolean
+    pools: Array<{ profileId: string; count: number; freeCount: number; updatedAt: number }>
+  }> {
+    const { status, data } = await this.req<{
+      ok?: boolean
+      pools?: Array<{ profileId: string; count: number; freeCount: number; updatedAt: number }>
+    }>('/v1/orchestrator/refresh', { method: 'POST' })
+    return {
+      ok: status === 200 && data.ok === true,
+      pools: Array.isArray(data.pools) ? data.pools : []
+    }
   }
 
   async listTools(): Promise<Array<{ name: string; description: string; category: string }>> {

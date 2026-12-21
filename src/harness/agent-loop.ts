@@ -5,8 +5,27 @@ import type { ProviderCandidate, ProviderRouter } from './providers'
 import type { SessionEvent, SessionStore } from './session-store'
 import type { ToolRegistry } from './tools'
 
+export interface TurnRoutingMeta {
+  mode: 'auto' | 'manual' | 'plan_execute'
+  intent: string
+  intentLabel: string
+  reason: string
+  plannerModel?: string
+}
+
 export type HarnessEvent =
   | { type: 'turn/started'; turnId: string }
+  | {
+      type: 'routing/selected'
+      turnId: string
+      mode: 'auto' | 'manual' | 'plan_execute'
+      intent: string
+      intentLabel: string
+      provider: string
+      model: string
+      poolSize: number
+      reason: string
+    }
   | { type: 'stream/delta'; turnId: string; delta: string }
   | { type: 'tool/start'; turnId: string; callId: string; name: string; argsPreview: string }
   | {
@@ -32,6 +51,7 @@ export type HarnessEvent =
       steps: number
       durationMs: number
       reachedMaxSteps?: boolean
+      routing?: TurnRoutingMeta
     }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }
   | { type: 'turn/aborted'; turnId: string }
@@ -51,6 +71,9 @@ export interface RunTurnOptions {
   sessionId: string
   userText: string
   candidates: ProviderCandidate[]
+  plannerCandidates?: ProviderCandidate[]
+  routingMode?: 'auto' | 'manual' | 'plan_execute'
+  routing?: TurnRoutingMeta & { provider?: string; model?: string; poolSize?: number }
   systemPrompt?: string
   attachments?: LoopAttachment[]
   maxTools?: number
@@ -66,6 +89,7 @@ export interface RunTurnResult {
   provider: string
   steps: number
   toolCallsCount: number
+  routing?: TurnRoutingMeta
 }
 
 function errorSignature(name: string, content: string): string {
@@ -206,6 +230,30 @@ export class AgentLoop {
       this.sessions.append(sessionId, { type: 'turn/started', turnId })
       this.emit(sessionId, { type: 'turn/started', turnId })
 
+      const routingMeta: TurnRoutingMeta | undefined = opts.routing
+        ? {
+            mode: opts.routing.mode,
+            intent: opts.routing.intent,
+            intentLabel: opts.routing.intentLabel,
+            reason: opts.routing.reason,
+            ...(opts.routing.plannerModel ? { plannerModel: opts.routing.plannerModel } : {})
+          }
+        : undefined
+
+      if (opts.routing) {
+        this.emit(sessionId, {
+          type: 'routing/selected',
+          turnId,
+          mode: opts.routing.mode,
+          intent: opts.routing.intent,
+          intentLabel: opts.routing.intentLabel,
+          provider: opts.routing.provider ?? opts.candidates[0]?.providerId ?? '',
+          model: opts.routing.model ?? opts.candidates[0]?.model ?? '',
+          poolSize: opts.routing.poolSize ?? opts.candidates.length,
+          reason: opts.routing.reason
+        })
+      }
+
       const { events } = this.sessions.readEvents(sessionId)
       const effectiveCwd = opts.cwd ?? session.cwd ?? this.sessions.workspaceDir(sessionId)
       const basePrompt = opts.systemPrompt ?? this.defaultSystemPrompt
@@ -214,6 +262,45 @@ export class AgentLoop {
       const selectedTools = this.tools.selectForTask(opts.maxTools ?? 12)
       const spillDir = this.sessions.spillDir(sessionId)
       const workingCandidates = [...opts.candidates]
+
+      if (opts.routingMode === 'plan_execute' && opts.plannerCandidates && opts.plannerCandidates.length > 0) {
+        const planRes = await this.router.complete(
+          opts.plannerCandidates,
+          {
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'You are a concise software architect. Write ONLY a short numbered execution plan (4 to 8 concrete steps) in the same language as the user request (Arabic if Arabic, keeping filenames and code terms in English). Do not call tools and do not write full file contents.'
+              },
+              { role: 'user', content: opts.userText }
+            ],
+            temperature: 0.2,
+            maxTokens: 700
+          },
+          {
+            signal: controller.signal,
+            onEvent: (ev) => this.emit(sessionId, ev)
+          }
+        )
+        const planText = `📋 خطة التنفيذ (${planRes.model}):\n\n${planRes.text.trim()}`
+        this.sessions.append(sessionId, {
+          type: 'assistant/message',
+          turnId,
+          text: planText,
+          model: planRes.model,
+          provider: planRes.provider,
+          finishReason: planRes.finishReason,
+          usage: planRes.usage
+        })
+        this.emit(sessionId, { type: 'stream/delta', turnId, delta: `${planText}\n\n` })
+        if (routingMeta) routingMeta.plannerModel = planRes.model
+        messages.push({ role: 'assistant', content: planText })
+        messages.push({
+          role: 'user',
+          content: 'نفّذ الخطة أعلاه خطوة بخطوة باستخدام الأدوات وتحقّق فعلياً من النتائج قبل الرد النهائي.'
+        })
+      }
 
       let lastSig = ''
       let repeatCount = 0
@@ -301,7 +388,8 @@ export class AgentLoop {
             model: lastModel,
             provider: lastProvider,
             steps,
-            durationMs: Date.now() - startedAt
+            durationMs: Date.now() - startedAt,
+            ...(routingMeta ? { routing: routingMeta } : {})
           })
           this.emit(sessionId, {
             type: 'turn/completed',
@@ -309,9 +397,18 @@ export class AgentLoop {
             model: lastModel,
             provider: lastProvider,
             steps,
-            durationMs: Date.now() - startedAt
+            durationMs: Date.now() - startedAt,
+            ...(routingMeta ? { routing: routingMeta } : {})
           })
-          return { turnId, text: finalText, model: lastModel, provider: lastProvider, steps, toolCallsCount }
+          return {
+            turnId,
+            text: finalText,
+            model: lastModel,
+            provider: lastProvider,
+            steps,
+            toolCallsCount,
+            ...(routingMeta ? { routing: routingMeta } : {})
+          }
         }
 
         let stuckInjected = false
@@ -404,7 +501,8 @@ export class AgentLoop {
         provider: lastProvider,
         steps: this.maxSteps,
         durationMs,
-        reachedMaxSteps: true
+        reachedMaxSteps: true,
+        ...(routingMeta ? { routing: routingMeta } : {})
       })
       this.emit(sessionId, {
         type: 'turn/completed',
@@ -413,7 +511,8 @@ export class AgentLoop {
         provider: lastProvider,
         steps: this.maxSteps,
         durationMs,
-        reachedMaxSteps: true
+        reachedMaxSteps: true,
+        ...(routingMeta ? { routing: routingMeta } : {})
       })
       return {
         turnId,
@@ -421,7 +520,8 @@ export class AgentLoop {
         model: lastModel,
         provider: lastProvider,
         steps: this.maxSteps,
-        toolCallsCount
+        toolCallsCount,
+        ...(routingMeta ? { routing: routingMeta } : {})
       }
     } catch (err) {
       const classified = classifyError(err)

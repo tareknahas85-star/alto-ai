@@ -16,6 +16,9 @@ export interface AttachmentInput {
   data: string
 }
 
+export type ProviderRole = 'auto' | 'fast' | 'coding' | 'planning'
+export type RoutingMode = 'auto' | 'manual' | 'plan_execute'
+
 export interface PublicProviderProfile {
   id: string
   label: string
@@ -23,6 +26,8 @@ export interface PublicProviderProfile {
   baseURL: string
   model: string
   enabled: boolean
+  autoPool?: boolean
+  role?: ProviderRole
   systemRole?: boolean
   streaming?: boolean
   nativeTools?: boolean
@@ -37,6 +42,8 @@ export interface SaveProfileInput {
   baseURL: string
   model: string
   enabled: boolean
+  autoPool?: boolean
+  role?: ProviderRole
   apiKey?: string
   clearKey?: boolean
   systemRole?: boolean
@@ -96,6 +103,13 @@ export interface SessionEvent {
   durationMs?: number
   steps?: number
   reachedMaxSteps?: boolean
+  routing?: {
+    mode: string
+    intent: string
+    intentLabel: string
+    reason: string
+    plannerModel?: string
+  }
   code?: string
   message?: string
   summary?: string
@@ -104,6 +118,17 @@ export interface SessionEvent {
 
 export type HarnessEvent =
   | { type: 'turn/started'; turnId: string }
+  | {
+      type: 'routing/selected'
+      turnId: string
+      mode: RoutingMode
+      intent: string
+      intentLabel: string
+      provider: string
+      model: string
+      poolSize: number
+      reason: string
+    }
   | { type: 'stream/delta'; turnId: string; delta: string }
   | { type: 'tool/start'; turnId: string; callId: string; name: string; argsPreview: string }
   | {
@@ -129,6 +154,13 @@ export type HarnessEvent =
       steps: number
       durationMs: number
       reachedMaxSteps?: boolean
+      routing?: {
+        mode: string
+        intent: string
+        intentLabel: string
+        reason: string
+        plannerModel?: string
+      }
     }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }
   | { type: 'turn/aborted'; turnId: string }

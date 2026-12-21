@@ -5,8 +5,8 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { AgentLoop, type HarnessEvent } from './agent-loop'
 import type { LoopAttachment } from './compaction'
 import { HarnessError } from './errors'
+import { ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
 import {
-  buildCandidatesFromProfiles,
   listProviderModels,
   ProviderRouter,
   testProviderProfile,
@@ -105,6 +105,7 @@ export class HarnessServer {
   readonly sessions: SessionStore
   readonly registry: ToolRegistry
   readonly router: ProviderRouter
+  readonly poolCache = new ModelPoolCache()
   readonly loop: AgentLoop
   readonly token: string
   private readonly host: string
@@ -174,7 +175,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.2.1' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.3.0' })
       return
     }
 
@@ -288,10 +289,65 @@ export class HarnessServer {
           sendJson(req, res, 400, { error: 'text or attachments is required' })
           return
         }
+        const rawMode = body.mode
+        const mode: RoutingMode =
+          rawMode === 'auto' || rawMode === 'plan_execute' || rawMode === 'manual' ? rawMode : 'manual'
         const preferredId = typeof body.providerId === 'string' ? body.providerId : this.activeProfileId
-        const candidates = this.candidatesResolver
-          ? this.candidatesResolver(body)
-          : buildCandidatesFromProfiles(this.profiles, preferredId)
+
+        let candidates: ProviderCandidate[]
+        let plannerCandidates: ProviderCandidate[] | undefined
+        let routingMeta:
+          | {
+              mode: RoutingMode
+              intent: string
+              intentLabel: string
+              reason: string
+              provider?: string
+              model?: string
+              poolSize?: number
+            }
+          | undefined
+
+        if (this.candidatesResolver) {
+          candidates = this.candidatesResolver(body)
+        } else {
+          const decision = await resolveOrchestratedRoute({
+            profiles: this.profiles,
+            activeId: this.activeProfileId,
+            preferredProviderId: preferredId,
+            mode,
+            userText,
+            hasAttachments: attachments.length > 0,
+            poolCache: this.poolCache,
+            router: this.router,
+            intentOverride: mode === 'plan_execute' ? 'coding' : undefined
+          })
+          candidates = decision.candidates
+          routingMeta = {
+            mode: decision.mode,
+            intent: decision.intent,
+            intentLabel: decision.intentLabel,
+            reason: decision.reason,
+            provider: decision.provider,
+            model: decision.model,
+            poolSize: decision.poolSize
+          }
+          if (mode === 'plan_execute' && candidates.length > 0) {
+            const planDecision = await resolveOrchestratedRoute({
+              profiles: this.profiles,
+              activeId: this.activeProfileId,
+              preferredProviderId: preferredId,
+              mode: 'auto',
+              userText,
+              hasAttachments: attachments.length > 0,
+              poolCache: this.poolCache,
+              router: this.router,
+              intentOverride: 'planning'
+            })
+            plannerCandidates = planDecision.candidates.length > 0 ? planDecision.candidates : candidates
+          }
+        }
+
         if (candidates.length === 0) {
           sendJson(req, res, 400, {
             error: 'لا يوجد مزوّد ذكاء اصطناعي مفعّل. افتح الإعدادات وأضف مزوّداً مع مفتاح API صالح.',
@@ -303,6 +359,9 @@ export class HarnessServer {
           sessionId,
           userText,
           candidates,
+          plannerCandidates,
+          routingMode: mode,
+          routing: routingMeta,
           attachments: attachments.length > 0 ? attachments : undefined,
           systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
           maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
@@ -317,6 +376,7 @@ export class HarnessServer {
         this.profiles = Array.isArray(body.profiles) ? (body.profiles as ConfiguredProviderProfile[]) : []
         this.activeProfileId = typeof body.activeId === 'string' ? body.activeId : undefined
         this.router.clearAllCooldowns()
+        this.poolCache.clear()
         sendJson(req, res, 200, { ok: true, status: this.publicConfigStatus() })
         return
       }
@@ -362,6 +422,18 @@ export class HarnessServer {
 
       if (method === 'GET' && pathname === '/v1/providers/health') {
         sendJson(req, res, 200, { health: this.router.getHealth() })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/orchestrator/status') {
+        sendJson(req, res, 200, { pools: this.poolCache.getStatus(), health: this.router.getHealth() })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/orchestrator/refresh') {
+        const poolProfiles = this.profiles.filter((p) => p.enabled && p.autoPool)
+        await Promise.all(poolProfiles.map((p) => this.poolCache.getEntries(p, true)))
+        sendJson(req, res, 200, { ok: true, pools: this.poolCache.getStatus() })
         return
       }
 

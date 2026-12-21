@@ -20,6 +20,13 @@ interface TurnStats {
   durationMs?: number
   promptTokens: number
   completionTokens: number
+  routing?: {
+    mode: string
+    intent: string
+    intentLabel: string
+    reason: string
+    plannerModel?: string
+  }
 }
 
 type TimelineItem =
@@ -30,7 +37,18 @@ type TimelineItem =
 
 function formatStats(s: TurnStats): string {
   const parts: string[] = []
-  if (s.model) parts.push(s.model)
+  if (s.routing) {
+    const modeLabel =
+      s.routing.mode === 'plan_execute' ? 'خطة ← تنفيذ' : s.routing.mode === 'auto' ? 'تلقائي' : 'يدوي'
+    parts.push(s.routing.intentLabel && s.routing.intentLabel !== 'يدوي' ? `${modeLabel} · ${s.routing.intentLabel}` : modeLabel)
+    if (s.routing.plannerModel && s.model) {
+      parts.push(`خطة (${s.routing.plannerModel}) ← تنفيذ (${s.model})`)
+    } else if (s.model) {
+      parts.push(s.model)
+    }
+  } else if (s.model) {
+    parts.push(s.model)
+  }
   if (s.steps !== undefined) parts.push(`${s.steps} ${s.steps === 1 ? 'خطوة' : 'خطوات'}`)
   if (s.durationMs !== undefined) parts.push(`${(s.durationMs / 1000).toFixed(1)}s`)
   if (s.promptTokens > 0 || s.completionTokens > 0) {
@@ -81,7 +99,8 @@ function buildTimeline(events: SessionEvent[]): TimelineItem[] {
           steps: ev.steps,
           durationMs: ev.durationMs,
           promptTokens: usage.promptTokens,
-          completionTokens: usage.completionTokens
+          completionTokens: usage.completionTokens,
+          routing: ev.routing
         }
       }
     } else if (ev.type === 'tool/call' && ev.callId && ev.name) {
@@ -308,7 +327,7 @@ export function ChatView({
           {!hasProvider && timeline.length === 0 ? (
             <div className="empty-state">
               <h2>أهلاً في Alto Clean</h2>
-              <p>نواة نظيفة ومعزولة (Harness v0.2) بـ 9 أدوات أساسية، Markdown، مرفقات، ومزوّدي APInex وNVIDIA وGemini.</p>
+              <p>نواة نظيفة ومعزولة (Harness v0.3) مع الأوركستريتور الذكي، Auto Free Pool، ووضع Plan → Execute.</p>
               <button className="btn btn-primary" onClick={onOpenSettings}>
                 أضف مزوّد الذكاء الاصطناعي للبدء
               </button>
