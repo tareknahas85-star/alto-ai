@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { Dirent } from 'node:fs'
 import fs from 'node:fs'
 import path from 'node:path'
+import { resolveSafePath } from './builtin-tools'
+import type { CheckpointManager, TurnChangesSummary } from './checkpoints'
 import { compactMessages, type LoopAttachment, type LoopMessage } from './compaction'
 import { classifyError, HarnessError, type LlmErrorCode } from './errors'
 import type { MemoryStore } from './memory'
@@ -94,6 +96,7 @@ export type HarnessEvent =
       durationMs: number
       reachedMaxSteps?: boolean
       routing?: TurnRoutingMeta
+      changes?: TurnChangesSummary
     }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }
   | { type: 'turn/aborted'; turnId: string }
@@ -104,6 +107,7 @@ export interface AgentLoopOptions {
   router: ProviderRouter
   permissions?: PermissionGate
   memory?: MemoryStore
+  checkpoints?: CheckpointManager
   defaultSystemPrompt?: string
   maxSteps?: number
   maxContextChars?: number
@@ -205,6 +209,7 @@ export class AgentLoop {
   private readonly router: ProviderRouter
   private readonly permissions: PermissionGate
   private readonly memory?: MemoryStore
+  private readonly checkpoints?: CheckpointManager
   private readonly defaultSystemPrompt: string
   private readonly maxSteps: number
   private readonly maxContextChars: number
@@ -219,6 +224,7 @@ export class AgentLoop {
     this.router = opts.router
     this.permissions = opts.permissions ?? new PermissionGate()
     this.memory = opts.memory
+    this.checkpoints = opts.checkpoints
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
       'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language. Write pure Arabic when replying in Arabic (never mix Korean, Russian, or Chinese words; use English only for code, filenames, and technical terms). Prefer fs_list/fs_read/fs_search over shell commands when inspecting files. Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
@@ -466,6 +472,7 @@ export class AgentLoop {
         })
 
         if (response.toolCalls.length === 0) {
+          const changes = this.checkpoints?.getSummary(sessionId, turnId)
           this.sessions.append(sessionId, {
             type: 'turn/completed',
             turnId,
@@ -473,7 +480,8 @@ export class AgentLoop {
             provider: lastProvider,
             steps,
             durationMs: Date.now() - startedAt,
-            ...(routingMeta ? { routing: routingMeta } : {})
+            ...(routingMeta ? { routing: routingMeta } : {}),
+            ...(changes ? { changes } : {})
           })
           this.emit(sessionId, {
             type: 'turn/completed',
@@ -482,7 +490,8 @@ export class AgentLoop {
             provider: lastProvider,
             steps,
             durationMs: Date.now() - startedAt,
-            ...(routingMeta ? { routing: routingMeta } : {})
+            ...(routingMeta ? { routing: routingMeta } : {}),
+            ...(changes ? { changes } : {})
           })
           return {
             turnId,
@@ -537,6 +546,22 @@ export class AgentLoop {
             })
           }
 
+          let checkpointTarget: string | undefined
+          if (
+            permOutcome !== 'deny' &&
+            this.checkpoints &&
+            (call.name === 'fs_write' || call.name === 'fs_edit') &&
+            typeof parsedArgs.path === 'string' &&
+            parsedArgs.path.trim()
+          ) {
+            try {
+              checkpointTarget = resolveSafePath(parsedArgs.path.trim(), effectiveCwd)
+              this.checkpoints.captureBeforeWrite(sessionId, turnId, checkpointTarget, effectiveCwd)
+            } catch {
+              checkpointTarget = undefined
+            }
+          }
+
           const result =
             permOutcome === 'deny'
               ? {
@@ -553,6 +578,14 @@ export class AgentLoop {
                   spillDir,
                   extraTools: opts.extraTools
                 })
+
+          if (!result.isError && checkpointTarget && this.checkpoints) {
+            try {
+              this.checkpoints.recordAfterWrite(sessionId, turnId, checkpointTarget)
+            } catch {
+              /* ignore checkpoint error */
+            }
+          }
 
           this.sessions.append(sessionId, {
             type: 'tool/result',
@@ -611,6 +644,7 @@ export class AgentLoop {
         finishReason: 'max_steps'
       })
       const durationMs = Date.now() - startedAt
+      const changes = this.checkpoints?.getSummary(sessionId, turnId)
       this.sessions.append(sessionId, {
         type: 'turn/completed',
         turnId,
@@ -619,7 +653,8 @@ export class AgentLoop {
         steps: this.maxSteps,
         durationMs,
         reachedMaxSteps: true,
-        ...(routingMeta ? { routing: routingMeta } : {})
+        ...(routingMeta ? { routing: routingMeta } : {}),
+        ...(changes ? { changes } : {})
       })
       this.emit(sessionId, {
         type: 'turn/completed',
@@ -629,7 +664,8 @@ export class AgentLoop {
         steps: this.maxSteps,
         durationMs,
         reachedMaxSteps: true,
-        ...(routingMeta ? { routing: routingMeta } : {})
+        ...(routingMeta ? { routing: routingMeta } : {}),
+        ...(changes ? { changes } : {})
       })
       return {
         turnId,

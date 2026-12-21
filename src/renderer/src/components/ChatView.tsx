@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronLeft, FileText, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Wrench, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, FileDiff, FileText, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Undo2, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import type {
@@ -9,7 +9,9 @@ import type {
   PendingApproval,
   PublicProviderProfile,
   RoutingMode,
-  SessionEvent
+  SessionEvent,
+  TurnChangesSummary,
+  TurnDiffView
 } from '../types'
 import { MarkdownView } from './MarkdownView'
 import { ModelPicker } from './ModelPicker'
@@ -43,9 +45,17 @@ interface TurnStats {
 
 type TimelineItem =
   | { kind: 'user'; key: string; text: string; source?: string; attachments?: AttachmentInput[] }
-  | { kind: 'assistant'; key: string; text: string; meta?: string; stats?: TurnStats }
+  | { kind: 'assistant'; key: string; turnId?: string; text: string; meta?: string; stats?: TurnStats; changes?: TurnChangesSummary }
   | { kind: 'tool'; key: string; tool: LiveToolCard }
   | { kind: 'error'; key: string; text: string }
+
+const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; label: string; desc: string; template?: string }> = [
+  { cmd: '/plan', label: 'خطة ← تنفيذ', desc: 'تخطيط منظم ثم تنفيذ تلقائي', template: 'خطط ثم نفّذ: ' },
+  { cmd: '/fix', label: 'إصلاح خطأ', desc: 'تشخيص جذر المشكلة وإصلاحها مع التحقق', template: 'شخّص وأصلح المشكلة التالية وتحقق بالاختبارات: ' },
+  { cmd: '/review', label: 'مراجعة الكود', desc: 'فحص الجودة والأمان في المشروع', template: 'راجع الكود في المشروع الحالي وأبلغني عن أي أخطاء أو مشاكل أمان مع الأدلة.' },
+  { cmd: '/memory', label: 'الذاكرة', desc: 'فتح إدارة الذاكرة المعزولة' },
+  { cmd: '/clear', label: 'محادثة جديدة', desc: 'بدء جلسة نظيفة جديدة' }
+]
 
 function renderStatsNodes(s: TurnStats): ReactElement {
   const items: Array<{ key: string; node: ReactElement | string }> = []
@@ -122,6 +132,7 @@ function buildTimeline(events: SessionEvent[]): TimelineItem[] {
         const item: Extract<TimelineItem, { kind: 'assistant' }> = {
           kind: 'assistant',
           key: `a-${ev.seq}`,
+          turnId: ev.turnId,
           text: ev.text,
           meta: ev.model ? `${ev.provider ? `${ev.provider}:` : ''}${ev.model}` : undefined
         }
@@ -139,6 +150,9 @@ function buildTimeline(events: SessionEvent[]): TimelineItem[] {
           promptTokens: usage.promptTokens,
           completionTokens: usage.completionTokens,
           routing: ev.routing
+        }
+        if (ev.changes && ev.changes.fileCount > 0) {
+          target.changes = ev.changes
         }
       }
     } else if (ev.type === 'tool/call' && ev.callId && ev.name) {
@@ -229,6 +243,7 @@ function ToolCard({ tool }: { tool: LiveToolCard }): ReactElement {
 }
 
 interface ChatViewProps {
+  sessionId: string | null
   events: SessionEvent[]
   running: boolean
   streamText: string
@@ -252,6 +267,8 @@ interface ChatViewProps {
   onAbort: () => void
   onApprovalDecision: (approvalId: string, decision: ApprovalDecision) => void
   onOpenSettings: () => void
+  onOpenMemory: () => void
+  onNewSession: () => void
 }
 
 export type { LiveToolCard }
@@ -293,6 +310,7 @@ function readFileAsAttachment(file: File): Promise<AttachmentInput | null> {
 }
 
 export function ChatView({
+  sessionId,
   events,
   running,
   streamText,
@@ -315,7 +333,9 @@ export function ChatView({
   onInbox,
   onAbort,
   onApprovalDecision,
-  onOpenSettings
+  onOpenSettings,
+  onOpenMemory,
+  onNewSession
 }: ChatViewProps): ReactElement {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState<AttachmentInput[]>([])
@@ -323,6 +343,10 @@ export function ChatView({
   const [recSeconds, setRecSeconds] = useState(0)
   const [transcribing, setTranscribing] = useState(false)
   const [voiceNote, setVoiceNote] = useState('')
+  const [openDiffTurnId, setOpenDiffTurnId] = useState<string | null>(null)
+  const [diffMap, setDiffMap] = useState<Record<string, TurnDiffView>>({})
+  const [undoneTurns, setUndoneTurns] = useState<Record<string, boolean>>({})
+  const [slashIdx, setSlashIdx] = useState(0)
   const mediaRecRef = useRef<MediaRecorder | null>(null)
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const recChunksRef = useRef<Blob[]>([])
@@ -470,7 +494,70 @@ export function ChatView({
     }
   }
 
+  const slashMatches = useMemo(() => {
+    if (running || !input.startsWith('/') || input.includes(' ') || input.includes('\n')) return []
+    const needle = input.toLowerCase()
+    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(needle))
+  }, [input, running])
+
+  const applySlashCommand = (cmd: (typeof SLASH_COMMANDS)[number]): void => {
+    if (cmd.cmd === '/memory') {
+      setInput('')
+      onOpenMemory()
+      return
+    }
+    if (cmd.cmd === '/clear') {
+      setInput('')
+      onNewSession()
+      return
+    }
+    if (cmd.cmd === '/plan') {
+      onSelectOrchestrator(orchestratorProfileId, true)
+    }
+    setInput(cmd.template ?? '')
+  }
+
+  const toggleTurnDiff = async (turnId: string): Promise<void> => {
+    if (openDiffTurnId === turnId) {
+      setOpenDiffTurnId(null)
+      return
+    }
+    if (!sessionId) return
+    if (!diffMap[turnId]) {
+      const data = await harnessClient.getTurnDiff(sessionId, turnId).catch(() => null)
+      if (data) setDiffMap((prev) => ({ ...prev, [turnId]: data }))
+    }
+    setOpenDiffTurnId(turnId)
+  }
+
+  const undoTurnChanges = async (turnId: string): Promise<void> => {
+    if (!sessionId) return
+    const res = await harnessClient.undoTurn(sessionId, turnId).catch(() => null)
+    if (res?.ok) {
+      setUndoneTurns((prev) => ({ ...prev, [turnId]: true }))
+      setVoiceNote(`↩ تم التراجع عن ${res.restoredCount + res.deletedCount} ملف`)
+      setTimeout(() => setVoiceNote(''), 3000)
+    }
+  }
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (slashMatches.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setSlashIdx((i) => (i + 1) % slashMatches.length)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
+        return
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault()
+        applySlashCommand(slashMatches[slashIdx % slashMatches.length])
+        return
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       submit()
@@ -520,9 +607,71 @@ export function ChatView({
                 )
               }
               if (item.kind === 'assistant') {
+                const tid = item.turnId
+                const changes = item.changes
+                const isDiffOpen = tid ? openDiffTurnId === tid : false
+                const diffData = tid ? diffMap[tid] : undefined
+                const isReverted = tid ? Boolean(undoneTurns[tid] || diffData?.files.every((f) => f.reverted)) : false
                 return (
                   <div key={item.key} className="msg msg-assistant">
                     <MarkdownView text={item.text} />
+                    {changes && tid && (
+                      <>
+                        <div className="changes-bar">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <FileDiff size={14} style={{ color: 'var(--teal)' }} />
+                            <span>{changes.fileCount} {changes.fileCount === 1 ? 'ملف معدّل' : 'ملفات معدّلة'}</span>
+                            <span className="diff-add">+{changes.addedLines}</span>
+                            <span className="diff-del">-{changes.removedLines}</span>
+                          </span>
+                          <span style={{ display: 'inline-flex', gap: 6 }}>
+                            <button type="button" className="btn btn-sm" onClick={() => void toggleTurnDiff(tid)}>
+                              {isDiffOpen ? 'إخفاء الفروقات' : 'عرض الفروقات'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={isReverted || running}
+                              onClick={() => void undoTurnChanges(tid)}
+                            >
+                              <Undo2 size={12} />
+                              {isReverted ? 'تم التراجع' : 'تراجع'}
+                            </button>
+                          </span>
+                        </div>
+                        {isDiffOpen && diffData && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {diffData.files.map((f) => (
+                              <div key={f.path} className="diff-viewer">
+                                <div className="diff-file-head">
+                                  <span>{f.relPath}{!f.existed ? ' (جديد)' : ''}{f.reverted ? ' · reverted' : ''}</span>
+                                  <span>
+                                    <span className="diff-add">+{f.addedLines}</span>{' '}
+                                    <span className="diff-del">-{f.removedLines}</span>
+                                  </span>
+                                </div>
+                                <pre className="diff-pre">
+                                  {(f.diff || '(no text diff)').split('\n').map((line, i) => (
+                                    <span
+                                      key={i}
+                                      className={
+                                        line.startsWith('+')
+                                          ? 'diff-line-add'
+                                          : line.startsWith('-')
+                                            ? 'diff-line-del'
+                                            : undefined
+                                      }
+                                    >
+                                      {line}
+                                    </span>
+                                  ))}
+                                </pre>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
                     {(item.stats || item.meta) && (
                       <div className="msg-stats">
                         {item.stats ? renderStatsNodes(item.stats) : <bdi dir="ltr">{item.meta}</bdi>}
@@ -603,6 +752,24 @@ export function ChatView({
 
       <div className="composer-wrap">
         <div className="composer">
+          {slashMatches.length > 0 && (
+            <div className="slash-menu">
+              {slashMatches.map((c, idx) => (
+                <button
+                  key={c.cmd}
+                  type="button"
+                  className={`slash-item ${idx === slashIdx % slashMatches.length ? 'active' : ''}`}
+                  onClick={() => applySlashCommand(c)}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <span className="slash-cmd">{c.cmd}</span>
+                    <span>{c.label}</span>
+                  </span>
+                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>{c.desc}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="composer-box">
             {attachments.length > 0 && !running && (
               <div className="attach-bar">

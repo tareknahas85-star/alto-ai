@@ -1,0 +1,304 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
+const MAX_DIFF_LINES = 400
+
+export interface FileCheckpointRecord {
+  path: string
+  relPath: string
+  existed: boolean
+  beforeContent: string
+  addedLines: number
+  removedLines: number
+  diff: string
+  reverted: boolean
+}
+
+export interface TurnCheckpointData {
+  turnId: string
+  cwd: string
+  createdAt: number
+  files: FileCheckpointRecord[]
+}
+
+export interface TurnChangesSummary {
+  fileCount: number
+  addedLines: number
+  removedLines: number
+}
+
+export interface TurnDiffView {
+  turnId: string
+  totalAdded: number
+  totalRemoved: number
+  files: Array<{
+    path: string
+    relPath: string
+    existed: boolean
+    addedLines: number
+    removedLines: number
+    diff: string
+    reverted: boolean
+  }>
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  const fd = fs.openSync(tmp, 'w', 0o600)
+  try {
+    fs.writeSync(fd, JSON.stringify(data, null, 2), 0, 'utf8')
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+  try {
+    fs.renameSync(tmp, filePath)
+  } catch (err) {
+    fs.rmSync(tmp, { force: true })
+    throw err
+  }
+}
+
+export function buildSimpleDiff(
+  before: string,
+  after: string
+): { diff: string; addedLines: number; removedLines: number } {
+  if (before === after) return { diff: '', addedLines: 0, removedLines: 0 }
+  const a = before === '' ? [] : before.split(/\r?\n/)
+  const b = after === '' ? [] : after.split(/\r?\n/)
+
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
+  let suffix = 0
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++
+  }
+
+  const aMid = a.slice(prefix, a.length - suffix)
+  const bMid = b.slice(prefix, b.length - suffix)
+  const out: string[] = []
+  let addedLines = 0
+  let removedLines = 0
+
+  const ctxStart = Math.max(0, prefix - 2)
+  if (ctxStart > 0) out.push(`@@ -${ctxStart + 1} +${ctxStart + 1} @@`)
+  for (let i = ctxStart; i < prefix && out.length < MAX_DIFF_LINES; i++) {
+    out.push(`  ${a[i]}`)
+  }
+
+  // LCS inside bounded mid-slice for clean diffs; fallback to block remove/add if huge
+  const useLcs = aMid.length * bMid.length <= 200_000
+  if (useLcs) {
+    const m = aMid.length
+    const n = bMid.length
+    const dp: Int32Array[] = Array.from({ length: m + 1 }, () => new Int32Array(n + 1))
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (aMid[i] === bMid[j]) dp[i][j] = dp[i + 1][j + 1] + 1
+        else dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1]
+      }
+    }
+    let i = 0
+    let j = 0
+    while ((i < m || j < n) && out.length < MAX_DIFF_LINES) {
+      if (i < m && j < n && aMid[i] === bMid[j]) {
+        out.push(`  ${aMid[i]}`)
+        i++
+        j++
+      } else if (j < n && (i === m || dp[i][j + 1] >= dp[i + 1][j])) {
+        out.push(`+ ${bMid[j]}`)
+        addedLines++
+        j++
+      } else {
+        out.push(`- ${aMid[i]}`)
+        removedLines++
+        i++
+      }
+    }
+    if (i < m) removedLines += m - i
+    if (j < n) addedLines += n - j
+  } else {
+    removedLines = aMid.length
+    addedLines = bMid.length
+    for (const line of aMid) {
+      if (out.length >= MAX_DIFF_LINES) break
+      out.push(`- ${line}`)
+    }
+    for (const line of bMid) {
+      if (out.length >= MAX_DIFF_LINES) break
+      out.push(`+ ${line}`)
+    }
+  }
+
+  const ctxEnd = Math.min(a.length, a.length - suffix + 2)
+  for (let i = a.length - suffix; i < ctxEnd && out.length < MAX_DIFF_LINES; i++) {
+    out.push(`  ${a[i]}`)
+  }
+  if (out.length >= MAX_DIFF_LINES) out.push('... (diff truncated)')
+
+  return { diff: out.join('\n'), addedLines, removedLines }
+}
+
+export class CheckpointManager {
+  readonly sessionsRoot: string
+
+  constructor(sessionsRoot: string) {
+    this.sessionsRoot = sessionsRoot
+  }
+
+  private assertId(id: string): void {
+    if (!/^[a-zA-Z0-9._-]+$/.test(id)) throw new Error(`Invalid id: ${id}`)
+  }
+
+  private filePath(sessionId: string, turnId: string): string {
+    this.assertId(sessionId)
+    this.assertId(turnId)
+    return path.join(this.sessionsRoot, sessionId, 'checkpoints', `${turnId}.json`)
+  }
+
+  private load(sessionId: string, turnId: string): TurnCheckpointData | null {
+    const fp = this.filePath(sessionId, turnId)
+    if (!fs.existsSync(fp)) return null
+    try {
+      return JSON.parse(fs.readFileSync(fp, 'utf8')) as TurnCheckpointData
+    } catch {
+      return null
+    }
+  }
+
+  captureBeforeWrite(sessionId: string, turnId: string, targetPath: string, cwd: string): void {
+    const resolved = path.resolve(targetPath)
+    const data: TurnCheckpointData = this.load(sessionId, turnId) ?? {
+      turnId,
+      cwd,
+      createdAt: Date.now(),
+      files: []
+    }
+    if (data.files.some((f) => path.resolve(f.path).toLowerCase() === resolved.toLowerCase())) {
+      return
+    }
+    let existed = false
+    let beforeContent = ''
+    try {
+      if (fs.existsSync(resolved)) {
+        const stat = fs.statSync(resolved)
+        if (stat.isFile() && stat.size <= MAX_SNAPSHOT_BYTES) {
+          existed = true
+          beforeContent = fs.readFileSync(resolved, 'utf8')
+        } else {
+          return
+        }
+      }
+    } catch {
+      return
+    }
+    const relPath = path.relative(cwd, resolved).replace(/\\/g, '/') || path.basename(resolved)
+    data.files.push({
+      path: resolved,
+      relPath,
+      existed,
+      beforeContent,
+      addedLines: 0,
+      removedLines: 0,
+      diff: '',
+      reverted: false
+    })
+    writeJsonAtomic(this.filePath(sessionId, turnId), data)
+  }
+
+  recordAfterWrite(sessionId: string, turnId: string, targetPath: string): void {
+    const data = this.load(sessionId, turnId)
+    if (!data) return
+    const resolved = path.resolve(targetPath)
+    const entry = data.files.find((f) => path.resolve(f.path).toLowerCase() === resolved.toLowerCase())
+    if (!entry) return
+    let afterContent = ''
+    try {
+      if (fs.existsSync(resolved)) {
+        const stat = fs.statSync(resolved)
+        if (stat.size <= MAX_SNAPSHOT_BYTES) {
+          afterContent = fs.readFileSync(resolved, 'utf8')
+        }
+      }
+    } catch {
+      return
+    }
+    const d = buildSimpleDiff(entry.beforeContent, afterContent)
+    entry.addedLines = d.addedLines
+    entry.removedLines = d.removedLines
+    entry.diff = d.diff
+    entry.reverted = false
+    writeJsonAtomic(this.filePath(sessionId, turnId), data)
+  }
+
+  getSummary(sessionId: string, turnId: string): TurnChangesSummary | undefined {
+    const data = this.load(sessionId, turnId)
+    if (!data || data.files.length === 0) return undefined
+    let addedLines = 0
+    let removedLines = 0
+    for (const f of data.files) {
+      addedLines += f.addedLines
+      removedLines += f.removedLines
+    }
+    return { fileCount: data.files.length, addedLines, removedLines }
+  }
+
+  getTurnDiff(sessionId: string, turnId: string): TurnDiffView | null {
+    const data = this.load(sessionId, turnId)
+    if (!data) return null
+    let totalAdded = 0
+    let totalRemoved = 0
+    const files = data.files.map((f) => {
+      totalAdded += f.addedLines
+      totalRemoved += f.removedLines
+      return {
+        path: f.path,
+        relPath: f.relPath,
+        existed: f.existed,
+        addedLines: f.addedLines,
+        removedLines: f.removedLines,
+        diff: f.diff,
+        reverted: f.reverted
+      }
+    })
+    return { turnId, totalAdded, totalRemoved, files }
+  }
+
+  undoTurn(
+    sessionId: string,
+    turnId: string
+  ): { ok: boolean; restoredCount: number; deletedCount: number; files: string[] } {
+    const data = this.load(sessionId, turnId)
+    if (!data) {
+      return { ok: false, restoredCount: 0, deletedCount: 0, files: [] }
+    }
+    let restoredCount = 0
+    let deletedCount = 0
+    const files: string[] = []
+    for (const f of data.files) {
+      if (f.reverted) continue
+      if (f.existed) {
+        fs.mkdirSync(path.dirname(f.path), { recursive: true })
+        const tmp = `${f.path}.${process.pid}.${randomUUID()}.tmp`
+        fs.writeFileSync(tmp, f.beforeContent, 'utf8')
+        fs.renameSync(tmp, f.path)
+        restoredCount++
+        files.push(f.relPath)
+      } else {
+        fs.rmSync(f.path, { force: true })
+        deletedCount++
+        files.push(f.relPath)
+      }
+      f.reverted = true
+    }
+    writeJsonAtomic(this.filePath(sessionId, turnId), data)
+    return { ok: true, restoredCount, deletedCount, files }
+  }
+}

@@ -1,4 +1,4 @@
-import { Plug, RefreshCw } from 'lucide-react'
+import { Download, Plug, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ChatView, type LiveToolCard } from './components/ChatView'
 import { McpModal } from './components/McpModal'
@@ -565,6 +565,32 @@ export function App(): ReactElement {
   const activeSession = sessions.find((s) => s.id === activeSessionId)
   const displayWorkspace = activeProject?.path ?? activeSession?.cwd ?? workspace
 
+  const exportSessionMarkdown = (): void => {
+    if (!activeSession || events.length === 0) return
+    const lines: string[] = [
+      `# ${activeSession.title}`,
+      displayWorkspace ? `> Project: \`${displayWorkspace}\`` : '',
+      ''
+    ]
+    for (const ev of events) {
+      if (ev.type === 'user/message' && ev.text) {
+        lines.push('## المستخدم', '', ev.text, '')
+      } else if (ev.type === 'assistant/message' && ev.text?.trim()) {
+        lines.push(`## Alto Clean${ev.model ? ` (${ev.model})` : ''}`, '', ev.text, '')
+      }
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    const safeName = activeSession.title.replace(/[\\/:*?"<>|]+/g, '-').slice(0, 60) || 'chat'
+    a.href = url
+    a.download = `${safeName}.md`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <div className="app-shell">
       <Sidebar
@@ -607,6 +633,15 @@ export function App(): ReactElement {
             <button className="btn btn-sm" onClick={() => void restartHarness()} title="إعادة تشغيل المحرك">
               <RefreshCw size={12} />
             </button>
+            {activeSession && events.length > 0 && (
+              <button
+                className="btn btn-sm"
+                onClick={exportSessionMarkdown}
+                title="تصدير المحادثة كملف Markdown (.md)"
+              >
+                <Download size={12} />
+              </button>
+            )}
             <select
               className="perm-select"
               value={permissionMode}
@@ -657,6 +692,7 @@ export function App(): ReactElement {
         </header>
 
         <ChatView
+          sessionId={activeSessionId}
           events={events}
           running={running}
           streamText={streamText}
@@ -680,6 +716,8 @@ export function App(): ReactElement {
           onAbort={abortTurn}
           onApprovalDecision={decideApproval}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenMemory={() => setMemoryOpen(true)}
+          onNewSession={() => void createNewSession()}
         />
       </main>
 

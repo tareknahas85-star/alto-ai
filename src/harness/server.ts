@@ -4,6 +4,7 @@ import path from 'node:path'
 import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { AgentLoop, type HarnessEvent } from './agent-loop'
+import { CheckpointManager } from './checkpoints'
 import { detectCliStatuses, launchCliLogin, type CliEngineKind } from './cli-providers'
 import type { LoopAttachment } from './compaction'
 import { HarnessError } from './errors'
@@ -118,6 +119,7 @@ export class HarnessServer {
   readonly mcp: McpManager
   readonly memory: MemoryStore
   readonly projects: ProjectStore
+  readonly checkpoints: CheckpointManager
   readonly loop: AgentLoop
   readonly token: string
   private readonly host: string
@@ -142,6 +144,7 @@ export class HarnessServer {
     this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'))
     this.memory = new MemoryStore(path.join(dataDir, 'memory.json'))
     this.projects = new ProjectStore(path.join(dataDir, 'projects.json'))
+    this.checkpoints = new CheckpointManager(opts.sessionsRoot)
     registerMemoryTools(this.registry, this.memory)
     this.loop = new AgentLoop({
       sessions: this.sessions,
@@ -149,6 +152,7 @@ export class HarnessServer {
       router: this.router,
       permissions: this.permissions,
       memory: this.memory,
+      checkpoints: this.checkpoints,
       onEvent: (sessionId, event) => this.broadcast(sessionId, event)
     })
   }
@@ -194,7 +198,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.7.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.8.0' })
       return
     }
 
@@ -620,6 +624,28 @@ export class HarnessServer {
           profiles: this.profiles
         })
         sendJson(req, res, 200, result)
+        return
+      }
+
+      const diffMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/diff$/)
+      if (method === 'GET' && diffMatch) {
+        const sid = decodeURIComponent(diffMatch[1])
+        const tid = decodeURIComponent(diffMatch[2])
+        const diff = this.checkpoints.getTurnDiff(sid, tid)
+        if (!diff) {
+          sendJson(req, res, 404, { error: 'No checkpoint found for this turn' })
+          return
+        }
+        sendJson(req, res, 200, diff)
+        return
+      }
+
+      const undoMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/undo$/)
+      if (method === 'POST' && undoMatch) {
+        const sid = decodeURIComponent(undoMatch[1])
+        const tid = decodeURIComponent(undoMatch[2])
+        const out = this.checkpoints.undoTurn(sid, tid)
+        sendJson(req, res, out.ok ? 200 : 404, out)
         return
       }
 

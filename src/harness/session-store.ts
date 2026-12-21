@@ -58,6 +58,12 @@ export type SessionEventPayload =
         intentLabel: string
         reason: string
         plannerModel?: string
+        effort?: string
+      }
+      changes?: {
+        fileCount: number
+        addedLines: number
+        removedLines: number
       }
     }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }

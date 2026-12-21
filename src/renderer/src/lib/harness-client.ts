@@ -16,6 +16,7 @@ import type {
   RoutingMode,
   SessionEvent,
   SessionMeta,
+  TurnDiffView,
   VoiceTranscribeResult
 } from '../types'
 
@@ -394,6 +395,33 @@ class HarnessClient {
       text: data.text,
       engine: data.engine ?? 'google-gemini',
       model: data.model ?? 'gemini-2.5-flash'
+    }
+  }
+
+  async getTurnDiff(sessionId: string, turnId: string): Promise<TurnDiffView | null> {
+    const { status, data } = await this.req<TurnDiffView>(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/diff`
+    )
+    return status === 200 ? data : null
+  }
+
+  async undoTurn(
+    sessionId: string,
+    turnId: string
+  ): Promise<{ ok: boolean; restoredCount: number; deletedCount: number; files: string[] }> {
+    const { status, data } = await this.req<{
+      ok?: boolean
+      restoredCount?: number
+      deletedCount?: number
+      files?: string[]
+    }>(`/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/undo`, {
+      method: 'POST'
+    })
+    return {
+      ok: status === 200 && data.ok === true,
+      restoredCount: data.restoredCount ?? 0,
+      deletedCount: data.deletedCount ?? 0,
+      files: Array.isArray(data.files) ? data.files : []
     }
   }
 

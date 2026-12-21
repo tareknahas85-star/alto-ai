@@ -143,6 +143,29 @@ export interface SessionMeta {
   eventCount: number
 }
 
+export interface TurnChangesSummary {
+  fileCount: number
+  addedLines: number
+  removedLines: number
+}
+
+export interface TurnDiffFile {
+  path: string
+  relPath: string
+  existed: boolean
+  addedLines: number
+  removedLines: number
+  diff: string
+  reverted: boolean
+}
+
+export interface TurnDiffView {
+  turnId: string
+  totalAdded: number
+  totalRemoved: number
+  files: TurnDiffFile[]
+}
+
 export interface SessionEvent {
   seq: number
   ts: number
@@ -173,6 +196,7 @@ export interface SessionEvent {
     plannerModel?: string
     effort?: EffortLevel
   }
+  changes?: TurnChangesSummary
   code?: string
   message?: string
   summary?: string
@@ -226,6 +250,7 @@ export type HarnessEvent =
         reason: string
         plannerModel?: string
       }
+      changes?: TurnChangesSummary
     }
   | { type: 'turn/failed'; turnId: string; code: string; message: string }
   | { type: 'turn/aborted'; turnId: string }

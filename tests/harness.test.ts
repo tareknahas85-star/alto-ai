@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { WebSocket } from 'ws'
 import { AgentLoop, sanitizeModelText, type HarnessEvent } from '../src/harness/agent-loop'
 import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../src/harness/builtin-tools'
+import { buildSimpleDiff, CheckpointManager } from '../src/harness/checkpoints'
+import { detectCliStatuses } from '../src/harness/cli-providers'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import { McpManager } from '../src/harness/mcp'
+import { MemoryStore, projectKeyOf, registerMemoryTools } from '../src/harness/memory'
+import { ProjectStore } from '../src/harness/projects'
+import { transcribeWithGoogleOrFallback } from '../src/harness/voice'
 import {
   classifyTask,
   ModelPoolCache,
@@ -1422,6 +1427,255 @@ test('v0.5.0: AgentLoop executes session-scoped MCP extraTools with PermissionGa
     })
     assert.equal(r2.text, 'isolated turn')
     assert.ok(!turn2ToolNames.includes('mcp__demo__get_info'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.6.0: MemoryStore strictly isolates project memory by cwd, shares global, and exposes tools', async () => {
+  const root = tmp('ac-mem-')
+  try {
+    const store = new MemoryStore(path.join(root, 'memory.json'))
+    const projA = path.join(root, 'ProjectAlpha')
+    const projB = path.join(root, 'ProjectBeta')
+
+    store.add({ scope: 'global', content: 'Always answer in Arabic.' })
+    store.add({ scope: 'project', cwd: projA, content: 'Alpha uses PostgreSQL.' })
+    store.add({ scope: 'project', cwd: projB, content: 'Beta uses SQLite.' })
+
+    const viewA = store.listForContext(projA)
+    const viewB = store.listForContext(projB)
+    assert.equal(viewA.global.length, 1)
+    assert.equal(viewA.project.length, 1)
+    assert.equal(viewA.project[0].content, 'Alpha uses PostgreSQL.')
+    assert.equal(viewB.project.length, 1)
+    assert.equal(viewB.project[0].content, 'Beta uses SQLite.')
+    assert.notEqual(projectKeyOf(projA), projectKeyOf(projB))
+
+    const promptA = store.buildPromptBlock(projA)
+    assert.ok(promptA.includes('Always answer in Arabic.'))
+    assert.ok(promptA.includes('Alpha uses PostgreSQL.'))
+    assert.ok(!promptA.includes('Beta uses SQLite.'))
+
+    // Reload from disk and verify persistence
+    const reloaded = new MemoryStore(path.join(root, 'memory.json'))
+    assert.equal(reloaded.listForContext(projB).project[0].content, 'Beta uses SQLite.')
+
+    // Tool execution
+    const reg = new ToolRegistry()
+    registerMemoryTools(reg, reloaded)
+    const saveRes = await reg.execute('memory_save', { scope: 'project', content: 'Alpha port 5432' }, {
+      sessionId: 's1',
+      callId: 'c1',
+      cwd: projA
+    })
+    assert.equal(saveRes.isError, false)
+    const listB = await reg.execute('memory_list', { scope: 'project' }, {
+      sessionId: 's1',
+      callId: 'c2',
+      cwd: projB
+    })
+    assert.ok(listB.content.includes('Beta uses SQLite.'))
+    assert.ok(!listB.content.includes('Alpha port 5432'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.6.0: ProjectStore deduplicates by normalized path and supports CRUD', () => {
+  const root = tmp('ac-proj-')
+  try {
+    const store = new ProjectStore(path.join(root, 'projects.json'))
+    const pDir = path.join(root, 'MyApp')
+    const p1 = store.addOrTouch(pDir)
+    const p2 = store.addOrTouch(`${pDir}\\`, 'MyApp Custom')
+    assert.equal(p1.id, p2.id)
+    assert.equal(store.list().length, 1)
+    assert.equal(store.list()[0].name, 'MyApp Custom')
+    assert.equal(store.remove(p1.id), true)
+    assert.equal(store.list().length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.6.0: orchestrator respects explicit orchestratorProviderId in auto mode', async () => {
+  const cache = new ModelPoolCache({ fetcher: async () => ({ ok: true, models: [] }) })
+  const router = new ProviderRouter()
+  const profiles = [
+    {
+      id: 'p_fast',
+      label: 'Fast',
+      preset: 'openrouter' as const,
+      baseURL: 'https://openrouter.ai/api/v1',
+      apiKey: 'k1',
+      model: 'openai/gpt-5-pro',
+      enabled: true,
+      autoPool: false
+    },
+    {
+      id: 'p_chosen',
+      label: 'Chosen Orch',
+      preset: 'apinex' as const,
+      baseURL: 'https://api.apinex.bond/v1',
+      apiKey: 'k2',
+      model: 'deepseek/deepseek-chat',
+      enabled: true,
+      autoPool: false
+    }
+  ]
+
+  const dec = await resolveOrchestratedRoute({
+    profiles,
+    orchestratorProviderId: 'p_chosen',
+    mode: 'auto',
+    userText: 'صمم معمارية جديدة للنظام وخطة تنفيذ واضحة',
+    poolCache: cache,
+    router
+  })
+  assert.equal(dec.provider, 'p_chosen')
+  assert.equal(dec.model, 'deepseek/deepseek-chat')
+})
+
+test('v0.7.0: detectCliStatuses returns all 3 engines cleanly', () => {
+  const statuses = detectCliStatuses()
+  assert.equal(statuses.length, 3)
+  assert.deepEqual(statuses.map((s) => s.kind).sort(), ['claude', 'codex', 'gemini'])
+  for (const s of statuses) {
+    assert.equal(typeof s.installed, 'boolean')
+    assert.equal(typeof s.loggedInHint, 'boolean')
+    assert.ok(Array.isArray(s.models) && s.models.length > 0)
+  }
+})
+
+test('v0.7.0: transcribeWithGoogleOrFallback calls Gemini inline_data API and handles missing key', async () => {
+  const prevEnvKey = process.env.GEMINI_API_KEY
+  delete process.env.GEMINI_API_KEY
+  try {
+    await assert.rejects(
+      () =>
+        transcribeWithGoogleOrFallback({
+          audioBase64: Buffer.from('fake-audio').toString('base64'),
+          mimeType: 'audio/webm',
+          profiles: []
+        }),
+      (err: unknown) => err instanceof HarnessError && err.code === 'AUTH'
+    )
+  } finally {
+    if (prevEnvKey !== undefined) process.env.GEMINI_API_KEY = prevEnvKey
+  }
+
+  let calledUrl = ''
+  let calledBody = ''
+  const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    calledUrl = String(url)
+    calledBody = String(init?.body ?? '')
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'مرحبا هذا اختبار صوتي' }] } }]
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )
+  }) as typeof fetch
+
+  const res = await transcribeWithGoogleOrFallback({
+    audioBase64: 'data:audio/webm;base64,' + Buffer.from('audio-bytes').toString('base64'),
+    mimeType: 'audio/webm',
+    profiles: [
+      {
+        id: 'gem1',
+        label: 'Gemini',
+        preset: 'gemini',
+        baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: 'AIzaTestKey123',
+        model: 'gemini-2.5-flash',
+        enabled: true
+      }
+    ],
+    fetchImpl: fakeFetch
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.engine, 'google-gemini')
+  assert.equal(res.text, 'مرحبا هذا اختبار صوتي')
+  assert.ok(calledUrl.includes('generativelanguage.googleapis.com'))
+  assert.ok(calledBody.includes('inline_data'))
+})
+
+test('v0.8.0: CheckpointManager + AgentLoop diff & undo restores edited files and removes created files', async () => {
+  const root = tmp('ac-undo-')
+  try {
+    const diffCheck = buildSimpleDiff('line1\nline2\nline3', 'line1\nline2-edited\nline3\nline4')
+    assert.ok(diffCheck.addedLines >= 2)
+    assert.ok(diffCheck.removedLines >= 1)
+    assert.ok(diffCheck.diff.includes('+ line2-edited'))
+    assert.ok(diffCheck.diff.includes('- line2'))
+
+    const sessions = new SessionStore(root)
+    const tools = new ToolRegistry()
+    registerCoreTools(tools)
+    const router = new ProviderRouter()
+    const checkpoints = new CheckpointManager(root)
+    const s = sessions.createSession({ title: 'undo-test' })
+    const ws = sessions.workspaceDir(s.id)
+    const existingFile = path.join(ws, 'existing.txt')
+    const newFile = path.join(ws, 'created.txt')
+    writeFileSync(existingFile, 'original-line-1\noriginal-line-2\n', 'utf8')
+
+    let step = 0
+    const adapter = mockAdapter('a', async () => {
+      step++
+      if (step === 1) {
+        return {
+          text: '',
+          toolCalls: [
+            {
+              id: 'cw1',
+              name: 'fs_edit',
+              arguments: JSON.stringify({
+                path: 'existing.txt',
+                target: 'original-line-2',
+                replacement: 'modified-line-2'
+              })
+            },
+            {
+              id: 'cw2',
+              name: 'fs_write',
+              arguments: JSON.stringify({ path: 'created.txt', content: 'brand new file\n' })
+            }
+          ],
+          model: 'm1',
+          provider: 'a'
+        }
+      }
+      return { text: 'done editing', toolCalls: [], model: 'm1', provider: 'a' }
+    })
+
+    const loop = new AgentLoop({ sessions, tools, router, checkpoints })
+    const res = await loop.runTurn({
+      sessionId: s.id,
+      userText: 'edit and create',
+      candidates: [{ providerId: 'a', model: 'm1', adapter }]
+    })
+
+    assert.equal(readFileSync(existingFile, 'utf8'), 'original-line-1\nmodified-line-2\n')
+    assert.equal(existsSync(newFile), true)
+
+    const diff = checkpoints.getTurnDiff(s.id, res.turnId)
+    assert.ok(diff)
+    assert.equal(diff.files.length, 2)
+    assert.ok(diff.totalAdded >= 2)
+
+    const { events } = sessions.readEvents(s.id)
+    const doneEv = [...events].reverse().find((e) => e.type === 'turn/completed')
+    assert.ok(doneEv && doneEv.type === 'turn/completed')
+    assert.equal(doneEv.changes?.fileCount, 2)
+
+    const undoRes = checkpoints.undoTurn(s.id, res.turnId)
+    assert.equal(undoRes.ok, true)
+    assert.equal(undoRes.restoredCount, 1)
+    assert.equal(undoRes.deletedCount, 1)
+    assert.equal(readFileSync(existingFile, 'utf8'), 'original-line-1\noriginal-line-2\n')
+    assert.equal(existsSync(newFile), false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
