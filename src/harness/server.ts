@@ -5,12 +5,12 @@ import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { AgentLoop, type HarnessEvent } from './agent-loop'
 import { CheckpointManager } from './checkpoints'
-import { detectCliStatuses, launchCliLogin, type CliEngineKind } from './cli-providers'
+import { createVirtualCliProfiles, detectCliStatuses, launchCliLogin, type CliEngineKind } from './cli-providers'
 import type { LoopAttachment } from './compaction'
 import { HarnessError } from './errors'
 import { McpManager, type McpServerSaveInput } from './mcp'
 import { MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
-import { ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
+import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ProjectStore } from './projects'
 import {
@@ -130,6 +130,9 @@ export class HarnessServer {
   private activeProfileId: string | undefined
   private server: http.Server | null = null
   private wss: WebSocketServer | null = null
+  private catalogRefreshTimer: ReturnType<typeof setInterval> | null = null
+  private catalogWarmupTimer: ReturnType<typeof setTimeout> | null = null
+  private lastCatalogUpdatedAt = 0
   private readonly clients = new Set<WebSocket>()
 
   constructor(opts: HarnessServerOptions) {
@@ -162,6 +165,73 @@ export class HarnessServer {
     const payload = JSON.stringify({ sessionId, event })
     for (const ws of this.clients) {
       if (ws.readyState === WebSocket.OPEN) ws.send(payload)
+    }
+  }
+
+  private getEffectiveProfiles(): ConfiguredProviderProfile[] {
+    const existingCliPresets = new Set(
+      this.profiles.filter((p) => p.preset.startsWith('cli_')).map((p) => p.preset)
+    )
+    const virtualClis = createVirtualCliProfiles().filter((vp) => !existingCliPresets.has(vp.preset))
+    return [...virtualClis, ...this.profiles]
+  }
+
+  private async buildModelCatalog(forceRefresh: boolean = false): Promise<{
+    updatedAt: number
+    groups: Array<{
+      providerId: string
+      providerLabel: string
+      preset: string
+      isCli: boolean
+      freeOnly: boolean
+      models: Array<{ id: string; isFree: boolean; supportsTools?: boolean }>
+    }>
+  }> {
+    const effective = this.getEffectiveProfiles().filter((p) => p.enabled)
+    const groups = await Promise.all(
+      effective.map(async (p) => {
+        const isCli = p.preset.startsWith('cli_')
+        const freeOnly = p.preset === 'apinex' || p.preset === 'openrouter' || p.preset === 'gemini' || p.preset === 'nvidia'
+        const entries = await this.poolCache.getEntries(p, forceRefresh)
+        let filtered = entries.filter((e) => !BAD_MODEL_RE.test(e.id))
+        if (p.preset === 'apinex' || p.preset === 'openrouter') {
+          filtered = filtered.filter((e) => e.isFree)
+        }
+        const modelMap = new Map<string, { id: string; isFree: boolean; supportsTools?: boolean }>()
+        const configured = p.model.trim()
+        if (configured && !BAD_MODEL_RE.test(configured)) {
+          const match = filtered.find((e) => e.id === configured)
+          modelMap.set(configured, {
+            id: configured,
+            isFree: match?.isFree ?? freeOnly,
+            ...(match?.supportsTools !== undefined ? { supportsTools: match.supportsTools } : {})
+          })
+        }
+        const cap = p.preset === 'openai' || p.preset === 'anthropic' || p.preset === 'deepseek' ? 25 : 40
+        for (const e of filtered) {
+          if (modelMap.size >= cap) break
+          if (!modelMap.has(e.id)) {
+            modelMap.set(e.id, {
+              id: e.id,
+              isFree: e.isFree,
+              ...(e.supportsTools !== undefined ? { supportsTools: e.supportsTools } : {})
+            })
+          }
+        }
+        return {
+          providerId: p.id,
+          providerLabel: p.label,
+          preset: p.preset,
+          isCli,
+          freeOnly,
+          models: [...modelMap.values()]
+        }
+      })
+    )
+    this.lastCatalogUpdatedAt = Date.now()
+    return {
+      updatedAt: this.lastCatalogUpdatedAt,
+      groups: groups.filter((g) => g.models.length > 0)
     }
   }
 
@@ -198,7 +268,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.8.1' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.9.0' })
       return
     }
 
@@ -316,13 +386,19 @@ export class HarnessServer {
         const rawMode = body.mode
         const mode: RoutingMode =
           rawMode === 'auto' || rawMode === 'plan_execute' || rawMode === 'manual' ? rawMode : 'manual'
-        const preferredId = typeof body.providerId === 'string' ? body.providerId : this.activeProfileId
+        const preferredId = typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId.trim() : this.activeProfileId
+        const preferredModelId = typeof body.modelId === 'string' && body.modelId.trim() ? body.modelId.trim() : undefined
         const orchestratorProviderId =
           typeof body.orchestratorProviderId === 'string' && body.orchestratorProviderId.trim()
             ? body.orchestratorProviderId.trim()
             : undefined
+        const orchestratorModelId =
+          typeof body.orchestratorModelId === 'string' && body.orchestratorModelId.trim()
+            ? body.orchestratorModelId.trim()
+            : undefined
         const effort: EffortLevel =
           body.effort === 'low' || body.effort === 'high' ? body.effort : 'medium'
+        const effectiveProfiles = this.getEffectiveProfiles()
 
         let candidates: ProviderCandidate[]
         let plannerCandidates: ProviderCandidate[] | undefined
@@ -342,10 +418,12 @@ export class HarnessServer {
           candidates = this.candidatesResolver(body)
         } else {
           const decision = await resolveOrchestratedRoute({
-            profiles: this.profiles,
+            profiles: effectiveProfiles,
             activeId: this.activeProfileId,
             preferredProviderId: preferredId,
+            preferredModelId: mode === 'manual' ? preferredModelId : undefined,
             orchestratorProviderId: mode === 'auto' ? orchestratorProviderId : undefined,
+            orchestratorModelId: mode === 'auto' ? orchestratorModelId : undefined,
             mode,
             userText,
             hasAttachments: attachments.length > 0,
@@ -366,11 +444,12 @@ export class HarnessServer {
           if (mode === 'plan_execute' && candidates.length > 0) {
             const hasExplicitOrch =
               orchestratorProviderId &&
-              this.profiles.some((p) => p.id === orchestratorProviderId && p.enabled && (p.model.trim() || p.autoPool))
+              effectiveProfiles.some((p) => p.id === orchestratorProviderId && p.enabled && (p.model.trim() || p.autoPool))
             const planDecision = await resolveOrchestratedRoute({
-              profiles: this.profiles,
+              profiles: effectiveProfiles,
               activeId: this.activeProfileId,
               preferredProviderId: hasExplicitOrch ? orchestratorProviderId : preferredId,
+              preferredModelId: hasExplicitOrch ? orchestratorModelId : undefined,
               mode: hasExplicitOrch ? 'manual' : 'auto',
               userText,
               hasAttachments: attachments.length > 0,
@@ -422,6 +501,12 @@ export class HarnessServer {
         this.activeProfileId = typeof body.activeId === 'string' ? body.activeId : undefined
         this.router.clearAllCooldowns()
         this.poolCache.clear()
+        if (this.catalogWarmupTimer) clearTimeout(this.catalogWarmupTimer)
+        this.catalogWarmupTimer = setTimeout(() => {
+          this.catalogWarmupTimer = null
+          void this.buildModelCatalog(true).catch(() => {})
+        }, 1500)
+        this.catalogWarmupTimer.unref?.()
         sendJson(req, res, 200, { ok: true, status: this.publicConfigStatus() })
         return
       }
@@ -476,9 +561,20 @@ export class HarnessServer {
       }
 
       if (method === 'POST' && pathname === '/v1/orchestrator/refresh') {
-        const poolProfiles = this.profiles.filter((p) => p.enabled && p.autoPool)
-        await Promise.all(poolProfiles.map((p) => this.poolCache.getEntries(p, true)))
-        sendJson(req, res, 200, { ok: true, pools: this.poolCache.getStatus() })
+        const catalog = await this.buildModelCatalog(true)
+        sendJson(req, res, 200, { ok: true, pools: this.poolCache.getStatus(), catalog })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/models/catalog') {
+        const catalog = await this.buildModelCatalog(false)
+        sendJson(req, res, 200, catalog)
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/models/catalog/refresh') {
+        const catalog = await this.buildModelCatalog(true)
+        sendJson(req, res, 200, catalog)
         return
       }
 
@@ -707,6 +803,10 @@ export class HarnessServer {
     })
 
     this.server = server
+    this.catalogRefreshTimer = setInterval(() => {
+      void this.buildModelCatalog(true).catch(() => {})
+    }, 4 * 60 * 60 * 1000)
+    this.catalogRefreshTimer.unref?.()
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('Failed to bind HarnessServer TCP address')
     const port = address.port
@@ -714,6 +814,14 @@ export class HarnessServer {
   }
 
   async stop(): Promise<void> {
+    if (this.catalogWarmupTimer) {
+      clearTimeout(this.catalogWarmupTimer)
+      this.catalogWarmupTimer = null
+    }
+    if (this.catalogRefreshTimer) {
+      clearInterval(this.catalogRefreshTimer)
+      this.catalogRefreshTimer = null
+    }
     await this.mcp.disconnectAll().catch(() => {})
     for (const ws of this.clients) {
       try {

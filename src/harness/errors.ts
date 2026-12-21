@@ -170,6 +170,17 @@ export function classifyError(err: unknown, provider?: string): HarnessError {
   }
 
   if (
+    obj.name === 'APIConnectionTimeoutError' ||
+    /request timed out|\btimed?\s*out\b/i.test(message)
+  ) {
+    return new HarnessError('TIMEOUT', message || 'Request timed out', {
+      retryable: true,
+      provider,
+      cause: err
+    })
+  }
+
+  if (
     (errCode && NETWORK_CODES.has(errCode)) ||
     /fetch failed|econnreset|etimedout|enotfound|econnrefused|epipe/i.test(message)
   ) {

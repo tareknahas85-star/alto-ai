@@ -316,7 +316,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
       new OpenAI({
         baseURL: opts.baseURL || undefined,
         apiKey: opts.apiKey || 'local',
-        timeout: opts.timeoutMs ?? 90_000,
+        timeout: opts.timeoutMs ?? 45_000,
         maxRetries: 0
       })
   }
@@ -840,6 +840,9 @@ export async function testProviderProfile(
   }
 }
 
+export const GEMINI_NOT_CHAT_RE =
+  /computer-use|embed|imagen|veo|aqa|bison|gecko|tts|audio|live|robotics|deep-research|learnlm|gemma-3-(1|4|12)b|-exp\b|experimental/i
+
 const NVIDIA_NOT_CHAT =
   /starcoder|gemma-3-(1|4|12)b|detector|calibration|ising|-e4b|embed|rerank|retriev|guard|safety|reward|-vl\b|vl-|clip|parse|whisper|tts|riva|canary|parakeet|image|diffusion|flux|sdxl|stable|cosmos|gliner|nemoguard|content-safety|topic-control|jailbreak|segment|ocr|paddle|bge|e5-|arctic-embed|nv-embed|nvclip|fuyu|neva|kosmos|deplot|audio|speech|translate|sana|trellis|usdcode|molmim|genmol|diffdock|esm|alphafold|boltz|evo2|proteinmpnn|rfdiffusion/i
 
@@ -914,22 +917,37 @@ function parseModelEntries(payload: unknown, preset: ProviderPreset): ProviderMo
       id?: unknown
       name?: unknown
       allowFree?: unknown
+      dollarsPer1M?: unknown
+      outputDollarsPer1M?: unknown
+      health?: unknown
       supportsTools?: unknown
       pricing?: { prompt?: unknown; completion?: unknown }
     }
     const rawId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : typeof rec.name === 'string' ? rec.name.trim() : ''
     if (!rawId) continue
+    if (typeof rec.health === 'string' && /^(down|offline|dead)$/i.test(rec.health)) continue
+
     let isFree =
       preset === 'nvidia' ||
       preset === 'ollama' ||
+      preset === 'gemini' ||
       /:free$/i.test(rawId) ||
-      /^free\//i.test(rawId) ||
       rawId === 'openrouter/free'
-    if (preset === 'apinex' && rec.allowFree === true) isFree = true
-    if (preset === 'openrouter' && rec.pricing) {
+
+    if (preset === 'apinex') {
+      if (rec.allowFree !== undefined || rec.dollarsPer1M !== undefined) {
+        const inCost = rec.dollarsPer1M === undefined ? 1 : Number(rec.dollarsPer1M)
+        const outCost = rec.outputDollarsPer1M === undefined ? 0 : Number(rec.outputDollarsPer1M)
+        isFree = rec.allowFree === true && Number.isFinite(inCost) && inCost === 0 && Number.isFinite(outCost) && outCost === 0
+      } else {
+        isFree = /^free\//i.test(rawId)
+      }
+    } else if (preset === 'openrouter' && rec.pricing) {
       const p = Number(rec.pricing.prompt)
       const c = Number(rec.pricing.completion)
       if (Number.isFinite(p) && Number.isFinite(c) && p === 0 && c === 0) isFree = true
+    } else if (preset !== 'nvidia' && preset !== 'ollama' && preset !== 'gemini' && /^free\//i.test(rawId)) {
+      isFree = true
     }
     out.push({
       id: rawId,
@@ -1035,10 +1053,13 @@ export async function listProviderModels(
     }
     let parsed = parseModelEntries(await res.json(), profile.preset)
     if (profile.preset === 'gemini') {
-      const normalized = parsed.map((e) => ({ ...e, id: e.id.replace(/^models\//, '') }))
-      const onlyGemini = normalized.filter((e) => e.id.toLowerCase().startsWith('gemini-'))
-      parsed = onlyGemini.length > 0 ? onlyGemini : normalized
-      parsed.sort((a, b) => a.id.localeCompare(b.id))
+      const normalized = parsed.map((e) => ({ ...e, id: e.id.replace(/^models\//, ''), isFree: true }))
+      const usableGemini = normalized.filter((e) => {
+        const lower = e.id.toLowerCase()
+        return lower.startsWith('gemini-') && !GEMINI_NOT_CHAT_RE.test(lower)
+      })
+      parsed = usableGemini.length > 0 ? usableGemini : normalized.filter((e) => !GEMINI_NOT_CHAT_RE.test(e.id))
+      parsed.sort((a, b) => b.id.localeCompare(a.id))
     } else if (profile.preset === 'nvidia') {
       const filteredIds = filterNvidiaChatModels(parsed.map((e) => e.id))
       parsed = filteredIds.map((id) => ({ id, isFree: true }))

@@ -11,6 +11,8 @@ import type {
   AttachmentInput,
   EffortLevel,
   McpServerStatus,
+  ModelCatalogGroup,
+  ModelTarget,
   PendingApproval,
   PermissionMode,
   ProjectRecord,
@@ -24,9 +26,26 @@ import type {
 const MODE_STORAGE_KEY = 'alto-clean:routing-mode'
 const PERM_STORAGE_KEY = 'alto-clean:permission-mode'
 const THEME_STORAGE_KEY = 'alto-clean:theme'
-const ORCH_ID_STORAGE_KEY = 'alto-clean:orchestrator-id'
+const SELECTED_MODEL_KEY = 'alto-clean:selected-model'
+const ORCH_TARGET_KEY = 'alto-clean:orchestrator-target'
 const EFFORT_STORAGE_KEY = 'alto-clean:effort'
 const PROJECT_STORAGE_KEY = 'alto-clean:active-project'
+
+interface SessionRunState {
+  running: boolean
+  streamText: string
+  liveTools: LiveToolCard[]
+  statusNote: string
+  pendingApproval: PendingApproval | null
+}
+
+const EMPTY_RUN_STATE: SessionRunState = {
+  running: false,
+  streamText: '',
+  liveTools: [],
+  statusNote: '',
+  pendingApproval: null
+}
 
 function loadSavedMode(): RoutingMode {
   try {
@@ -77,6 +96,20 @@ function loadSavedString(key: string): string | undefined {
   }
 }
 
+function loadSavedTarget(key: string): ModelTarget | null {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<ModelTarget>
+    if (typeof parsed?.providerId === 'string' && typeof parsed?.modelId === 'string' && parsed.providerId && parsed.modelId) {
+      return { providerId: parsed.providerId, modelId: parsed.modelId }
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
 function normPath(p?: string | null): string {
   if (!p) return ''
   return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -85,12 +118,15 @@ function normPath(p?: string | null): string {
 export function App(): ReactElement {
   const [health, setHealth] = useState<{ ok: boolean; pid?: number; version?: string }>({ ok: false })
   const [providers, setProviders] = useState<PublicProviderState>({ profiles: [] })
+  const [catalog, setCatalog] = useState<ModelCatalogGroup[]>([])
   const [sessions, setSessions] = useState<SessionMeta[]>([])
   const [projects, setProjects] = useState<ProjectRecord[]>([])
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() => loadSavedString(PROJECT_STORAGE_KEY) ?? null)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
-  const [events, setEvents] = useState<SessionEvent[]>([])
+  const activeSessionIdRef = useRef<string | null>(null)
+  const [eventsBySession, setEventsBySession] = useState<Record<string, SessionEvent[]>>({})
+  const [runStates, setRunStates] = useState<Record<string, SessionRunState>>({})
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
@@ -100,19 +136,16 @@ export function App(): ReactElement {
   const [sessionMcpIds, setSessionMcpIds] = useState<Record<string, string[]>>({})
   const [theme, setTheme] = useState<ThemeMode>(loadSavedTheme)
   const [routingMode, setRoutingMode] = useState<RoutingMode>(loadSavedMode)
-  const [orchestratorProfileId, setOrchestratorProfileId] = useState<string | undefined>(() =>
-    loadSavedString(ORCH_ID_STORAGE_KEY)
-  )
+  const [selectedModel, setSelectedModel] = useState<ModelTarget | null>(() => loadSavedTarget(SELECTED_MODEL_KEY))
+  const [orchestratorTarget, setOrchestratorTarget] = useState<ModelTarget | null>(() => loadSavedTarget(ORCH_TARGET_KEY))
   const [effort, setEffort] = useState<EffortLevel>(loadSavedEffort)
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(loadSavedPermMode)
-  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null)
   const [poolRefreshing, setPoolRefreshing] = useState(false)
+  const [globalNote, setGlobalNote] = useState('')
 
-  const [running, setRunning] = useState(false)
-  const [streamText, setStreamText] = useState('')
-  const [liveTools, setLiveTools] = useState<LiveToolCard[]>([])
-  const [statusNote, setStatusNote] = useState('')
-  const activeRunSidRef = useRef<string | null>(null)
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId
+  }, [activeSessionId])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -122,6 +155,16 @@ export function App(): ReactElement {
       /* ignore */
     }
   }, [theme])
+
+  const patchRunState = useCallback(
+    (sid: string, updater: (prev: SessionRunState) => SessionRunState): void => {
+      setRunStates((prev) => ({
+        ...prev,
+        [sid]: updater(prev[sid] ?? EMPTY_RUN_STATE)
+      }))
+    },
+    []
+  )
 
   const refreshHealth = useCallback(async () => {
     const h = await harnessClient.checkHealth()
@@ -142,9 +185,21 @@ export function App(): ReactElement {
   const loadSessionEvents = useCallback(async (sid: string) => {
     try {
       const list = await harnessClient.getEvents(sid)
-      setEvents(list)
+      setEventsBySession((prev) => ({ ...prev, [sid]: list }))
     } catch {
-      setEvents([])
+      setEventsBySession((prev) => ({ ...prev, [sid]: prev[sid] ?? [] }))
+    }
+  }, [])
+
+  const loadCatalog = useCallback(async (force: boolean = false) => {
+    try {
+      const res = force
+        ? await harnessClient.refreshModelCatalog()
+        : await harnessClient.getModelCatalog()
+      setCatalog(res.groups)
+      return res.groups
+    } catch {
+      return []
     }
   }, [])
 
@@ -160,14 +215,16 @@ export function App(): ReactElement {
         ok = await refreshHealth()
       }
       if (ok && alive) {
-        const [list, mcpList, projList] = await Promise.all([
+        const [list, mcpList, projList, catGroups] = await Promise.all([
           refreshSessions(),
           harnessClient.listMcpServers().catch(() => []),
-          harnessClient.listProjects().catch(() => [])
+          harnessClient.listProjects().catch(() => []),
+          loadCatalog(false)
         ])
         if (alive) {
           setMcpServers(mcpList)
           setProjects(projList)
+          if (catGroups.length > 0) setCatalog(catGroups)
           const savedProj =
             activeProjectId && activeProjectId !== '__general__'
               ? projList.find((p) => p.id === activeProjectId)
@@ -208,7 +265,7 @@ export function App(): ReactElement {
       alive = false
       clearInterval(timer)
     }
-  }, [refreshHealth, refreshSessions, loadSessionEvents]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [refreshHealth, refreshSessions, loadSessionEvents, loadCatalog]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeProject = useMemo(
     () =>
@@ -228,8 +285,15 @@ export function App(): ReactElement {
     })
   }, [sessions, activeProjectId, activeProject, searchQuery])
 
+  const runningSessionIds = useMemo(
+    () => Object.keys(runStates).filter((id) => runStates[id]?.running),
+    [runStates]
+  )
+
+  const activeRunState = activeSessionId ? runStates[activeSessionId] ?? EMPTY_RUN_STATE : EMPTY_RUN_STATE
+  const activeEvents = activeSessionId ? eventsBySession[activeSessionId] ?? [] : []
+
   const selectProject = async (projId: string | null): Promise<void> => {
-    if (running) return
     setActiveProjectId(projId)
     try {
       if (projId) localStorage.setItem(PROJECT_STORAGE_KEY, projId)
@@ -245,7 +309,6 @@ export function App(): ReactElement {
         await loadSessionEvents(firstGeneral.id)
       } else {
         setActiveSessionId(null)
-        setEvents([])
       }
       return
     }
@@ -258,7 +321,6 @@ export function App(): ReactElement {
         await loadSessionEvents(first.id)
       } else {
         setActiveSessionId(null)
-        setEvents([])
       }
     } else if (sessions.length > 0) {
       setActiveSessionId(sessions[0].id)
@@ -267,12 +329,10 @@ export function App(): ReactElement {
     } else {
       setActiveSessionId(null)
       setWorkspace(null)
-      setEvents([])
     }
   }
 
   const addProject = async (): Promise<void> => {
-    if (running) return
     const dir = await window.altoClean.pickFolder()
     if (!dir) return
     try {
@@ -292,11 +352,10 @@ export function App(): ReactElement {
           await loadSessionEvents(first.id)
         } else {
           setActiveSessionId(null)
-          setEvents([])
         }
       }
     } catch (err) {
-      setStatusNote('تعذّر إضافة المشروع: ' + (err instanceof Error ? err.message : String(err)))
+      setGlobalNote('تعذّر إضافة المشروع: ' + (err instanceof Error ? err.message : String(err)))
     }
   }
 
@@ -321,20 +380,17 @@ export function App(): ReactElement {
   }
 
   const createNewSession = async (): Promise<void> => {
-    if (running) return
     const targetCwd = activeProject ? activeProject.path : undefined
     const created = await harnessClient.createSession({ cwd: targetCwd })
     setSessions((prev) => [created, ...prev])
     setActiveSessionId(created.id)
     setWorkspace(targetCwd ?? null)
-    setEvents([])
-    setStreamText('')
-    setLiveTools([])
-    setStatusNote('')
+    setEventsBySession((prev) => ({ ...prev, [created.id]: [] }))
+    setGlobalNote('')
   }
 
   const detachSessionFolder = async (): Promise<void> => {
-    if (running) return
+    if (activeRunState.running) return
     setWorkspace(null)
     if (activeSessionId) {
       await harnessClient.updateSession(activeSessionId, { cwd: null })
@@ -343,7 +399,7 @@ export function App(): ReactElement {
   }
 
   const attachFolderToCurrentSession = async (): Promise<void> => {
-    if (running) return
+    if (activeRunState.running) return
     const dir = await window.altoClean.pickFolder()
     if (!dir) return
     setWorkspace(dir)
@@ -356,44 +412,53 @@ export function App(): ReactElement {
   const deleteSession = async (id: string): Promise<void> => {
     await harnessClient.deleteSession(id)
     const list = await refreshSessions()
+    setRunStates((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    setEventsBySession((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
     if (activeSessionId === id) {
       const next = activeProject
         ? list.find((s) => normPath(s.cwd) === normPath(activeProject.path))
-        : list[0]
+        : activeProjectId === '__general__'
+          ? list.find((s) => !s.cwd)
+          : list[0]
       if (next) {
         setActiveSessionId(next.id)
         setWorkspace(next.cwd ?? null)
         await loadSessionEvents(next.id)
       } else {
         setActiveSessionId(null)
-        setEvents([])
       }
     }
   }
 
   const restartHarness = async (): Promise<void> => {
-    setStatusNote('جاري إعادة تشغيل محرك Harness...')
+    setGlobalNote('جاري إعادة تشغيل محرك Harness...')
     try {
       harnessClient.invalidate()
       await window.altoClean.restartHarness()
       await refreshHealth()
-      await refreshSessions()
-      setStatusNote('')
+      await Promise.all([refreshSessions(), loadCatalog(false)])
+      setGlobalNote('')
     } catch (err) {
-      setStatusNote('فشل إعادة التشغيل: ' + (err instanceof Error ? err.message : String(err)))
+      setGlobalNote('فشل إعادة التشغيل: ' + (err instanceof Error ? err.message : String(err)))
     }
   }
 
-  const activeProfile =
-    providers.profiles.find((p) => p.id === providers.activeId && p.enabled) ??
-    providers.profiles.find((p) => p.enabled)
   const hasProvider = Boolean(
-    providers.profiles.some(
-      (p) =>
-        p.enabled &&
-        (p.model.trim() || p.autoPool) &&
-        (p.preset === 'ollama' || p.preset === 'custom' || p.preset.startsWith('cli_') || p.hasKey)
-    )
+    catalog.some((g) => g.models.length > 0) ||
+      providers.profiles.some(
+        (p) =>
+          p.enabled &&
+          (p.model.trim() || p.autoPool) &&
+          (p.preset === 'ollama' || p.preset === 'custom' || p.preset.startsWith('cli_') || p.hasKey)
+      )
   )
 
   const sendMessage = async (text: string, attachments?: AttachmentInput[]): Promise<void> => {
@@ -412,27 +477,33 @@ export function App(): ReactElement {
       setSessions((prev) => [created, ...prev])
     }
 
-    setRunning(true)
-    setStreamText('')
-    setLiveTools([])
-    setStatusNote('جاري البدء...')
-    activeRunSidRef.current = sid
+    const runSid = sid
+    patchRunState(runSid, () => ({
+      running: true,
+      streamText: '',
+      liveTools: [],
+      statusNote: 'جاري البدء...',
+      pendingApproval: null
+    }))
 
-    const unsub = harnessClient.subscribe(sid, (ev) => {
+    const unsub = harnessClient.subscribe(runSid, (ev) => {
       if (ev.type === 'routing/selected') {
-        setStatusNote(`⚡ ${ev.intentLabel} ← ${ev.model} (من ${ev.poolSize} مرشحين)`)
+        patchRunState(runSid, (s) => ({
+          ...s,
+          statusNote: `⚡ ${ev.intentLabel} ← ${ev.model} (من ${ev.poolSize} مرشحين)`
+        }))
       } else if (ev.type === 'stream/delta') {
-        setStreamText((prev) => prev + ev.delta)
-        setStatusNote('')
+        patchRunState(runSid, (s) => ({ ...s, streamText: s.streamText + ev.delta, statusNote: '' }))
       } else if (ev.type === 'tool/start') {
-        setLiveTools((prev) => [
-          ...prev,
-          { callId: ev.callId, name: ev.name, args: ev.argsPreview, done: false }
-        ])
-        setStatusNote(`أداة: ${ev.name}`)
+        patchRunState(runSid, (s) => ({
+          ...s,
+          liveTools: [...s.liveTools, { callId: ev.callId, name: ev.name, args: ev.argsPreview, done: false }],
+          statusNote: `أداة: ${ev.name}`
+        }))
       } else if (ev.type === 'tool/end') {
-        setLiveTools((prev) =>
-          prev.map((t) =>
+        patchRunState(runSid, (s) => ({
+          ...s,
+          liveTools: s.liveTools.map((t) =>
             t.callId === ev.callId
               ? {
                   ...t,
@@ -443,112 +514,115 @@ export function App(): ReactElement {
                   done: true
                 }
               : t
-          )
-        )
-        setStatusNote(ev.isError ? `خطأ في ${ev.name}` : `انتهت ${ev.name} (${ev.durationMs}ms)`)
+          ),
+          statusNote: ev.isError ? `خطأ في ${ev.name}` : `انتهت ${ev.name} (${ev.durationMs}ms)`
+        }))
       } else if (ev.type === 'provider/retry') {
-        setStatusNote(`إعادة محاولة (${ev.attempt}) على ${ev.model} — ${ev.code}`)
+        patchRunState(runSid, (s) => ({
+          ...s,
+          statusNote: `إعادة محاولة (${ev.attempt}) على ${ev.model} — ${ev.code}`
+        }))
       } else if (ev.type === 'provider/fallback') {
-        setStatusNote(`انتقال احتياطي: ${ev.from} ← ${ev.to}`)
+        patchRunState(runSid, (s) => ({
+          ...s,
+          statusNote: `انتقال احتياطي: ${ev.from} ← ${ev.to}`
+        }))
       } else if (ev.type === 'compaction/applied') {
-        setStatusNote('تم ضغط السياق تلقائياً للحفاظ على الذاكرة')
+        patchRunState(runSid, (s) => ({ ...s, statusNote: 'تم ضغط السياق تلقائياً للحفاظ على الذاكرة' }))
       } else if (ev.type === 'inbox/claimed') {
-        setStatusNote('تم استلام رسالتك وسط التشغيل')
+        patchRunState(runSid, (s) => ({ ...s, statusNote: 'تم استلام رسالتك وسط التشغيل' }))
       } else if (ev.type === 'approval/request') {
-        setPendingApproval({
-          approvalId: ev.approvalId,
-          turnId: ev.turnId,
-          callId: ev.callId,
-          toolName: ev.toolName,
-          risk: ev.risk,
-          summary: ev.summary,
-          details: ev.details
-        })
-        setStatusNote(`🛡️ بانتظار موافقتك: ${ev.toolName}`)
+        patchRunState(runSid, (s) => ({
+          ...s,
+          pendingApproval: {
+            approvalId: ev.approvalId,
+            turnId: ev.turnId,
+            callId: ev.callId,
+            toolName: ev.toolName,
+            risk: ev.risk,
+            summary: ev.summary,
+            details: ev.details
+          },
+          statusNote: `🛡️ بانتظار موافقتك: ${ev.toolName}`
+        }))
       } else if (ev.type === 'approval/resolved') {
-        setPendingApproval((cur) => (cur?.approvalId === ev.approvalId ? null : cur))
-        setStatusNote('')
+        patchRunState(runSid, (s) => ({
+          ...s,
+          pendingApproval: s.pendingApproval?.approvalId === ev.approvalId ? null : s.pendingApproval,
+          statusNote: ''
+        }))
       }
     })
 
-    setEvents((prev) => [
+    setEventsBySession((prev) => ({
       ...prev,
-      {
-        seq: Date.now(),
-        ts: Date.now(),
-        type: 'user/message',
-        text: text.trim() || (attachments?.length ? 'انظر إلى المرفقات.' : ''),
-        source: 'user',
-        attachments
-      }
-    ])
+      [runSid]: [
+        ...(prev[runSid] ?? []),
+        {
+          seq: Date.now(),
+          ts: Date.now(),
+          type: 'user/message',
+          text: text.trim() || (attachments?.length ? 'انظر إلى المرفقات.' : ''),
+          source: 'user',
+          attachments
+        }
+      ]
+    }))
 
     try {
-      await harnessClient.runTurn(sid, {
+      await harnessClient.runTurn(runSid, {
         text,
-        providerId: activeProfile?.id,
-        orchestratorProviderId: orchestratorProfileId,
+        providerId: selectedModel?.providerId ?? providers.activeId,
+        modelId: selectedModel?.modelId,
+        orchestratorProviderId: orchestratorTarget?.providerId,
+        orchestratorModelId: orchestratorTarget?.modelId,
         effort,
         cwd: targetCwd,
         attachments,
         mode: routingMode,
         permissionMode,
-        mcpServerIds: activeSessionId ? sessionMcpIds[activeSessionId] : sessionMcpIds.__draft__
+        mcpServerIds: sessionMcpIds[runSid] ?? sessionMcpIds.__draft__
       })
     } catch {
       /* turn/failed or turn/aborted is already persisted in JSONL */
     } finally {
       unsub()
-      activeRunSidRef.current = null
-      setPendingApproval(null)
-      setRunning(false)
-      setStreamText('')
-      setLiveTools([])
-      setStatusNote('')
-      await loadSessionEvents(sid)
+      patchRunState(runSid, () => EMPTY_RUN_STATE)
+      await loadSessionEvents(runSid)
       await refreshSessions()
     }
   }
 
   const sendInbox = (text: string): void => {
-    const sid = activeRunSidRef.current
-    if (!sid) return
+    const sid = activeSessionId
+    if (!sid || !runStates[sid]?.running) return
     void harnessClient.enqueueInbox(sid, text).then((ok) => {
-      if (ok) setStatusNote('وصلت رسالتك وستُضاف في بداية الخطوة التالية...')
+      if (ok) patchRunState(sid, (s) => ({ ...s, statusNote: 'وصلت رسالتك وستُضاف في بداية الخطوة التالية...' }))
     })
   }
 
   const abortTurn = (): void => {
-    const sid = activeRunSidRef.current
-    if (!sid) return
-    setStatusNote('جاري إيقاف المهمة وإنهاء العمليات...')
+    const sid = activeSessionId
+    if (!sid || !runStates[sid]?.running) return
+    patchRunState(sid, (s) => ({ ...s, statusNote: 'جاري إيقاف المهمة وإنهاء العمليات...' }))
     void harnessClient.abort(sid)
   }
 
-  const switchActiveProvider = async (nextId: string): Promise<void> => {
-    if (!nextId) return
-    changeMode('manual')
-    if (nextId === providers.activeId) return
+  const selectManualModel = (target: ModelTarget): void => {
+    setSelectedModel(target)
     try {
-      const saved = await window.altoClean.saveProviders({
-        activeId: nextId,
-        profiles: providers.profiles.map(({ hasKey: _h, keyHint: _k, ...rest }) => ({
-          ...rest,
-          apiKey: '',
-          clearKey: false
-        }))
-      })
-      setProviders(saved)
-    } catch (err) {
-      setStatusNote('تعذّر تبديل الموديل: ' + (err instanceof Error ? err.message : String(err)))
+      localStorage.setItem(SELECTED_MODEL_KEY, JSON.stringify(target))
+    } catch {
+      /* ignore */
     }
+    changeMode('manual')
   }
 
-  const selectOrchestrator = (orchId: string | undefined, planExecute: boolean): void => {
-    setOrchestratorProfileId(orchId)
+  const selectOrchestrator = (target: ModelTarget | null, planExecute: boolean): void => {
+    setOrchestratorTarget(target)
     try {
-      if (orchId) localStorage.setItem(ORCH_ID_STORAGE_KEY, orchId)
-      else localStorage.removeItem(ORCH_ID_STORAGE_KEY)
+      if (target) localStorage.setItem(ORCH_TARGET_KEY, JSON.stringify(target))
+      else localStorage.removeItem(ORCH_TARGET_KEY)
     } catch {
       /* ignore */
     }
@@ -583,21 +657,27 @@ export function App(): ReactElement {
   }
 
   const decideApproval = (approvalId: string, decision: ApprovalDecision): void => {
+    const sid = activeSessionId
     void harnessClient.resolveApproval(approvalId, decision).then(() => {
-      setPendingApproval((cur) => (cur?.approvalId === approvalId ? null : cur))
+      if (sid) {
+        patchRunState(sid, (s) => ({
+          ...s,
+          pendingApproval: s.pendingApproval?.approvalId === approvalId ? null : s.pendingApproval
+        }))
+      }
     })
   }
 
-  const refreshPools = async (): Promise<void> => {
+  const refreshCatalog = async (): Promise<void> => {
     if (poolRefreshing) return
     setPoolRefreshing(true)
     try {
-      const res = await harnessClient.refreshOrchestratorPools()
-      const total = res.pools.reduce((sum, p) => sum + p.freeCount, 0)
-      setStatusNote(`تم تحديث مجمّع الموديلات المجانية (${total} موديل مجاني)`)
-      setTimeout(() => setStatusNote(''), 2500)
+      const groups = await loadCatalog(true)
+      const total = groups.reduce((sum, g) => sum + g.models.length, 0)
+      setGlobalNote(`تم تحديث قائمة النماذج من جميع المنصات (${total} موديل متاح)`)
+      setTimeout(() => setGlobalNote(''), 3000)
     } catch (err) {
-      setStatusNote('تعذّر تحديث الموديلات: ' + (err instanceof Error ? err.message : String(err)))
+      setGlobalNote('تعذّر تحديث النماذج: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       setPoolRefreshing(false)
     }
@@ -621,13 +701,13 @@ export function App(): ReactElement {
   const displayWorkspace = activeSession ? activeSession.cwd ?? null : activeProject?.path ?? workspace
 
   const exportSessionMarkdown = (): void => {
-    if (!activeSession || events.length === 0) return
+    if (!activeSession || activeEvents.length === 0) return
     const lines: string[] = [
       `# ${activeSession.title}`,
       displayWorkspace ? `> Project: \`${displayWorkspace}\`` : '',
       ''
     ]
-    for (const ev of events) {
+    for (const ev of activeEvents) {
       if (ev.type === 'user/message' && ev.text) {
         lines.push('## المستخدم', '', ev.text, '')
       } else if (ev.type === 'assistant/message' && ev.text?.trim()) {
@@ -651,11 +731,12 @@ export function App(): ReactElement {
       <Sidebar
         sessions={filteredSessions}
         activeId={activeSessionId}
+        runningSessionIds={runningSessionIds}
         projects={projects}
         activeProjectId={activeProjectId}
         searchQuery={searchQuery}
         theme={theme}
-        version={health.version ?? '0.8.1'}
+        version={health.version ?? '0.9.0'}
         mcpCount={enabledMcpServers.length}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectProject={(id) => void selectProject(id)}
@@ -683,7 +764,7 @@ export function App(): ReactElement {
                   type="button"
                   className="btn-icon"
                   style={{ padding: 1 }}
-                  disabled={running}
+                  disabled={activeRunState.running}
                   onClick={() => void detachSessionFolder()}
                   title="فصل المجلد (تحويل لمحادثة عادية)"
                 >
@@ -697,7 +778,7 @@ export function App(): ReactElement {
                   type="button"
                   className="btn-icon"
                   style={{ padding: 1, fontSize: 11, gap: 3, color: 'var(--teal)' }}
-                  disabled={running}
+                  disabled={activeRunState.running}
                   onClick={() => void attachFolderToCurrentSession()}
                   title="ربط مجلد مشروع بهذه المحادثة"
                 >
@@ -714,7 +795,7 @@ export function App(): ReactElement {
             <button className="btn btn-sm" onClick={() => void restartHarness()} title="إعادة تشغيل المحرك">
               <RefreshCw size={12} />
             </button>
-            {activeSession && events.length > 0 && (
+            {activeSession && activeEvents.length > 0 && (
               <button
                 className="btn btn-sm"
                 onClick={exportSessionMarkdown}
@@ -727,7 +808,7 @@ export function App(): ReactElement {
               className="perm-select"
               value={permissionMode}
               onChange={(e) => changePermissionMode(e.target.value as PermissionMode)}
-              disabled={running}
+              disabled={activeRunState.running}
               title="سياسة الموافقة على الأوامر الحساسة"
             >
               <option value="smart">🛡️ موافقة ذكية</option>
@@ -740,7 +821,7 @@ export function App(): ReactElement {
                   type="button"
                   className={`chip ${activeMcpIds.length > 0 ? 'mcp-active-chip' : ''}`}
                   style={{ cursor: 'pointer', gap: 5 }}
-                  disabled={running}
+                  disabled={activeRunState.running}
                   onClick={() => setMcpPopoverOpen((v) => !v)}
                   title="تفعيل خوادم MCP لهذه الجلسة فقط"
                 >
@@ -774,24 +855,25 @@ export function App(): ReactElement {
 
         <ChatView
           sessionId={activeSessionId}
-          events={events}
-          running={running}
-          streamText={streamText}
-          liveTools={liveTools}
-          statusNote={statusNote}
-          pendingApproval={pendingApproval}
+          events={activeEvents}
+          running={activeRunState.running}
+          streamText={activeRunState.streamText}
+          liveTools={activeRunState.liveTools}
+          statusNote={activeRunState.statusNote || globalNote}
+          pendingApproval={activeRunState.pendingApproval}
           activeMcpCount={activeMcpIds.length}
           hasProvider={hasProvider}
           profiles={providers.profiles}
-          activeProfileId={activeProfile?.id}
+          catalog={catalog}
+          selectedModel={selectedModel}
           routingMode={routingMode}
-          orchestratorProfileId={orchestratorProfileId}
+          orchestratorTarget={orchestratorTarget}
           effort={effort}
           poolRefreshing={poolRefreshing}
-          onSelectManualProfile={(id) => void switchActiveProvider(id)}
+          onSelectManualModel={selectManualModel}
           onSelectOrchestrator={selectOrchestrator}
           onChangeEffort={changeEffort}
-          onRefreshPools={() => void refreshPools()}
+          onRefreshCatalog={() => void refreshCatalog()}
           onSend={(t, atts) => void sendMessage(t, atts)}
           onInbox={sendInbox}
           onAbort={abortTurn}
@@ -805,8 +887,14 @@ export function App(): ReactElement {
       {settingsOpen && (
         <SettingsModal
           initial={providers}
-          onSaved={(next) => setProviders(next)}
-          onClose={() => setSettingsOpen(false)}
+          onSaved={(next) => {
+            setProviders(next)
+            void loadCatalog(true)
+          }}
+          onClose={() => {
+            setSettingsOpen(false)
+            void loadCatalog(false)
+          }}
         />
       )}
 

@@ -7,6 +7,7 @@ import { killProcessTree } from './builtin-tools'
 import type { LoopMessage } from './compaction'
 import { HarnessError } from './errors'
 import type {
+  ConfiguredProviderProfile,
   LlmCompletionRequest,
   LlmCompletionResponse,
   LlmProviderAdapter,
@@ -147,6 +148,22 @@ export function detectCliStatuses(): CliEngineStatus[] {
   })
 }
 
+export function createVirtualCliProfiles(): ConfiguredProviderProfile[] {
+  return detectCliStatuses()
+    .filter((s) => s.installed && s.loggedInHint)
+    .map((s) => ({
+      id: `__cli_${s.kind}__`,
+      label: s.label,
+      preset: s.preset,
+      baseURL: 'local-cli',
+      apiKey: '',
+      model: s.defaultModel,
+      enabled: true,
+      autoPool: false,
+      role: s.kind === 'gemini' ? 'fast' : 'planning'
+    }))
+}
+
 export function launchCliLogin(kind: CliEngineKind): { ok: boolean; message: string } {
   const bin = resolveCliBinary(kind)
   if (!bin) {
@@ -155,22 +172,33 @@ export function launchCliLogin(kind: CliEngineKind): { ok: boolean; message: str
       message: `الأداة الرسمية "${kind}" غير مثبّتة على الجهاز حالياً.`
     }
   }
-  const subCmd =
-    kind === 'claude'
-      ? `"${bin}" auth login`
-      : kind === 'codex'
-        ? `"${bin}" login`
-        : `"${bin}"`
   try {
     if (isWin) {
-      const child = spawn('cmd.exe', ['/c', 'start', `Alto Clean - ${kind} Login`, 'cmd', '/k', subCmd], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: false
-      })
+      const escaped = bin.replace(/'/g, "''")
+      const psCmd =
+        kind === 'claude'
+          ? `& '${escaped}' auth login`
+          : kind === 'codex'
+            ? `& '${escaped}' login`
+            : `& '${escaped}'`
+      const child = spawn(
+        'cmd.exe',
+        ['/c', 'start', `Alto Clean - ${kind} Login`, 'powershell.exe', '-NoExit', '-Command', psCmd],
+        {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false
+        }
+      )
       child.unref()
     } else {
-      const child = spawn('/bin/sh', ['-c', `${subCmd}`], {
+      const subCmd =
+        kind === 'claude'
+          ? `"${bin}" auth login`
+          : kind === 'codex'
+            ? `"${bin}" login`
+            : `"${bin}"`
+      const child = spawn('/bin/sh', ['-c', subCmd], {
         detached: true,
         stdio: 'ignore'
       })

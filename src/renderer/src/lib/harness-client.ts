@@ -8,6 +8,7 @@ import type {
   McpServerStatus,
   MemoryContextView,
   MemoryEntry,
+  ModelCatalogResponse,
   PermissionMode,
   ProjectRecord,
   ProviderModelsResult,
@@ -192,7 +193,9 @@ class HarnessClient {
     payload: {
       text: string
       providerId?: string
+      modelId?: string
       orchestratorProviderId?: string
+      orchestratorModelId?: string
       effort?: EffortLevel
       cwd?: string
       attachments?: AttachmentInput[]
@@ -364,6 +367,24 @@ class HarnessClient {
       method: 'DELETE'
     })
     return Array.isArray(data.projects) ? data.projects : []
+  }
+
+  async getModelCatalog(): Promise<ModelCatalogResponse> {
+    const { status, data } = await this.req<Partial<ModelCatalogResponse>>('/v1/models/catalog')
+    return {
+      updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : 0,
+      groups: status === 200 && Array.isArray(data.groups) ? data.groups : []
+    }
+  }
+
+  async refreshModelCatalog(): Promise<ModelCatalogResponse> {
+    const { status, data } = await this.req<Partial<ModelCatalogResponse>>('/v1/models/catalog/refresh', {
+      method: 'POST'
+    })
+    return {
+      updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now(),
+      groups: status === 200 && Array.isArray(data.groups) ? data.groups : []
+    }
   }
 
   async getCliStatuses(): Promise<CliEngineStatus[]> {

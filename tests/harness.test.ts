@@ -1790,3 +1790,166 @@ test('v0.8.1: web_image_search parses Wikipedia media-list & web_fetch extracts 
     globalThis.fetch = origFetch
   }
 })
+
+test('v0.9.0: APInex free-plan filter keeps ONLY allowFree=true & dollarsPer1M=0 & live models', async () => {
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify([
+        { id: 'free/deepseek-v4.1-flash', allowFree: true, dollarsPer1M: 0, outputDollarsPer1M: 0, health: 'live', supportsTools: true },
+        { id: 'free/claude-sonnet-4.6', allowFree: false, dollarsPer1M: 0, outputDollarsPer1M: 0, health: 'live', supportsTools: true },
+        { id: 'paid/allow-free-credit', allowFree: true, dollarsPer1M: 0.5, outputDollarsPer1M: 1.5, health: 'live', supportsTools: true },
+        { id: 'free/dead-model', allowFree: true, dollarsPer1M: 0, outputDollarsPer1M: 0, health: 'down', supportsTools: true }
+      ]),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch
+  try {
+    const res = await listProviderModels({
+      id: 'ax',
+      label: 'APInex',
+      preset: 'apinex',
+      baseURL: 'https://api.apinex.bond/v1',
+      apiKey: 'sk-test',
+      model: 'free/deepseek-v4.1-flash',
+      enabled: true
+    })
+    assert.equal(res.ok, true)
+    const freeIds = res.entries.filter((e) => e.isFree).map((e) => e.id)
+    assert.deepEqual(freeIds, ['free/deepseek-v4.1-flash'])
+    assert.ok(!res.entries.some((e) => e.id === 'free/dead-model'))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('v0.9.0: Gemini filter strips computer-use/imagen/veo/exp & classifyError maps APIConnectionTimeoutError to TIMEOUT', async () => {
+  const timeoutErr = Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' })
+  const classified = classifyError(timeoutErr, 'openrouter')
+  assert.equal(classified.code, 'TIMEOUT')
+  assert.equal(classified.retryable, true)
+
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: 'models/gemini-2.5-flash' },
+          { id: 'models/gemini-2.5-computer-use-preview-10-2025' },
+          { id: 'models/gemini-2.0-flash-exp' },
+          { id: 'models/imagen-3.0-generate-002' },
+          { id: 'models/gemini-2.5-pro' }
+        ]
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch
+  try {
+    const res = await listProviderModels({
+      id: 'gem',
+      label: 'Gemini',
+      preset: 'gemini',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      apiKey: 'AIza-test',
+      model: 'gemini-2.5-flash',
+      enabled: true
+    })
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.models.sort(), ['gemini-2.5-flash', 'gemini-2.5-pro'])
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('v0.9.0: resolveOrchestratedRoute honors explicit preferredModelId (manual) & orchestratorModelId (auto)', async () => {
+  const cache = new ModelPoolCache({ fetcher: async () => ({ ok: true, models: [] }) })
+  const router = new ProviderRouter()
+  const profiles = [
+    {
+      id: 'p1',
+      label: 'APInex',
+      preset: 'apinex' as const,
+      baseURL: 'https://api.apinex.bond/v1',
+      apiKey: 'k1',
+      model: 'free/qwen4-35B-A3B',
+      enabled: true,
+      autoPool: false
+    },
+    {
+      id: 'p2',
+      label: 'Gemini',
+      preset: 'gemini' as const,
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      apiKey: 'k2',
+      model: 'gemini-2.5-flash',
+      enabled: true,
+      autoPool: false
+    }
+  ]
+
+  const manual = await resolveOrchestratedRoute({
+    profiles,
+    preferredProviderId: 'p1',
+    preferredModelId: 'free/kimi-k3',
+    mode: 'manual',
+    userText: 'hello',
+    poolCache: cache,
+    router
+  })
+  assert.equal(manual.provider, 'p1')
+  assert.equal(manual.model, 'free/kimi-k3')
+
+  const auto = await resolveOrchestratedRoute({
+    profiles,
+    orchestratorProviderId: 'p1',
+    orchestratorModelId: 'free/glm-5.3',
+    mode: 'auto',
+    userText: 'صمم معمارية شاملة وخطة تنفيذ',
+    poolCache: cache,
+    router
+  })
+  assert.equal(auto.provider, 'p1')
+  assert.equal(auto.model, 'free/glm-5.3')
+})
+
+test('v0.9.0: GET /v1/models/catalog returns grouped usable models without leaking secrets', async () => {
+  const root = tmp('ac-cat-')
+  const srv = new HarnessServer({ sessionsRoot: root })
+  const started = await srv.start()
+  try {
+    await fetch(`${started.url}/v1/config/providers`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${started.token}`,
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify({
+        activeId: 'demo1',
+        profiles: [
+          {
+            id: 'demo1',
+            label: 'Demo OpenAI',
+            preset: 'openai',
+            baseURL: 'https://api.openai.com/v1',
+            apiKey: 'sk-SUPER-SECRET-NEVER-LEAK',
+            model: 'gpt-4.1',
+            enabled: true,
+            autoPool: false
+          }
+        ]
+      })
+    })
+    const res = await fetch(`${started.url}/v1/models/catalog`, {
+      headers: { authorization: `Bearer ${started.token}` }
+    })
+    assert.equal(res.status, 200)
+    const rawText = await res.text()
+    assert.ok(!rawText.includes('sk-SUPER-SECRET-NEVER-LEAK'))
+    const body = JSON.parse(rawText) as { updatedAt: number; groups: Array<{ providerId: string; models: Array<{ id: string }> }> }
+    assert.ok(body.updatedAt > 0)
+    const demoGroup = body.groups.find((g) => g.providerId === 'demo1')
+    assert.ok(demoGroup)
+    assert.ok(demoGroup.models.some((m) => m.id === 'gpt-4.1'))
+  } finally {
+    await srv.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

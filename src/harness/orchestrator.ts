@@ -55,7 +55,8 @@ export function classifyTask(userText: string, hasAttachments: boolean = false):
   return { intent: 'fast', labelAr: 'سريع / دردشة', reason: 'سؤال مباشر أو محادثة سريعة' }
 }
 
-const BAD_MODEL_RE = /gemma-3-(1|4|12)b|embed|guard|rerank|whisper|tts|diffusion/i
+export const BAD_MODEL_RE =
+  /gemma-3-(1|4|12)b|computer-use|imagen|veo|aqa|bison|gecko|learnlm|deep-research|native-audio|live-preview|robotics|-exp\b|experimental|embed|guard|rerank|whisper|tts|diffusion/i
 
 const CODING_STRONG_RE =
   /coder|claude-sonnet|claude-opus|gpt-5|gpt-4\.1|qwen-?3\.8-max|qwen3-coder|qwen4|deepseek-v4|deepseek-v3|deepseek-chat|kimi-k3|kimi-k2|gemini-3\.5-flash(?!-lite)|gemini-3\.5-pro|gemini-2\.5-pro|glm-5|mistral-large|llama-3\.3-70b/i
@@ -121,7 +122,7 @@ export class ModelPoolCache {
       now?: () => number
     } = {}
   ) {
-    this.ttlMs = opts.ttlMs ?? 6 * 60 * 60 * 1000
+    this.ttlMs = opts.ttlMs ?? 4 * 60 * 60 * 1000
     this.fetcher = opts.fetcher ?? ((p) => listProviderModels(p))
     this.now = opts.now ?? Date.now
   }
@@ -193,7 +194,9 @@ export async function resolveOrchestratedRoute(opts: {
   profiles: ConfiguredProviderProfile[]
   activeId?: string
   preferredProviderId?: string
+  preferredModelId?: string
   orchestratorProviderId?: string
+  orchestratorModelId?: string
   mode: RoutingMode
   userText: string
   hasAttachments?: boolean
@@ -234,6 +237,19 @@ export async function resolveOrchestratedRoute(opts: {
 
     for (const p of sortedProfiles) {
       const adapter = createAdapterForProfile(p)
+      if (
+        opts.preferredProviderId &&
+        p.id === opts.preferredProviderId &&
+        opts.preferredModelId &&
+        opts.preferredModelId.trim()
+      ) {
+        const pinnedModel = opts.preferredModelId.trim()
+        const key = `${p.id}:${pinnedModel}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          candidates.push({ providerId: p.id, providerLabel: p.label, model: pinnedModel, adapter })
+        }
+      }
       const primaryModel = p.model.trim()
       if (primaryModel && !seen.has(`${p.id}:${primaryModel}`)) {
         seen.add(`${p.id}:${primaryModel}`)
@@ -299,12 +315,31 @@ export async function resolveOrchestratedRoute(opts: {
     const roleBonus =
       p.role === intent ? 40 : !p.role || p.role === 'auto' ? 0 : -35
 
+    const explicitMatch =
+      opts.orchestratorProviderId &&
+      p.id === opts.orchestratorProviderId &&
+      opts.orchestratorModelId &&
+      opts.orchestratorModelId.trim()
+        ? opts.orchestratorModelId.trim()
+        : undefined
+    if (explicitMatch && !seen.has(`${p.id}:${explicitMatch}`)) {
+      seen.add(`${p.id}:${explicitMatch}`)
+      const baseScore = scoreModelForIntent(explicitMatch, p.preset, intent)
+      const orchBonus = intent === 'planning' ? 80 : intent === 'coding' ? 35 : 15
+      expanded.push({
+        candidate: { providerId: p.id, providerLabel: p.label, model: explicitMatch, adapter },
+        healthy: isHealthy(p.id, explicitMatch),
+        score: roleBonus + baseScore + orchBonus + 10,
+        order: orderCounter++
+      })
+    }
+
     const primaryModel = p.model.trim()
     if (primaryModel && !seen.has(`${p.id}:${primaryModel}`)) {
       seen.add(`${p.id}:${primaryModel}`)
       const baseScore = scoreModelForIntent(primaryModel, p.preset, intent)
       const orchBonus =
-        opts.orchestratorProviderId && p.id === opts.orchestratorProviderId
+        opts.orchestratorProviderId && p.id === opts.orchestratorProviderId && !explicitMatch
           ? intent === 'planning'
             ? 80
             : intent === 'coding'

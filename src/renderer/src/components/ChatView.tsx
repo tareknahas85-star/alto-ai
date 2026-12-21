@@ -6,6 +6,8 @@ import type {
   AttachmentInput,
   EffortLevel,
   HarnessEvent,
+  ModelCatalogGroup,
+  ModelTarget,
   PendingApproval,
   PublicProviderProfile,
   RoutingMode,
@@ -253,15 +255,16 @@ interface ChatViewProps {
   activeMcpCount?: number
   hasProvider: boolean
   profiles: PublicProviderProfile[]
-  activeProfileId?: string
+  catalog: ModelCatalogGroup[]
+  selectedModel: ModelTarget | null
   routingMode: RoutingMode
-  orchestratorProfileId?: string
+  orchestratorTarget: ModelTarget | null
   effort: EffortLevel
   poolRefreshing?: boolean
-  onSelectManualProfile: (id: string) => void
-  onSelectOrchestrator: (orchestratorProfileId: string | undefined, planExecute: boolean) => void
+  onSelectManualModel: (target: ModelTarget) => void
+  onSelectOrchestrator: (target: ModelTarget | null, planExecute: boolean) => void
   onChangeEffort: (effort: EffortLevel) => void
-  onRefreshPools: () => void
+  onRefreshCatalog: () => void
   onSend: (text: string, attachments?: AttachmentInput[]) => void
   onInbox: (text: string) => void
   onAbort: () => void
@@ -320,15 +323,16 @@ export function ChatView({
   activeMcpCount = 0,
   hasProvider,
   profiles,
-  activeProfileId,
+  catalog,
+  selectedModel,
   routingMode,
-  orchestratorProfileId,
+  orchestratorTarget,
   effort,
   poolRefreshing,
-  onSelectManualProfile,
+  onSelectManualModel,
   onSelectOrchestrator,
   onChangeEffort,
-  onRefreshPools,
+  onRefreshCatalog,
   onSend,
   onInbox,
   onAbort,
@@ -512,7 +516,7 @@ export function ChatView({
       return
     }
     if (cmd.cmd === '/plan') {
-      onSelectOrchestrator(orchestratorProfileId, true)
+      onSelectOrchestrator(orchestratorTarget, true)
     }
     setInput(cmd.template ?? '')
   }
@@ -845,16 +849,17 @@ export function ChatView({
 
                 <ModelPicker
                   profiles={profiles}
-                  activeProfileId={activeProfileId}
+                  catalog={catalog}
+                  selectedModel={selectedModel}
                   routingMode={routingMode}
-                  orchestratorProfileId={orchestratorProfileId}
+                  orchestratorTarget={orchestratorTarget}
                   effort={effort}
                   disabled={running}
                   poolRefreshing={poolRefreshing}
-                  onSelectManualProfile={onSelectManualProfile}
+                  onSelectManualModel={onSelectManualModel}
                   onSelectOrchestrator={onSelectOrchestrator}
                   onChangeEffort={onChangeEffort}
-                  onRefreshPools={onRefreshPools}
+                  onRefreshCatalog={onRefreshCatalog}
                   onOpenSettings={onOpenSettings}
                 />
               </div>

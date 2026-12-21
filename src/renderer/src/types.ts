@@ -278,6 +278,25 @@ export interface ProviderModelsResult {
   error?: string
 }
 
+export interface ModelTarget {
+  providerId: string
+  modelId: string
+}
+
+export interface ModelCatalogGroup {
+  providerId: string
+  providerLabel: string
+  preset: string
+  isCli: boolean
+  freeOnly: boolean
+  models: Array<{ id: string; isFree: boolean; supportsTools?: boolean }>
+}
+
+export interface ModelCatalogResponse {
+  updatedAt: number
+  groups: ModelCatalogGroup[]
+}
+
 export interface McpServerStatus {
   id: string
   name: string

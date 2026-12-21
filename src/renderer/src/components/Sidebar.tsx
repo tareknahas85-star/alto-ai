@@ -5,6 +5,7 @@ import type { ProjectRecord, SessionMeta, ThemeMode } from '../types'
 interface SidebarProps {
   sessions: SessionMeta[]
   activeId: string | null
+  runningSessionIds: string[]
   projects: ProjectRecord[]
   activeProjectId: string | null
   searchQuery: string
@@ -27,6 +28,7 @@ interface SidebarProps {
 export function Sidebar({
   sessions,
   activeId,
+  runningSessionIds,
   projects,
   activeProjectId,
   searchQuery,
@@ -147,6 +149,9 @@ export function Sidebar({
               title={s.title}
             >
               <span className="session-title">{s.title}</span>
+              {runningSessionIds.includes(s.id) && (
+                <span className="session-running-dot" title="جاري التنفيذ في الخلفية" />
+              )}
               <button
                 className="btn-icon"
                 title="حذف الجلسة"

@@ -1,19 +1,20 @@
 import { Brain, Check, ChevronDown, ChevronLeft, RefreshCw, Sparkles } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
-import type { EffortLevel, PublicProviderProfile, RoutingMode } from '../types'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import type { EffortLevel, ModelCatalogGroup, ModelTarget, PublicProviderProfile, RoutingMode } from '../types'
 
 interface ModelPickerProps {
   profiles: PublicProviderProfile[]
-  activeProfileId?: string
+  catalog: ModelCatalogGroup[]
+  selectedModel: ModelTarget | null
   routingMode: RoutingMode
-  orchestratorProfileId?: string
+  orchestratorTarget: ModelTarget | null
   effort: EffortLevel
   disabled?: boolean
   poolRefreshing?: boolean
-  onSelectManualProfile: (id: string) => void
-  onSelectOrchestrator: (orchestratorProfileId: string | undefined, planExecute: boolean) => void
+  onSelectManualModel: (target: ModelTarget) => void
+  onSelectOrchestrator: (target: ModelTarget | null, planExecute: boolean) => void
   onChangeEffort: (effort: EffortLevel) => void
-  onRefreshPools: () => void
+  onRefreshCatalog: () => void
   onOpenSettings: () => void
 }
 
@@ -23,27 +24,28 @@ function effortLabel(e: EffortLevel): string {
   return 'Medium'
 }
 
-function shortModelName(p: PublicProviderProfile): string {
-  const raw = p.model.trim() || 'Auto Pool'
-  return raw.length > 26 ? `${raw.slice(0, 24)}…` : raw
+function shortId(id: string): string {
+  return id.length > 28 ? `${id.slice(0, 26)}…` : id
 }
 
 export function ModelPicker({
   profiles,
-  activeProfileId,
+  catalog,
+  selectedModel,
   routingMode,
-  orchestratorProfileId,
+  orchestratorTarget,
   effort,
   disabled,
   poolRefreshing,
-  onSelectManualProfile,
+  onSelectManualModel,
   onSelectOrchestrator,
   onChangeEffort,
-  onRefreshPools,
+  onRefreshCatalog,
   onOpenSettings
 }: ModelPickerProps): ReactElement {
   const [open, setOpen] = useState(false)
   const [orchSubOpen, setOrchSubOpen] = useState(false)
+  const [query, setQuery] = useState('')
   const wrapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -68,18 +70,53 @@ export function ModelPicker({
     }
   }, [open])
 
-  const enabled = profiles.filter((p) => p.enabled && (p.model.trim() || p.autoPool))
-  const pinnedProfile = enabled.find((p) => p.id === activeProfileId) ?? enabled[0]
-  const chosenOrch = orchestratorProfileId ? enabled.find((p) => p.id === orchestratorProfileId) : undefined
+  // Use live catalog groups if loaded; fall back cleanly to enabled profiles.
+  const effectiveGroups: ModelCatalogGroup[] = useMemo(() => {
+    if (catalog.length > 0) return catalog
+    return profiles
+      .filter((p) => p.enabled && (p.model.trim() || p.autoPool))
+      .map((p) => ({
+        providerId: p.id,
+        providerLabel: p.label,
+        preset: p.preset,
+        isCli: p.preset.startsWith('cli_'),
+        freeOnly: p.preset === 'apinex' || p.preset === 'openrouter' || p.preset === 'gemini' || p.preset === 'nvidia',
+        models: p.model.trim() ? [{ id: p.model.trim(), isFree: true }] : []
+      }))
+      .filter((g) => g.models.length > 0)
+  }, [catalog, profiles])
+
+  const totalModels = useMemo(
+    () => effectiveGroups.reduce((sum, g) => sum + g.models.length, 0),
+    [effectiveGroups]
+  )
+
+  const filteredGroups = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return effectiveGroups
+    return effectiveGroups
+      .map((g) => ({
+        ...g,
+        models: g.models.filter(
+          (m) => m.id.toLowerCase().includes(q) || g.providerLabel.toLowerCase().includes(q)
+        )
+      }))
+      .filter((g) => g.models.length > 0)
+  }, [effectiveGroups, query])
+
   const isOrchMode = routingMode === 'auto' || routingMode === 'plan_execute'
+  const firstAvailable = effectiveGroups[0]?.models[0]
+    ? { providerId: effectiveGroups[0].providerId, modelId: effectiveGroups[0].models[0].id }
+    : null
+  const activeManual = selectedModel ?? firstAvailable
 
   const triggerText =
-    enabled.length === 0
+    totalModels === 0
       ? 'لا يوجد مزوّد'
       : isOrchMode
-        ? `Orchestrator · ${chosenOrch ? shortModelName(chosenOrch) : 'تلقائي'}`
-        : pinnedProfile
-          ? shortModelName(pinnedProfile)
+        ? `Orchestrator · ${orchestratorTarget ? shortId(orchestratorTarget.modelId) : 'تلقائي'}`
+        : activeManual
+          ? shortId(activeManual.modelId)
           : 'اختيار موديل'
 
   return (
@@ -89,7 +126,7 @@ export function ModelPicker({
         className="model-picker-trigger"
         disabled={disabled}
         onClick={() => {
-          if (enabled.length === 0) {
+          if (totalModels === 0) {
             onOpenSettings()
             return
           }
@@ -103,65 +140,83 @@ export function ModelPicker({
         ) : isOrchMode ? (
           <Sparkles size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
         ) : (
-          <span className={`dot ${enabled.length > 0 ? 'dot-ok' : 'dot-err'}`} />
+          <span className={`dot ${totalModels > 0 ? 'dot-ok' : 'dot-err'}`} />
         )}
         <span className="model-picker-trigger-label" dir="auto">
           {triggerText}
         </span>
-        {enabled.length > 0 && <span className="model-picker-effort">{effortLabel(effort)}</span>}
+        {totalModels > 0 && <span className="model-picker-effort">{effortLabel(effort)}</span>}
         <ChevronDown size={13} style={{ color: 'var(--muted)', flexShrink: 0 }} />
       </button>
 
-      {open && enabled.length > 0 && (
+      {open && totalModels > 0 && (
         <div className="model-picker-menu">
           <div className="model-picker-head">
-            <span>Model</span>
+            <span>Models ({totalModels})</span>
             <button
               type="button"
               className="btn-icon"
               style={{ padding: 2 }}
               disabled={poolRefreshing}
-              onClick={onRefreshPools}
-              title="تحديث مجمّع الموديلات المجانية"
+              onClick={onRefreshCatalog}
+              title="تحديث قائمة النماذج المجانية والمتاحة من جميع المنصات"
             >
               <RefreshCw size={12} />
             </button>
           </div>
 
+          {totalModels > 8 && (
+            <input
+              className="model-picker-search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="بحث في النماذج..."
+            />
+          )}
+
           <div className="model-picker-list">
-            {enabled.map((p) => {
-              const selected = !isOrchMode && pinnedProfile?.id === p.id
-              const isCli = p.preset.startsWith('cli_')
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`model-picker-row ${selected ? 'selected' : ''}`}
-                  onClick={() => {
-                    onSelectManualProfile(p.id)
-                    setOpen(false)
-                    setOrchSubOpen(false)
-                  }}
-                >
-                  <span className="model-picker-row-main">
-                    <bdi dir="ltr">{shortModelName(p)}</bdi>
-                    {isCli && <span className="badge-cli">حساب</span>}
+            {filteredGroups.map((group) => (
+              <div key={group.providerId}>
+                <div className="model-picker-group-head">
+                  <span>{group.providerLabel}</span>
+                  <span>
+                    {group.isCli ? 'حساب' : group.freeOnly ? 'مجاني فقط' : `${group.models.length}`}
                   </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-                    <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>{p.label}</span>
-                    {selected && <Check size={13} style={{ color: 'var(--primary)' }} />}
-                  </span>
-                </button>
-              )
-            })}
+                </div>
+                {group.models.map((m) => {
+                  const isSel =
+                    !isOrchMode &&
+                    activeManual?.providerId === group.providerId &&
+                    activeManual?.modelId === m.id
+                  return (
+                    <button
+                      key={`${group.providerId}:${m.id}`}
+                      type="button"
+                      className={`model-picker-row ${isSel ? 'selected' : ''}`}
+                      onClick={() => {
+                        onSelectManualModel({ providerId: group.providerId, modelId: m.id })
+                        setOpen(false)
+                        setOrchSubOpen(false)
+                      }}
+                    >
+                      <span className="model-picker-row-main">
+                        <bdi dir="ltr">{shortId(m.id)}</bdi>
+                        {group.isCli && <span className="badge-cli">حساب</span>}
+                      </span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                        {m.isFree && !group.isCli && <span style={{ fontSize: 10 }}>🆓</span>}
+                        {isSel && <Check size={13} style={{ color: 'var(--primary)' }} />}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
           </div>
 
           <div className="model-picker-divider" />
 
-          <div
-            className="model-picker-orch-wrap"
-            onMouseEnter={() => setOrchSubOpen(true)}
-          >
+          <div className="model-picker-orch-wrap" onMouseEnter={() => setOrchSubOpen(true)}>
             <button
               type="button"
               className={`model-picker-row ${isOrchMode ? 'selected' : ''}`}
@@ -173,8 +228,8 @@ export function ModelPicker({
                 <span className="badge-new">New</span>
               </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                <span style={{ fontSize: 10.5, color: 'var(--muted)', maxWidth: 96, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {chosenOrch ? shortModelName(chosenOrch) : 'تلقائي'}
+                <span style={{ fontSize: 10.5, color: 'var(--muted)', maxWidth: 100, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {orchestratorTarget ? shortId(orchestratorTarget.modelId) : 'تلقائي'}
                 </span>
                 {isOrchMode && <Check size={13} style={{ color: 'var(--primary)' }} />}
                 <ChevronLeft size={13} style={{ color: 'var(--muted)' }} />
@@ -186,38 +241,50 @@ export function ModelPicker({
                 <div className="model-picker-head">
                   <span>اختر موديل الأوركستريتور / المخطط</span>
                 </div>
-                <button
-                  type="button"
-                  className={`model-picker-row ${isOrchMode && !orchestratorProfileId ? 'selected' : ''}`}
-                  onClick={() => {
-                    onSelectOrchestrator(undefined, routingMode === 'plan_execute')
-                    setOpen(false)
-                    setOrchSubOpen(false)
-                  }}
-                >
-                  <span className="model-picker-row-main">⚡ تلقائي ذكي (أفضل موديل)</span>
-                  {isOrchMode && !orchestratorProfileId && <Check size={13} style={{ color: 'var(--primary)' }} />}
-                </button>
-                {enabled.map((p) => {
-                  const sel = isOrchMode && orchestratorProfileId === p.id
-                  return (
-                    <button
-                      key={`orch-${p.id}`}
-                      type="button"
-                      className={`model-picker-row ${sel ? 'selected' : ''}`}
-                      onClick={() => {
-                        onSelectOrchestrator(p.id, routingMode === 'plan_execute')
-                        setOpen(false)
-                        setOrchSubOpen(false)
-                      }}
-                    >
-                      <span className="model-picker-row-main">
-                        <bdi dir="ltr">{shortModelName(p)}</bdi>
-                      </span>
-                      {sel && <Check size={13} style={{ color: 'var(--primary)' }} />}
-                    </button>
-                  )
-                })}
+                <div className="model-picker-list" style={{ maxHeight: 240 }}>
+                  <button
+                    type="button"
+                    className={`model-picker-row ${isOrchMode && !orchestratorTarget ? 'selected' : ''}`}
+                    onClick={() => {
+                      onSelectOrchestrator(null, routingMode === 'plan_execute')
+                      setOpen(false)
+                      setOrchSubOpen(false)
+                    }}
+                  >
+                    <span className="model-picker-row-main">⚡ تلقائي ذكي (أفضل موديل)</span>
+                    {isOrchMode && !orchestratorTarget && <Check size={13} style={{ color: 'var(--primary)' }} />}
+                  </button>
+                  {effectiveGroups.map((group) => (
+                    <div key={`orch-${group.providerId}`}>
+                      <div className="model-picker-group-head">
+                        <span>{group.providerLabel}</span>
+                      </div>
+                      {group.models.map((m) => {
+                        const sel =
+                          isOrchMode &&
+                          orchestratorTarget?.providerId === group.providerId &&
+                          orchestratorTarget?.modelId === m.id
+                        return (
+                          <button
+                            key={`orch-${group.providerId}:${m.id}`}
+                            type="button"
+                            className={`model-picker-row ${sel ? 'selected' : ''}`}
+                            onClick={() => {
+                              onSelectOrchestrator({ providerId: group.providerId, modelId: m.id }, routingMode === 'plan_execute')
+                              setOpen(false)
+                              setOrchSubOpen(false)
+                            }}
+                          >
+                            <span className="model-picker-row-main">
+                              <bdi dir="ltr">{shortId(m.id)}</bdi>
+                            </span>
+                            {sel && <Check size={13} style={{ color: 'var(--primary)' }} />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))}
+                </div>
                 <div className="model-picker-divider" />
                 <label
                   style={{
@@ -233,7 +300,7 @@ export function ModelPicker({
                   <input
                     type="checkbox"
                     checked={routingMode === 'plan_execute'}
-                    onChange={(e) => onSelectOrchestrator(orchestratorProfileId, e.target.checked)}
+                    onChange={(e) => onSelectOrchestrator(orchestratorTarget, e.target.checked)}
                   />
                   <span>🧠 خطة ← تنفيذ (Plan → Execute)</span>
                 </label>
