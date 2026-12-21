@@ -4,13 +4,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { compactMessages, type LoopAttachment, type LoopMessage } from './compaction'
 import { classifyError, HarnessError, type LlmErrorCode } from './errors'
+import type { MemoryStore } from './memory'
 import {
   PermissionGate,
   type ApprovalRequestEvent,
   type ApprovalResolvedEvent,
   type PermissionMode
 } from './permissions'
-import type { ProviderCandidate, ProviderRouter } from './providers'
+import type { EffortLevel, ProviderCandidate, ProviderRouter } from './providers'
 import type { SessionEvent, SessionStore } from './session-store'
 import type { ToolDefinition, ToolRegistry } from './tools'
 
@@ -49,6 +50,7 @@ export interface TurnRoutingMeta {
   intentLabel: string
   reason: string
   plannerModel?: string
+  effort?: EffortLevel
 }
 
 export type HarnessEvent =
@@ -101,6 +103,7 @@ export interface AgentLoopOptions {
   tools: ToolRegistry
   router: ProviderRouter
   permissions?: PermissionGate
+  memory?: MemoryStore
   defaultSystemPrompt?: string
   maxSteps?: number
   maxContextChars?: number
@@ -115,6 +118,7 @@ export interface RunTurnOptions {
   plannerCandidates?: ProviderCandidate[]
   routingMode?: 'auto' | 'manual' | 'plan_execute'
   permissionMode?: PermissionMode
+  effort?: EffortLevel
   routing?: TurnRoutingMeta & { provider?: string; model?: string; poolSize?: number }
   systemPrompt?: string
   attachments?: LoopAttachment[]
@@ -200,6 +204,7 @@ export class AgentLoop {
   private readonly tools: ToolRegistry
   private readonly router: ProviderRouter
   private readonly permissions: PermissionGate
+  private readonly memory?: MemoryStore
   private readonly defaultSystemPrompt: string
   private readonly maxSteps: number
   private readonly maxContextChars: number
@@ -213,6 +218,7 @@ export class AgentLoop {
     this.tools = opts.tools
     this.router = opts.router
     this.permissions = opts.permissions ?? new PermissionGate()
+    this.memory = opts.memory
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
       'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language. Write pure Arabic when replying in Arabic (never mix Korean, Russian, or Chinese words; use English only for code, filenames, and technical terms). Prefer fs_list/fs_read/fs_search over shell commands when inspecting files. Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
@@ -292,7 +298,8 @@ export class AgentLoop {
             intent: opts.routing.intent,
             intentLabel: opts.routing.intentLabel,
             reason: opts.routing.reason,
-            ...(opts.routing.plannerModel ? { plannerModel: opts.routing.plannerModel } : {})
+            ...(opts.routing.plannerModel ? { plannerModel: opts.routing.plannerModel } : {}),
+            ...(opts.effort ? { effort: opts.effort } : {})
           }
         : undefined
 
@@ -314,11 +321,19 @@ export class AgentLoop {
       const effectiveCwd = opts.cwd ?? session.cwd ?? this.sessions.workspaceDir(sessionId)
       const basePrompt = opts.systemPrompt ?? this.defaultSystemPrompt
       const osLabel = process.platform === 'win32' ? 'Windows (PowerShell)' : process.platform
-      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}`
+      const memoryBlock = this.memory?.buildPromptBlock(effectiveCwd) ?? ''
+      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${memoryBlock ? `\n\n${memoryBlock}` : ''}`
       let messages = rebuildMessagesFromEvents(events, systemPrompt)
-      const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 12), ...(opts.extraTools ?? [])]
+      const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 16), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)
       const workingCandidates = [...opts.candidates]
+
+      const resolvedTemp =
+        opts.temperature ??
+        (opts.effort === 'low' ? 0.2 : opts.effort === 'high' ? 0.6 : opts.effort === 'medium' ? 0.4 : undefined)
+      const resolvedMaxTokens =
+        opts.maxTokens ??
+        (opts.effort === 'low' ? 2048 : opts.effort === 'high' ? 8192 : undefined)
 
       if (opts.routingMode === 'plan_execute' && opts.plannerCandidates && opts.plannerCandidates.length > 0) {
         const preview = listWorkspacePreview(effectiveCwd)
@@ -338,7 +353,9 @@ export class AgentLoop {
               { role: 'user', content: `${filesContext}\n\nUser request:\n${opts.userText}` }
             ],
             temperature: 0.2,
-            maxTokens: 700
+            maxTokens: 700,
+            cwd: effectiveCwd,
+            effort: opts.effort
           },
           {
             signal: controller.signal,
@@ -405,8 +422,10 @@ export class AgentLoop {
           {
             messages,
             tools: selectedTools.length > 0 ? selectedTools : undefined,
-            temperature: opts.temperature,
-            maxTokens: opts.maxTokens,
+            temperature: resolvedTemp,
+            maxTokens: resolvedMaxTokens,
+            cwd: effectiveCwd,
+            effort: opts.effort,
             onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta })
           },
           {

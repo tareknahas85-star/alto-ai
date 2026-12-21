@@ -7,13 +7,16 @@ import { AgentLoop, type HarnessEvent } from './agent-loop'
 import type { LoopAttachment } from './compaction'
 import { HarnessError } from './errors'
 import { McpManager, type McpServerSaveInput } from './mcp'
+import { MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
 import { ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
+import { ProjectStore } from './projects'
 import {
   listProviderModels,
   ProviderRouter,
   testProviderProfile,
   type ConfiguredProviderProfile,
+  type EffortLevel,
   type ProviderCandidate
 } from './providers'
 import { SessionStore } from './session-store'
@@ -111,6 +114,8 @@ export class HarnessServer {
   readonly poolCache = new ModelPoolCache()
   readonly permissions = new PermissionGate()
   readonly mcp: McpManager
+  readonly memory: MemoryStore
+  readonly projects: ProjectStore
   readonly loop: AgentLoop
   readonly token: string
   private readonly host: string
@@ -131,12 +136,17 @@ export class HarnessServer {
     this.registry = opts.registry ?? new ToolRegistry()
     this.router = opts.router ?? new ProviderRouter()
     this.candidatesResolver = opts.candidatesResolver
-    this.mcp = new McpManager(path.join(path.dirname(opts.sessionsRoot), 'mcp-servers.json'))
+    const dataDir = path.dirname(opts.sessionsRoot)
+    this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'))
+    this.memory = new MemoryStore(path.join(dataDir, 'memory.json'))
+    this.projects = new ProjectStore(path.join(dataDir, 'projects.json'))
+    registerMemoryTools(this.registry, this.memory)
     this.loop = new AgentLoop({
       sessions: this.sessions,
       tools: this.registry,
       router: this.router,
       permissions: this.permissions,
+      memory: this.memory,
       onEvent: (sessionId, event) => this.broadcast(sessionId, event)
     })
   }
@@ -182,7 +192,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.5.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.6.0' })
       return
     }
 
@@ -301,6 +311,12 @@ export class HarnessServer {
         const mode: RoutingMode =
           rawMode === 'auto' || rawMode === 'plan_execute' || rawMode === 'manual' ? rawMode : 'manual'
         const preferredId = typeof body.providerId === 'string' ? body.providerId : this.activeProfileId
+        const orchestratorProviderId =
+          typeof body.orchestratorProviderId === 'string' && body.orchestratorProviderId.trim()
+            ? body.orchestratorProviderId.trim()
+            : undefined
+        const effort: EffortLevel =
+          body.effort === 'low' || body.effort === 'high' ? body.effort : 'medium'
 
         let candidates: ProviderCandidate[]
         let plannerCandidates: ProviderCandidate[] | undefined
@@ -323,6 +339,7 @@ export class HarnessServer {
             profiles: this.profiles,
             activeId: this.activeProfileId,
             preferredProviderId: preferredId,
+            orchestratorProviderId: mode === 'auto' ? orchestratorProviderId : undefined,
             mode,
             userText,
             hasAttachments: attachments.length > 0,
@@ -341,11 +358,14 @@ export class HarnessServer {
             poolSize: decision.poolSize
           }
           if (mode === 'plan_execute' && candidates.length > 0) {
+            const hasExplicitOrch =
+              orchestratorProviderId &&
+              this.profiles.some((p) => p.id === orchestratorProviderId && p.enabled && (p.model.trim() || p.autoPool))
             const planDecision = await resolveOrchestratedRoute({
               profiles: this.profiles,
               activeId: this.activeProfileId,
-              preferredProviderId: preferredId,
-              mode: 'auto',
+              preferredProviderId: hasExplicitOrch ? orchestratorProviderId : preferredId,
+              mode: hasExplicitOrch ? 'manual' : 'auto',
               userText,
               hasAttachments: attachments.length > 0,
               poolCache: this.poolCache,
@@ -378,6 +398,7 @@ export class HarnessServer {
           plannerCandidates,
           routingMode: mode,
           permissionMode,
+          effort,
           routing: routingMeta,
           attachments: attachments.length > 0 ? attachments : undefined,
           extraTools,
@@ -493,6 +514,78 @@ export class HarnessServer {
       if (method === 'POST' && mcpDisconnectMatch) {
         const server = await this.mcp.disconnectServer(decodeURIComponent(mcpDisconnectMatch[1]))
         sendJson(req, res, server ? 200 : 404, { ok: Boolean(server), server })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/memory') {
+        const cwd = url.searchParams.get('cwd') ?? undefined
+        sendJson(req, res, 200, this.memory.listForContext(cwd))
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/memory') {
+        const body = await readJsonBody(req)
+        const scope: MemoryScope = body.scope === 'project' ? 'project' : 'global'
+        const content = typeof body.content === 'string' ? body.content : ''
+        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+        const tags = Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : undefined
+        try {
+          const entry = this.memory.add({ scope, cwd, content, tags })
+          sendJson(req, res, 201, { entry })
+        } catch (err) {
+          sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Invalid memory entry' })
+        }
+        return
+      }
+
+      const memMatch = pathname.match(/^\/v1\/memory\/([^/]+)$/)
+      if (memMatch) {
+        const memId = decodeURIComponent(memMatch[1])
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req)
+          try {
+            const updated = this.memory.update(memId, {
+              content: typeof body.content === 'string' ? body.content : undefined,
+              tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : undefined
+            })
+            if (!updated) {
+              sendJson(req, res, 404, { error: 'Memory entry not found' })
+              return
+            }
+            sendJson(req, res, 200, { entry: updated })
+          } catch (err) {
+            sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Invalid update' })
+          }
+          return
+        }
+        if (method === 'DELETE') {
+          sendJson(req, res, this.memory.delete(memId) ? 200 : 404, { ok: true })
+          return
+        }
+      }
+
+      if (method === 'GET' && pathname === '/v1/projects') {
+        sendJson(req, res, 200, { projects: this.projects.list() })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/projects') {
+        const body = await readJsonBody(req)
+        const folderPath = typeof body.path === 'string' ? body.path.trim() : ''
+        const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined
+        if (!folderPath) {
+          sendJson(req, res, 400, { error: 'path is required' })
+          return
+        }
+        const project = this.projects.addOrTouch(folderPath, name)
+        sendJson(req, res, 201, { project, projects: this.projects.list() })
+        return
+      }
+
+      const projMatch = pathname.match(/^\/v1\/projects\/([^/]+)$/)
+      if (method === 'DELETE' && projMatch) {
+        const ok = this.projects.remove(decodeURIComponent(projMatch[1]))
+        sendJson(req, res, ok ? 200 : 404, { ok, projects: this.projects.list() })
         return
       }
 

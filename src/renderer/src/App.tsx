@@ -1,24 +1,32 @@
 import { Plug, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ChatView, type LiveToolCard } from './components/ChatView'
 import { McpModal } from './components/McpModal'
+import { MemoryModal } from './components/MemoryModal'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { harnessClient } from './lib/harness-client'
 import type {
   ApprovalDecision,
   AttachmentInput,
+  EffortLevel,
   McpServerStatus,
   PendingApproval,
   PermissionMode,
+  ProjectRecord,
   PublicProviderState,
   RoutingMode,
   SessionEvent,
-  SessionMeta
+  SessionMeta,
+  ThemeMode
 } from './types'
 
 const MODE_STORAGE_KEY = 'alto-clean:routing-mode'
 const PERM_STORAGE_KEY = 'alto-clean:permission-mode'
+const THEME_STORAGE_KEY = 'alto-clean:theme'
+const ORCH_ID_STORAGE_KEY = 'alto-clean:orchestrator-id'
+const EFFORT_STORAGE_KEY = 'alto-clean:effort'
+const PROJECT_STORAGE_KEY = 'alto-clean:active-project'
 
 function loadSavedMode(): RoutingMode {
   try {
@@ -40,19 +48,62 @@ function loadSavedPermMode(): PermissionMode {
   return 'smart'
 }
 
+function loadSavedTheme(): ThemeMode {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY)
+    if (raw === 'light' || raw === 'dark') return raw
+  } catch {
+    /* ignore */
+  }
+  return 'dark'
+}
+
+function loadSavedEffort(): EffortLevel {
+  try {
+    const raw = localStorage.getItem(EFFORT_STORAGE_KEY)
+    if (raw === 'low' || raw === 'medium' || raw === 'high') return raw
+  } catch {
+    /* ignore */
+  }
+  return 'medium'
+}
+
+function loadSavedString(key: string): string | undefined {
+  try {
+    const v = localStorage.getItem(key)
+    return v && v.trim() ? v : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function normPath(p?: string | null): string {
+  if (!p) return ''
+  return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
 export function App(): ReactElement {
   const [health, setHealth] = useState<{ ok: boolean; pid?: number; version?: string }>({ ok: false })
   const [providers, setProviders] = useState<PublicProviderState>({ profiles: [] })
   const [sessions, setSessions] = useState<SessionMeta[]>([])
+  const [projects, setProjects] = useState<ProjectRecord[]>([])
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() => loadSavedString(PROJECT_STORAGE_KEY) ?? null)
+  const [searchQuery, setSearchQuery] = useState('')
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [events, setEvents] = useState<SessionEvent[]>([])
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
   const [mcpOpen, setMcpOpen] = useState(false)
   const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false)
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([])
   const [sessionMcpIds, setSessionMcpIds] = useState<Record<string, string[]>>({})
+  const [theme, setTheme] = useState<ThemeMode>(loadSavedTheme)
   const [routingMode, setRoutingMode] = useState<RoutingMode>(loadSavedMode)
+  const [orchestratorProfileId, setOrchestratorProfileId] = useState<string | undefined>(() =>
+    loadSavedString(ORCH_ID_STORAGE_KEY)
+  )
+  const [effort, setEffort] = useState<EffortLevel>(loadSavedEffort)
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(loadSavedPermMode)
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null)
   const [poolRefreshing, setPoolRefreshing] = useState(false)
@@ -62,6 +113,15 @@ export function App(): ReactElement {
   const [liveTools, setLiveTools] = useState<LiveToolCard[]>([])
   const [statusNote, setStatusNote] = useState('')
   const activeRunSidRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme)
+    } catch {
+      /* ignore */
+    }
+  }, [theme])
 
   const refreshHealth = useCallback(async () => {
     const h = await harnessClient.checkHealth()
@@ -100,15 +160,35 @@ export function App(): ReactElement {
         ok = await refreshHealth()
       }
       if (ok && alive) {
-        const [list, mcpList] = await Promise.all([
+        const [list, mcpList, projList] = await Promise.all([
           refreshSessions(),
-          harnessClient.listMcpServers().catch(() => [])
+          harnessClient.listMcpServers().catch(() => []),
+          harnessClient.listProjects().catch(() => [])
         ])
-        if (alive) setMcpServers(mcpList)
-        if (list.length > 0 && alive) {
-          setActiveSessionId(list[0].id)
-          setWorkspace(list[0].cwd ?? null)
-          await loadSessionEvents(list[0].id)
+        if (alive) {
+          setMcpServers(mcpList)
+          setProjects(projList)
+          const savedProj = projList.find((p) => p.id === activeProjectId)
+          if (activeProjectId && !savedProj) {
+            setActiveProjectId(null)
+            try {
+              localStorage.removeItem(PROJECT_STORAGE_KEY)
+            } catch {
+              /* ignore */
+            }
+          }
+          if (savedProj) {
+            setWorkspace(savedProj.path)
+            const firstMatch = list.find((s) => normPath(s.cwd) === normPath(savedProj.path))
+            if (firstMatch) {
+              setActiveSessionId(firstMatch.id)
+              await loadSessionEvents(firstMatch.id)
+            }
+          } else if (list.length > 0) {
+            setActiveSessionId(list[0].id)
+            setWorkspace(list[0].cwd ?? null)
+            await loadSessionEvents(list[0].id)
+          }
         }
       }
     }
@@ -118,20 +198,105 @@ export function App(): ReactElement {
       alive = false
       clearInterval(timer)
     }
-  }, [refreshHealth, refreshSessions, loadSessionEvents])
+  }, [refreshHealth, refreshSessions, loadSessionEvents]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activeProject = useMemo(
+    () => (activeProjectId ? projects.find((p) => p.id === activeProjectId) ?? null : null),
+    [activeProjectId, projects]
+  )
+
+  const filteredSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return sessions.filter((s) => {
+      if (activeProject && normPath(s.cwd) !== normPath(activeProject.path)) return false
+      if (q && !s.title.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [sessions, activeProject, searchQuery])
+
+  const selectProject = async (projId: string | null): Promise<void> => {
+    if (running) return
+    setActiveProjectId(projId)
+    try {
+      if (projId) localStorage.setItem(PROJECT_STORAGE_KEY, projId)
+      else localStorage.removeItem(PROJECT_STORAGE_KEY)
+    } catch {
+      /* ignore */
+    }
+    const proj = projId ? projects.find((p) => p.id === projId) : null
+    if (proj) {
+      setWorkspace(proj.path)
+      const first = sessions.find((s) => normPath(s.cwd) === normPath(proj.path))
+      if (first) {
+        setActiveSessionId(first.id)
+        await loadSessionEvents(first.id)
+      } else {
+        setActiveSessionId(null)
+        setEvents([])
+      }
+    } else if (sessions.length > 0) {
+      setActiveSessionId(sessions[0].id)
+      setWorkspace(sessions[0].cwd ?? null)
+      await loadSessionEvents(sessions[0].id)
+    }
+  }
+
+  const addProject = async (): Promise<void> => {
+    if (running) return
+    const dir = await window.altoClean.pickFolder()
+    if (!dir) return
+    try {
+      const res = await harnessClient.addProject(dir)
+      setProjects(res.projects)
+      if (res.project) {
+        setActiveProjectId(res.project.id)
+        setWorkspace(res.project.path)
+        try {
+          localStorage.setItem(PROJECT_STORAGE_KEY, res.project.id)
+        } catch {
+          /* ignore */
+        }
+        const first = sessions.find((s) => normPath(s.cwd) === normPath(res.project!.path))
+        if (first) {
+          setActiveSessionId(first.id)
+          await loadSessionEvents(first.id)
+        } else {
+          setActiveSessionId(null)
+          setEvents([])
+        }
+      }
+    } catch (err) {
+      setStatusNote('تعذّر إضافة المشروع: ' + (err instanceof Error ? err.message : String(err)))
+    }
+  }
+
+  const removeProject = async (projId: string): Promise<void> => {
+    const next = await harnessClient.deleteProject(projId)
+    setProjects(next)
+    if (activeProjectId === projId) {
+      setActiveProjectId(null)
+      try {
+        localStorage.removeItem(PROJECT_STORAGE_KEY)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   const selectSession = async (id: string): Promise<void> => {
     setActiveSessionId(id)
     const found = sessions.find((s) => s.id === id)
-    setWorkspace(found?.cwd ?? null)
+    setWorkspace(found?.cwd ?? activeProject?.path ?? null)
     await loadSessionEvents(id)
   }
 
   const createNewSession = async (): Promise<void> => {
     if (running) return
-    const created = await harnessClient.createSession({ cwd: workspace ?? undefined })
+    const targetCwd = activeProject?.path ?? workspace ?? undefined
+    const created = await harnessClient.createSession({ cwd: targetCwd })
     setSessions((prev) => [created, ...prev])
     setActiveSessionId(created.id)
+    setWorkspace(targetCwd ?? null)
     setEvents([])
     setStreamText('')
     setLiveTools([])
@@ -142,32 +307,17 @@ export function App(): ReactElement {
     await harnessClient.deleteSession(id)
     const list = await refreshSessions()
     if (activeSessionId === id) {
-      if (list.length > 0) {
-        setActiveSessionId(list[0].id)
-        setWorkspace(list[0].cwd ?? null)
-        await loadSessionEvents(list[0].id)
+      const next = activeProject
+        ? list.find((s) => normPath(s.cwd) === normPath(activeProject.path))
+        : list[0]
+      if (next) {
+        setActiveSessionId(next.id)
+        setWorkspace(next.cwd ?? null)
+        await loadSessionEvents(next.id)
       } else {
         setActiveSessionId(null)
         setEvents([])
       }
-    }
-  }
-
-  const pickFolder = async (): Promise<void> => {
-    const dir = await window.altoClean.pickFolder()
-    if (!dir) return
-    setWorkspace(dir)
-    if (activeSessionId) {
-      await harnessClient.updateSession(activeSessionId, { cwd: dir })
-      await refreshSessions()
-    }
-  }
-
-  const clearFolder = async (): Promise<void> => {
-    setWorkspace(null)
-    if (activeSessionId) {
-      await harnessClient.updateSession(activeSessionId, { cwd: null })
-      await refreshSessions()
     }
   }
 
@@ -192,15 +342,16 @@ export function App(): ReactElement {
       (p) =>
         p.enabled &&
         (p.model.trim() || p.autoPool) &&
-        (p.preset === 'ollama' || p.preset === 'custom' || p.hasKey)
+        (p.preset === 'ollama' || p.preset === 'custom' || p.preset.startsWith('cli_') || p.hasKey)
     )
   )
 
   const sendMessage = async (text: string, attachments?: AttachmentInput[]): Promise<void> => {
+    const targetCwd = activeProject?.path ?? workspace ?? undefined
     let sid = activeSessionId
     if (!sid) {
       const title = text.trim() || attachments?.[0]?.name || 'محادثة جديدة'
-      const created = await harnessClient.createSession({ title: title.slice(0, 60), cwd: workspace ?? undefined })
+      const created = await harnessClient.createSession({ title: title.slice(0, 60), cwd: targetCwd })
       sid = created.id
       setActiveSessionId(sid)
       setSessions((prev) => [created, ...prev])
@@ -265,7 +416,6 @@ export function App(): ReactElement {
       }
     })
 
-    // Optimistic local display until JSONL reload finishes.
     setEvents((prev) => [
       ...prev,
       {
@@ -282,7 +432,9 @@ export function App(): ReactElement {
       await harnessClient.runTurn(sid, {
         text,
         providerId: activeProfile?.id,
-        cwd: workspace ?? undefined,
+        orchestratorProviderId: orchestratorProfileId,
+        effort,
+        cwd: targetCwd,
         attachments,
         mode: routingMode,
         permissionMode,
@@ -319,7 +471,9 @@ export function App(): ReactElement {
   }
 
   const switchActiveProvider = async (nextId: string): Promise<void> => {
-    if (!nextId || nextId === providers.activeId) return
+    if (!nextId) return
+    changeMode('manual')
+    if (nextId === providers.activeId) return
     try {
       const saved = await window.altoClean.saveProviders({
         activeId: nextId,
@@ -332,6 +486,26 @@ export function App(): ReactElement {
       setProviders(saved)
     } catch (err) {
       setStatusNote('تعذّر تبديل الموديل: ' + (err instanceof Error ? err.message : String(err)))
+    }
+  }
+
+  const selectOrchestrator = (orchId: string | undefined, planExecute: boolean): void => {
+    setOrchestratorProfileId(orchId)
+    try {
+      if (orchId) localStorage.setItem(ORCH_ID_STORAGE_KEY, orchId)
+      else localStorage.removeItem(ORCH_ID_STORAGE_KEY)
+    } catch {
+      /* ignore */
+    }
+    changeMode(planExecute ? 'plan_execute' : 'auto')
+  }
+
+  const changeEffort = (next: EffortLevel): void => {
+    setEffort(next)
+    try {
+      localStorage.setItem(EFFORT_STORAGE_KEY, next)
+    } catch {
+      /* ignore */
     }
   }
 
@@ -388,35 +562,47 @@ export function App(): ReactElement {
     })
   }
 
-  const enabledProfiles = providers.profiles.filter((p) => p.enabled && (p.model.trim() || p.autoPool))
   const activeSession = sessions.find((s) => s.id === activeSessionId)
+  const displayWorkspace = activeProject?.path ?? activeSession?.cwd ?? workspace
 
   return (
     <div className="app-shell">
       <Sidebar
-        sessions={sessions}
+        sessions={filteredSessions}
         activeId={activeSessionId}
-        workspace={workspace}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        searchQuery={searchQuery}
+        theme={theme}
+        version={health.version ?? '0.6.0'}
+        mcpCount={enabledMcpServers.length}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onSelectProject={(id) => void selectProject(id)}
+        onAddProject={() => void addProject()}
+        onRemoveProject={(id) => void removeProject(id)}
+        onSearchChange={setSearchQuery}
         onSelect={(id) => void selectSession(id)}
         onNew={() => void createNewSession()}
         onDelete={(id) => void deleteSession(id)}
-        onPickFolder={() => void pickFolder()}
-        onClearFolder={() => void clearFolder()}
-        mcpCount={enabledMcpServers.length}
+        onOpenMemory={() => setMemoryOpen(true)}
         onOpenMcp={() => setMcpOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <main className="main-area">
         <header className="topbar">
-          <div style={{ fontWeight: 600, fontSize: 14 }}>
-            {activeSession?.title ?? 'محادثة جديدة'}
+          <div className="topbar-title-wrap">
+            <div className="topbar-title">{activeSession?.title ?? 'محادثة جديدة'}</div>
+            {displayWorkspace && (
+              <div className="topbar-sub" title={displayWorkspace}>
+                {displayWorkspace}
+              </div>
+            )}
           </div>
           <div className="chips">
-            <span className="chip" title={health.pid ? `PID ${health.pid}` : 'غير متصل'}>
+            <span className="chip" title={health.pid ? `Harness PID ${health.pid}` : 'غير متصل'}>
               <span className={`dot ${health.ok ? 'dot-ok' : 'dot-warn'}`} />
-              Harness {health.version ? `v${health.version}` : 'v0.1'}
-              {health.pid ? ` · ${health.pid}` : ''}
+              <span>{health.ok ? 'متصل' : 'غير متصل'}</span>
             </span>
             <button className="btn btn-sm" onClick={() => void restartHarness()} title="إعادة تشغيل المحرك">
               <RefreshCw size={12} />
@@ -467,73 +653,6 @@ export function App(): ReactElement {
                 )}
               </div>
             )}
-            {enabledProfiles.length > 0 && (
-              <div className="mode-group" title="وضع التوجيه">
-                <button
-                  type="button"
-                  className={`mode-btn ${routingMode === 'auto' ? 'active' : ''}`}
-                  disabled={running}
-                  onClick={() => changeMode('auto')}
-                >
-                  ⚡ تلقائي
-                </button>
-                <button
-                  type="button"
-                  className={`mode-btn ${routingMode === 'manual' ? 'active' : ''}`}
-                  disabled={running}
-                  onClick={() => changeMode('manual')}
-                >
-                  📌 يدوي
-                </button>
-                <button
-                  type="button"
-                  className={`mode-btn ${routingMode === 'plan_execute' ? 'active' : ''}`}
-                  disabled={running}
-                  onClick={() => changeMode('plan_execute')}
-                >
-                  🧠 خطة ← تنفيذ
-                </button>
-              </div>
-            )}
-            {enabledProfiles.length > 0 ? (
-              routingMode === 'manual' ? (
-                <div className="chip model-switcher" title="تبديل الموديل بسرعة">
-                  <span className={`dot ${hasProvider ? 'dot-ok' : 'dot-err'}`} />
-                  <select
-                    className="model-switcher-select"
-                    value={activeProfile?.id ?? enabledProfiles[0].id}
-                    onChange={(e) => void switchActiveProvider(e.target.value)}
-                    disabled={running}
-                  >
-                    {enabledProfiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.model || 'Auto Pool'} ({p.label})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div className="chip" style={{ gap: 6 }}>
-                  <span className={`dot ${hasProvider ? 'dot-ok' : 'dot-err'}`} />
-                  <span>الأوركستريتور · {enabledProfiles.length} مزوّدات</span>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    style={{ padding: 2 }}
-                    disabled={poolRefreshing}
-                    onClick={() => void refreshPools()}
-                    title="تحديث قائمة الموديلات المجانية"
-                  >
-                    <RefreshCw size={11} />
-                  </button>
-                </div>
-              )
-            ) : (
-              <button className="chip" onClick={() => setSettingsOpen(true)} style={{ cursor: 'pointer' }}>
-                <span className="dot dot-err" />
-                لا يوجد مزوّد
-              </button>
-            )}
           </div>
         </header>
 
@@ -546,6 +665,16 @@ export function App(): ReactElement {
           pendingApproval={pendingApproval}
           activeMcpCount={activeMcpIds.length}
           hasProvider={hasProvider}
+          profiles={providers.profiles}
+          activeProfileId={activeProfile?.id}
+          routingMode={routingMode}
+          orchestratorProfileId={orchestratorProfileId}
+          effort={effort}
+          poolRefreshing={poolRefreshing}
+          onSelectManualProfile={(id) => void switchActiveProvider(id)}
+          onSelectOrchestrator={selectOrchestrator}
+          onChangeEffort={changeEffort}
+          onRefreshPools={() => void refreshPools()}
           onSend={(t, atts) => void sendMessage(t, atts)}
           onInbox={sendInbox}
           onAbort={abortTurn}
@@ -559,6 +688,13 @@ export function App(): ReactElement {
           initial={providers}
           onSaved={(next) => setProviders(next)}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {memoryOpen && (
+        <MemoryModal
+          workspace={displayWorkspace}
+          onClose={() => setMemoryOpen(false)}
         />
       )}
 

@@ -1,7 +1,17 @@
 import { Check, ChevronDown, ChevronLeft, FileText, Paperclip, Play, Send, ShieldAlert, Square, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
-import type { ApprovalDecision, AttachmentInput, HarnessEvent, PendingApproval, SessionEvent } from '../types'
+import type {
+  ApprovalDecision,
+  AttachmentInput,
+  EffortLevel,
+  HarnessEvent,
+  PendingApproval,
+  PublicProviderProfile,
+  RoutingMode,
+  SessionEvent
+} from '../types'
 import { MarkdownView } from './MarkdownView'
+import { ModelPicker } from './ModelPicker'
 
 interface LiveToolCard {
   callId: string
@@ -26,6 +36,7 @@ interface TurnStats {
     intentLabel: string
     reason: string
     plannerModel?: string
+    effort?: EffortLevel
   }
 }
 
@@ -55,6 +66,9 @@ function renderStatsNodes(s: TurnStats): ReactElement {
       })
     } else if (s.model) {
       items.push({ key: 'model', node: <bdi dir="ltr">{s.model}</bdi> })
+    }
+    if (s.routing.effort) {
+      items.push({ key: 'effort', node: <bdi dir="ltr">{s.routing.effort}</bdi> })
     }
   } else if (s.model) {
     items.push({ key: 'model', node: <bdi dir="ltr">{s.model}</bdi> })
@@ -175,7 +189,7 @@ function ToolCard({ tool }: { tool: LiveToolCard }): ReactElement {
       <div className="tool-head" onClick={() => setOpen((v) => !v)}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {open ? <ChevronDown size={14} /> : <ChevronLeft size={14} />}
-          <Wrench size={13} style={{ color: 'var(--primary)' }} />
+          <Wrench size={13} style={{ color: 'var(--teal)' }} />
           <span className="tool-name">{tool.name}</span>
           {!tool.done ? (
             <span style={{ color: 'var(--warn)', fontSize: 11 }}>جاري التنفيذ...</span>
@@ -222,6 +236,16 @@ interface ChatViewProps {
   pendingApproval: PendingApproval | null
   activeMcpCount?: number
   hasProvider: boolean
+  profiles: PublicProviderProfile[]
+  activeProfileId?: string
+  routingMode: RoutingMode
+  orchestratorProfileId?: string
+  effort: EffortLevel
+  poolRefreshing?: boolean
+  onSelectManualProfile: (id: string) => void
+  onSelectOrchestrator: (orchestratorProfileId: string | undefined, planExecute: boolean) => void
+  onChangeEffort: (effort: EffortLevel) => void
+  onRefreshPools: () => void
   onSend: (text: string, attachments?: AttachmentInput[]) => void
   onInbox: (text: string) => void
   onAbort: () => void
@@ -276,6 +300,16 @@ export function ChatView({
   pendingApproval,
   activeMcpCount = 0,
   hasProvider,
+  profiles,
+  activeProfileId,
+  routingMode,
+  orchestratorProfileId,
+  effort,
+  poolRefreshing,
+  onSelectManualProfile,
+  onSelectOrchestrator,
+  onChangeEffort,
+  onRefreshPools,
   onSend,
   onInbox,
   onAbort,
@@ -356,7 +390,7 @@ export function ChatView({
           {!hasProvider && timeline.length === 0 ? (
             <div className="empty-state">
               <h2>أهلاً في Alto Clean</h2>
-              <p>نواة نظيفة ومعزولة (Harness v0.5) مع الأوركستريتور الذكي، أدوات الويب، الموافقات، وLazy MCP.</p>
+              <p>مساحة عمل ذكية بهوية نظيفة، ذاكرة معزولة لكل مشروع، واختيار مباشر للأوركستريتور والموديل.</p>
               <button className="btn btn-primary" onClick={onOpenSettings}>
                 أضف مزوّد الذكاء الاصطناعي للبدء
               </button>
@@ -364,7 +398,7 @@ export function ChatView({
           ) : timeline.length === 0 && !running ? (
             <div className="empty-state">
               <h2>جاهز للتنفيذ</h2>
-              <p>اختر مجلد مشروع من القائمة الجانبية أو ابدأ مباشرة (كل جلسة لها مجلد عمل آمن).</p>
+              <p>اختر مشروعاً من القائمة الجانبية أو ابدأ مباشرة، وحدّد الموديل والأوركستريتور من الشريط بالأسفل.</p>
             </div>
           ) : (
             timeline.map((item) => {
@@ -475,50 +509,33 @@ export function ChatView({
 
       <div className="composer-wrap">
         <div className="composer">
-          {attachments.length > 0 && !running && (
-            <div className="attach-bar">
-              {attachments.map((att, idx) => (
-                <span key={idx} className="attach-chip">
-                  {att.kind === 'image' ? (
-                    <img src={att.data} alt={att.name} className="attach-thumb-sm" />
-                  ) : (
-                    <FileText size={12} />
-                  )}
-                  <span style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {att.name}
+          <div className="composer-box">
+            {attachments.length > 0 && !running && (
+              <div className="attach-bar">
+                {attachments.map((att, idx) => (
+                  <span key={idx} className="attach-chip">
+                    {att.kind === 'image' ? (
+                      <img src={att.data} alt={att.name} className="attach-thumb-sm" />
+                    ) : (
+                      <FileText size={12} />
+                    )}
+                    <span style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {att.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      style={{ padding: 1 }}
+                      onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== idx))}
+                      title="إزالة المرفق"
+                    >
+                      <X size={12} />
+                    </button>
                   </span>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    style={{ padding: 1 }}
-                    onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== idx))}
-                    title="إزالة المرفق"
-                  >
-                    <X size={12} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          <div className="composer-row">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              hidden
-              accept="image/*,.txt,.md,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.css,.yml,.yaml,.xml,.csv,.log,.sh,.ps1,.sql"
-              onChange={onFilePick}
-            />
-            {!running && (
-              <button
-                type="button"
-                className="btn"
-                title="إرفاق صورة أو ملف نصي/كود"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Paperclip size={16} />
-              </button>
+                ))}
+              </div>
             )}
+
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -530,24 +547,66 @@ export function ChatView({
                   : 'اكتب طلبك هنا... أو الصق صورة بـ Ctrl+V (Enter للإرسال، Shift+Enter لسطر جديد)'
               }
             />
-            {running && (
-              <button className="btn btn-danger" onClick={onAbort} title="إيقاف المهمة">
-                <Square size={15} />
-                إيقاف
-              </button>
-            )}
-            <button
-              className="btn btn-primary"
-              disabled={(!input.trim() && (running || attachments.length === 0)) || (!hasProvider && !running)}
-              onClick={submit}
-            >
-              <Send size={15} />
-              {running ? 'إرسال وسط الشغل' : 'إرسال'}
-            </button>
+
+            <div className="composer-toolbar">
+              <div className="composer-left">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  accept="image/*,.txt,.md,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.css,.yml,.yaml,.xml,.csv,.log,.sh,.ps1,.sql"
+                  onChange={onFilePick}
+                />
+                {!running && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    title="إرفاق صورة أو ملف نصي/كود"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Paperclip size={14} />
+                  </button>
+                )}
+
+                <ModelPicker
+                  profiles={profiles}
+                  activeProfileId={activeProfileId}
+                  routingMode={routingMode}
+                  orchestratorProfileId={orchestratorProfileId}
+                  effort={effort}
+                  disabled={running}
+                  poolRefreshing={poolRefreshing}
+                  onSelectManualProfile={onSelectManualProfile}
+                  onSelectOrchestrator={onSelectOrchestrator}
+                  onChangeEffort={onChangeEffort}
+                  onRefreshPools={onRefreshPools}
+                  onOpenSettings={onOpenSettings}
+                />
+              </div>
+
+              <div className="composer-right">
+                {running && (
+                  <button className="btn btn-danger btn-sm" onClick={onAbort} title="إيقاف المهمة">
+                    <Square size={13} />
+                    إيقاف
+                  </button>
+                )}
+                <button
+                  className="btn btn-primary btn-sm"
+                  disabled={(!input.trim() && (running || attachments.length === 0)) || (!hasProvider && !running)}
+                  onClick={submit}
+                >
+                  <Send size={13} />
+                  {running ? 'إرسال وسط الشغل' : 'إرسال'}
+                </button>
+              </div>
+            </div>
           </div>
+
           <div className="composer-hint">
-            <span>التخزين: Append-Only JSONL (مصدر الحقيقة الوحيد)</span>
-            <span>الأدوات: 11 أساسية{activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}</span>
+            <span>التخزين: Append-Only JSONL + ذاكرة معزولة لكل مشروع</span>
+            <span>الأدوات: 14 أساسية{activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}</span>
           </div>
         </div>
       </div>

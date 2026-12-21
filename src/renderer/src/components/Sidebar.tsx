@@ -1,17 +1,25 @@
-import { FolderOpen, MessageSquarePlus, Plug, Settings, Trash2 } from 'lucide-react'
+import { Brain, Folder, FolderPlus, Layers, MessageSquarePlus, Moon, Plug, Search, Settings, Sun, Trash2 } from 'lucide-react'
 import type { ReactElement } from 'react'
-import type { SessionMeta } from '../types'
+import type { ProjectRecord, SessionMeta, ThemeMode } from '../types'
 
 interface SidebarProps {
   sessions: SessionMeta[]
   activeId: string | null
-  workspace: string | null
+  projects: ProjectRecord[]
+  activeProjectId: string | null
+  searchQuery: string
+  theme: ThemeMode
+  version: string
+  mcpCount: number
+  onToggleTheme: () => void
+  onSelectProject: (projectId: string | null) => void
+  onAddProject: () => void
+  onRemoveProject: (projectId: string) => void
+  onSearchChange: (q: string) => void
   onSelect: (id: string) => void
   onNew: () => void
   onDelete: (id: string) => void
-  onPickFolder: () => void
-  onClearFolder: () => void
-  mcpCount: number
+  onOpenMemory: () => void
   onOpenMcp: () => void
   onOpenSettings: () => void
 }
@@ -19,32 +27,108 @@ interface SidebarProps {
 export function Sidebar({
   sessions,
   activeId,
-  workspace,
+  projects,
+  activeProjectId,
+  searchQuery,
+  theme,
+  version,
+  mcpCount,
+  onToggleTheme,
+  onSelectProject,
+  onAddProject,
+  onRemoveProject,
+  onSearchChange,
   onSelect,
   onNew,
   onDelete,
-  onPickFolder,
-  onClearFolder,
-  mcpCount,
+  onOpenMemory,
   onOpenMcp,
   onOpenSettings
 }: SidebarProps): ReactElement {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <span>Alto Clean</span>
-        <span className="brand-sub">v0.5.0</span>
+        <span className="brand-left">
+          <span className="brand-dot" />
+          <span>Alto Clean</span>
+          <span className="brand-sub">v{version}</span>
+        </span>
+        <button
+          type="button"
+          className="btn-icon"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'التبديل إلى الثيم الفاتح' : 'التبديل إلى الثيم الغامق'}
+        >
+          {theme === 'dark' ? <Sun size={15} style={{ color: 'var(--gold)' }} /> : <Moon size={15} style={{ color: 'var(--teal)' }} />}
+        </button>
+      </div>
+
+      <div className="projects-section">
+        <div className="section-head">
+          <span>المشاريع</span>
+          <button
+            type="button"
+            className="btn-icon"
+            style={{ padding: 2 }}
+            onClick={onAddProject}
+            title="إضافة مجلد مشروع"
+          >
+            <FolderPlus size={14} style={{ color: 'var(--primary)' }} />
+          </button>
+        </div>
+        <div className="projects-list">
+          <div
+            className={`project-item ${activeProjectId === null ? 'active' : ''}`}
+            onClick={() => onSelectProject(null)}
+            title="عرض جميع الجلسات"
+          >
+            <Layers size={13} style={{ flexShrink: 0 }} />
+            <span className="project-name">كل المشاريع</span>
+          </div>
+          {projects.map((p) => (
+            <div
+              key={p.id}
+              className={`project-item ${activeProjectId === p.id ? 'active' : ''}`}
+              onClick={() => onSelectProject(p.id)}
+              title={p.path}
+            >
+              <Folder size={13} style={{ color: 'var(--teal)', flexShrink: 0 }} />
+              <span className="project-name">{p.name}</span>
+              <button
+                type="button"
+                className="btn-icon"
+                style={{ padding: 2 }}
+                title="إزالة من القائمة (لا يحذف الملفات)"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onRemoveProject(p.id)
+                }}
+              >
+                <Trash2 size={11} />
+              </button>
+            </div>
+          ))}
+        </div>
       </div>
 
       <button className="btn btn-primary" onClick={onNew}>
-        <MessageSquarePlus size={16} />
+        <MessageSquarePlus size={15} />
         محادثة جديدة
       </button>
+
+      <div className="sidebar-search">
+        <Search size={13} />
+        <input
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+          placeholder="ابحث في المحادثات..."
+        />
+      </div>
 
       <div className="sessions-list">
         {sessions.length === 0 ? (
           <div style={{ fontSize: 12, color: 'var(--muted)', padding: '12px 6px', textAlign: 'center' }}>
-            لا توجد جلسات بعد
+            {searchQuery.trim() ? 'لا توجد نتائج مطابقة' : 'لا توجد جلسات هنا بعد'}
           </div>
         ) : (
           sessions.map((s) => (
@@ -71,33 +155,20 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-footer">
-        <div className="workspace-box">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>مجلد المشروع</span>
-            {workspace && (
-              <button className="btn-icon" style={{ fontSize: 11 }} onClick={onClearFolder} title="إلغاء تحديد المجلد">
-                ✕
-              </button>
-            )}
-          </div>
-          <div className="workspace-path" title={workspace ?? 'مجلد افتراضي آمن لكل جلسة'}>
-            {workspace ?? '(افتراضي داخل بيانات الجلسة)'}
-          </div>
-          <button className="btn btn-sm" onClick={onPickFolder}>
-            <FolderOpen size={14} />
-            اختيار مجلد مشروع
+        <div className="sidebar-actions">
+          <button type="button" className="sidebar-action-btn" onClick={onOpenMemory} title="الذاكرة المعزولة">
+            <Brain size={16} />
+            <span>الذاكرة</span>
+          </button>
+          <button type="button" className="sidebar-action-btn" onClick={onOpenMcp} title="خوادم MCP">
+            <Plug size={16} />
+            <span>MCP{mcpCount > 0 ? ` (${mcpCount})` : ''}</span>
+          </button>
+          <button type="button" className="sidebar-action-btn" onClick={onOpenSettings} title="المزوّدون والحسابات">
+            <Settings size={16} />
+            <span>المزوّدون</span>
           </button>
         </div>
-
-        <button className="btn" onClick={onOpenMcp}>
-          <Plug size={15} />
-          خوادم MCP{mcpCount > 0 ? ` (${mcpCount})` : ''}
-        </button>
-
-        <button className="btn" onClick={onOpenSettings}>
-          <Settings size={15} />
-          إعدادات المزوّدين
-        </button>
       </div>
     </aside>
   )

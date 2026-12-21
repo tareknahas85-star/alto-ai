@@ -189,6 +189,7 @@ export async function resolveOrchestratedRoute(opts: {
   profiles: ConfiguredProviderProfile[]
   activeId?: string
   preferredProviderId?: string
+  orchestratorProviderId?: string
   mode: RoutingMode
   userText: string
   hasAttachments?: boolean
@@ -298,10 +299,18 @@ export async function resolveOrchestratedRoute(opts: {
     if (primaryModel && !seen.has(`${p.id}:${primaryModel}`)) {
       seen.add(`${p.id}:${primaryModel}`)
       const baseScore = scoreModelForIntent(primaryModel, p.preset, intent)
+      const orchBonus =
+        opts.orchestratorProviderId && p.id === opts.orchestratorProviderId
+          ? intent === 'planning'
+            ? 80
+            : intent === 'coding'
+              ? 35
+              : 15
+          : 0
       expanded.push({
         candidate: { providerId: p.id, providerLabel: p.label, model: primaryModel, adapter },
         healthy: isHealthy(p.id, primaryModel),
-        score: roleBonus + baseScore + 4,
+        score: roleBonus + baseScore + orchBonus + 4,
         order: orderCounter++
       })
     }

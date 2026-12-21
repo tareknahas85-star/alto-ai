@@ -9,6 +9,35 @@ export type ProviderPreset =
   | 'ollama'
   | 'custom'
 
+export type EffortLevel = 'low' | 'medium' | 'high'
+export type ThemeMode = 'dark' | 'light'
+
+export interface MemoryEntry {
+  id: string
+  scope: 'global' | 'project'
+  projectKey?: string
+  projectPath?: string
+  content: string
+  tags?: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface MemoryContextView {
+  global: MemoryEntry[]
+  project: MemoryEntry[]
+  projectKey?: string
+}
+
+export interface ProjectRecord {
+  id: string
+  name: string
+  path: string
+  projectKey: string
+  createdAt: number
+  lastOpenedAt: number
+}
+
 export interface AttachmentInput {
   name: string
   mimeType: string
@@ -121,6 +150,7 @@ export interface SessionEvent {
     intentLabel: string
     reason: string
     plannerModel?: string
+    effort?: EffortLevel
   }
   code?: string
   message?: string

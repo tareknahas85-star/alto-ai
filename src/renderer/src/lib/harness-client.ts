@@ -1,10 +1,14 @@
 import type {
   ApprovalDecision,
   AttachmentInput,
+  EffortLevel,
   HarnessEvent,
   McpServerInput,
   McpServerStatus,
+  MemoryContextView,
+  MemoryEntry,
   PermissionMode,
+  ProjectRecord,
   ProviderModelsResult,
   ProviderPreset,
   ProviderTestResult,
@@ -185,6 +189,8 @@ class HarnessClient {
     payload: {
       text: string
       providerId?: string
+      orchestratorProviderId?: string
+      effort?: EffortLevel
       cwd?: string
       attachments?: AttachmentInput[]
       mode?: RoutingMode
@@ -306,6 +312,55 @@ class HarnessClient {
       { method: 'POST' }
     )
     return status === 200 ? data.server ?? null : null
+  }
+
+  async listMemory(cwd?: string): Promise<MemoryContextView> {
+    const qs = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+    const { status, data } = await this.req<Partial<MemoryContextView>>(`/v1/memory${qs}`)
+    return {
+      global: status === 200 && Array.isArray(data.global) ? data.global : [],
+      project: status === 200 && Array.isArray(data.project) ? data.project : [],
+      projectKey: data.projectKey
+    }
+  }
+
+  async addMemory(input: { scope: 'global' | 'project'; cwd?: string; content: string; tags?: string[] }): Promise<MemoryEntry> {
+    const { status, data } = await this.req<{ entry?: MemoryEntry; error?: string }>('/v1/memory', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+    if (status !== 201 || !data.entry) throw new Error(data.error ?? `Save memory failed (${status})`)
+    return data.entry
+  }
+
+  async deleteMemory(id: string): Promise<boolean> {
+    const { status } = await this.req<{ ok?: boolean }>(`/v1/memory/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    })
+    return status === 200
+  }
+
+  async listProjects(): Promise<ProjectRecord[]> {
+    const { status, data } = await this.req<{ projects?: ProjectRecord[] }>('/v1/projects')
+    return status === 200 && Array.isArray(data.projects) ? data.projects : []
+  }
+
+  async addProject(folderPath: string, name?: string): Promise<{ project?: ProjectRecord; projects: ProjectRecord[] }> {
+    const { status, data } = await this.req<{ project?: ProjectRecord; projects?: ProjectRecord[] }>('/v1/projects', {
+      method: 'POST',
+      body: JSON.stringify({ path: folderPath, name })
+    })
+    return {
+      project: status === 201 ? data.project : undefined,
+      projects: Array.isArray(data.projects) ? data.projects : []
+    }
+  }
+
+  async deleteProject(id: string): Promise<ProjectRecord[]> {
+    const { data } = await this.req<{ projects?: ProjectRecord[] }>(`/v1/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    })
+    return Array.isArray(data.projects) ? data.projects : []
   }
 
   async listTools(): Promise<Array<{ name: string; description: string; category: string }>> {

@@ -35,7 +35,7 @@ function createWindow(): void {
     show: false,
     autoHideMenuBar: true,
     icon: iconPath,
-    backgroundColor: '#0b0f17',
+    backgroundColor: '#0B192C',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

@@ -96,12 +96,16 @@ export interface ProviderCapabilities {
   maxContextTokens: number
 }
 
+export type EffortLevel = 'low' | 'medium' | 'high'
+
 export interface LlmCompletionRequest {
   model: string
   messages: LoopMessage[]
   tools?: ToolDefinition[]
   temperature?: number
   maxTokens?: number
+  cwd?: string
+  effort?: EffortLevel
   onDelta?: (delta: string) => void
 }
 
