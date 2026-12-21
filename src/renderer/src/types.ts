@@ -8,6 +8,27 @@ export type ProviderPreset =
   | 'gemini'
   | 'ollama'
   | 'custom'
+  | 'cli_claude'
+  | 'cli_codex'
+  | 'cli_gemini'
+
+export interface CliEngineStatus {
+  kind: 'claude' | 'codex' | 'gemini'
+  preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
+  label: string
+  installed: boolean
+  binaryPath: string | null
+  loggedInHint: boolean
+  defaultModel: string
+  models: string[]
+}
+
+export interface VoiceTranscribeResult {
+  ok: true
+  text: string
+  engine: 'google-gemini' | 'openai-whisper'
+  model: string
+}
 
 export type EffortLevel = 'low' | 'medium' | 'high'
 export type ThemeMode = 'dark' | 'light'
@@ -337,5 +358,26 @@ export const PRESET_META: Record<
     defaultModel: '',
     needsKey: false,
     placeholder: 'اختياري'
+  },
+  cli_claude: {
+    label: 'Claude (حساب شخصي)',
+    baseURL: 'local-cli',
+    defaultModel: 'sonnet',
+    needsKey: false,
+    placeholder: 'غير مطلوب — يستخدم حسابك الرسمي'
+  },
+  cli_codex: {
+    label: 'ChatGPT Codex (حساب شخصي)',
+    baseURL: 'local-cli',
+    defaultModel: 'gpt-5.4',
+    needsKey: false,
+    placeholder: 'غير مطلوب — يستخدم حسابك الرسمي'
+  },
+  cli_gemini: {
+    label: 'Gemini (حساب Google)',
+    baseURL: 'local-cli',
+    defaultModel: 'gemini-2.5-flash',
+    needsKey: false,
+    placeholder: 'غير مطلوب — يستخدم حسابك الرسمي'
   }
 }

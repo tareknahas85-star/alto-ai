@@ -1,0 +1,528 @@
+import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { killProcessTree } from './builtin-tools'
+import type { LoopMessage } from './compaction'
+import { HarnessError } from './errors'
+import type {
+  LlmCompletionRequest,
+  LlmCompletionResponse,
+  LlmProviderAdapter,
+  ProviderCapabilities
+} from './providers'
+
+export type CliEngineKind = 'claude' | 'codex' | 'gemini'
+
+export interface CliEngineStatus {
+  kind: CliEngineKind
+  preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
+  label: string
+  installed: boolean
+  binaryPath: string | null
+  loggedInHint: boolean
+  defaultModel: string
+  models: string[]
+}
+
+const isWin = process.platform === 'win32'
+
+function findOnPath(cmd: string): string | null {
+  try {
+    const checker = isWin ? 'where' : 'which'
+    const res = spawnSync(checker, [cmd], { windowsHide: true, encoding: 'utf8' })
+    if (res.status !== 0 || !res.stdout) return null
+    const lines = res.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+    if (isWin) {
+      const preferred = lines.find((l) => /\.(exe|cmd|bat)$/i.test(l))
+      return preferred ?? lines[0] ?? null
+    }
+    return lines[0] ?? null
+  } catch {
+    return null
+  }
+}
+
+export function resolveCliBinary(kind: CliEngineKind): string | null {
+  const appData = process.env.APPDATA ?? ''
+  const localAppData = process.env.LOCALAPPDATA ?? ''
+  const candidates: string[] = []
+
+  if (isWin) {
+    if (kind === 'claude') {
+      candidates.push(path.join(appData, 'npm', 'claude.cmd'))
+    } else if (kind === 'codex') {
+      candidates.push(path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'))
+      candidates.push(path.join(appData, 'npm', 'codex.cmd'))
+    } else if (kind === 'gemini') {
+      candidates.push(path.join(appData, 'npm', 'gemini.cmd'))
+    }
+  }
+
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c
+  }
+  return findOnPath(kind)
+}
+
+function readCodexModels(): string[] {
+  try {
+    const cachePath = path.join(os.homedir(), '.codex', 'models_cache.json')
+    if (!fs.existsSync(cachePath)) return ['gpt-5.4', 'gpt-5-codex', 'o3']
+    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as {
+      models?: Array<{ slug?: string; visibility?: string; priority?: number }>
+    }
+    const list = (parsed.models ?? [])
+      .filter((m) => m.visibility === 'list' && typeof m.slug === 'string' && m.slug.trim())
+      .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
+      .map((m) => m.slug!.trim())
+    return list.length > 0 ? list.slice(0, 12) : ['gpt-5.4', 'gpt-5-codex']
+  } catch {
+    return ['gpt-5.4', 'gpt-5-codex']
+  }
+}
+
+function checkLoggedInHint(kind: CliEngineKind): boolean {
+  const home = os.homedir()
+  try {
+    if (kind === 'claude') {
+      return (
+        fs.existsSync(path.join(home, '.claude', '.credentials.json')) ||
+        fs.existsSync(path.join(home, '.claude.json'))
+      )
+    }
+    if (kind === 'codex') {
+      return fs.existsSync(path.join(home, '.codex', 'auth.json'))
+    }
+    return fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json'))
+  } catch {
+    return false
+  }
+}
+
+export function detectCliStatuses(): CliEngineStatus[] {
+  const codexModels = readCodexModels()
+  const specs: Array<{
+    kind: CliEngineKind
+    preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
+    label: string
+    defaultModel: string
+    models: string[]
+  }> = [
+    {
+      kind: 'claude',
+      preset: 'cli_claude',
+      label: 'Claude (حساب شخصي)',
+      defaultModel: 'sonnet',
+      models: ['sonnet', 'opus', 'haiku']
+    },
+    {
+      kind: 'codex',
+      preset: 'cli_codex',
+      label: 'ChatGPT Codex (حساب شخصي)',
+      defaultModel: codexModels[0] ?? 'gpt-5.4',
+      models: codexModels
+    },
+    {
+      kind: 'gemini',
+      preset: 'cli_gemini',
+      label: 'Gemini (حساب Google)',
+      defaultModel: 'gemini-2.5-flash',
+      models: ['gemini-2.5-flash', 'gemini-2.5-pro']
+    }
+  ]
+
+  return specs.map((s) => {
+    const binaryPath = resolveCliBinary(s.kind)
+    return {
+      ...s,
+      installed: Boolean(binaryPath),
+      binaryPath,
+      loggedInHint: binaryPath ? checkLoggedInHint(s.kind) : false
+    }
+  })
+}
+
+export function launchCliLogin(kind: CliEngineKind): { ok: boolean; message: string } {
+  const bin = resolveCliBinary(kind)
+  if (!bin) {
+    return {
+      ok: false,
+      message: `الأداة الرسمية "${kind}" غير مثبّتة على الجهاز حالياً.`
+    }
+  }
+  const subCmd =
+    kind === 'claude'
+      ? `"${bin}" auth login`
+      : kind === 'codex'
+        ? `"${bin}" login`
+        : `"${bin}"`
+  try {
+    if (isWin) {
+      const child = spawn('cmd.exe', ['/c', 'start', `Alto Clean - ${kind} Login`, 'cmd', '/k', subCmd], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false
+      })
+      child.unref()
+    } else {
+      const child = spawn('/bin/sh', ['-c', `${subCmd}`], {
+        detached: true,
+        stdio: 'ignore'
+      })
+      child.unref()
+    }
+    return {
+      ok: true,
+      message: `تم فتح نافذة تسجيل الدخول الرسمية لـ ${kind}. أكمل التسجيل في المتصفح ثم اضغط تحديث الحالة.`
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      message: `تعذّر فتح نافذة تسجيل الدخول: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+}
+
+function buildCliPrompt(messages: LoopMessage[]): string {
+  const parts: string[] = []
+  const sys = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n')
+  if (sys.trim()) {
+    parts.push(`[SYSTEM INSTRUCTIONS]\n${sys.trim()}`)
+  }
+  const convo = messages.filter((m) => m.role !== 'system').slice(-16)
+  for (const m of convo) {
+    if (m.role === 'user') {
+      parts.push(`USER:\n${m.content}`)
+    } else if (m.role === 'assistant') {
+      if (m.content.trim()) parts.push(`ASSISTANT:\n${m.content}`)
+    } else if (m.role === 'tool') {
+      parts.push(`TOOL (${m.name}):\n${m.content.slice(0, 2000)}`)
+    }
+  }
+  return parts.join('\n\n---\n\n')
+}
+
+function isAuthErrorText(text: string): boolean {
+  return /not logged in|please log ?in|unauthorized|authentication|invalid api key|auth login|token expired|\b401\b|\b403\b/i.test(
+    text
+  )
+}
+
+function runCliProcess(opts: {
+  exe: string
+  args: string[]
+  input: string
+  cwd: string
+  env: NodeJS.ProcessEnv
+  signal?: AbortSignal
+  timeoutMs?: number
+  onLine: (line: string) => void
+}): Promise<{ code: number | null; stderr: string; stdout: string }> {
+  return new Promise((resolve, reject) => {
+    const useShell = isWin && /\.(cmd|bat)$/i.test(opts.exe)
+    const spawnCmd = useShell ? `"${opts.exe}"` : opts.exe
+    const child = spawn(spawnCmd, opts.args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      windowsHide: true,
+      shell: useShell,
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+
+    let buf = ''
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const idleMs = opts.timeoutMs ?? 180_000
+
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      opts.signal?.removeEventListener('abort', onAbort)
+    }
+
+    const abortAndReject = (reason: HarnessError): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      const pid = child.pid
+      if (pid) void killProcessTree(pid).finally(() => reject(reason))
+      else reject(reason)
+    }
+
+    const onAbort = (): void => {
+      abortAndReject(new HarnessError('ABORTED', 'CLI run aborted by user', { retryable: false }))
+    }
+
+    let timer = setTimeout(() => {
+      abortAndReject(new HarnessError('TIMEOUT', 'CLI run timed out waiting for output', { retryable: true }))
+    }, idleMs)
+
+    const bump = (): void => {
+      if (settled) return
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        abortAndReject(new HarnessError('TIMEOUT', 'CLI run timed out waiting for output', { retryable: true }))
+      }, idleMs)
+    }
+
+    opts.signal?.addEventListener('abort', onAbort, { once: true })
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      bump()
+      const s = chunk.toString('utf8')
+      stdout += s
+      buf += s
+      let idx: number
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (line) opts.onLine(line)
+      }
+    })
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      bump()
+      stderr += chunk.toString('utf8')
+    })
+
+    child.on('error', (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    })
+
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (buf.trim()) opts.onLine(buf.trim())
+      resolve({ code, stderr, stdout })
+    })
+
+    child.stdin?.on('error', () => undefined)
+    child.stdin?.end(opts.input, 'utf8')
+  })
+}
+
+export class CliProviderAdapter implements LlmProviderAdapter {
+  readonly id: string
+  readonly name: string
+  readonly kind: CliEngineKind
+  readonly capabilities: ProviderCapabilities = {
+    nativeTools: false,
+    streaming: true,
+    systemRole: true,
+    maxContextTokens: 128_000
+  }
+
+  constructor(opts: { id: string; name: string; kind: CliEngineKind }) {
+    this.id = opts.id
+    this.name = opts.name
+    this.kind = opts.kind
+  }
+
+  async complete(req: LlmCompletionRequest, signal?: AbortSignal): Promise<LlmCompletionResponse> {
+    const exe = resolveCliBinary(this.kind)
+    if (!exe) {
+      throw new HarnessError('AUTH', `CLI "${this.kind}" is not installed on this machine.`, {
+        retryable: false,
+        status: 400,
+        provider: this.id
+      })
+    }
+
+    const cwd = req.cwd && fs.existsSync(req.cwd) ? req.cwd : os.homedir()
+    const prompt = buildCliPrompt(req.messages)
+    const env: NodeJS.ProcessEnv = { ...process.env }
+
+    if (this.kind === 'claude') {
+      delete env.ANTHROPIC_API_KEY
+      const args = [
+        '-p',
+        ...(req.model.trim() ? ['--model', req.model.trim()] : []),
+        ...(req.effort ? ['--effort', req.effort] : []),
+        '--no-session-persistence',
+        '--disable-slash-commands',
+        '--permission-mode',
+        'acceptEdits',
+        '--output-format',
+        'stream-json',
+        '--verbose'
+      ]
+      let finalText = ''
+      let streamedText = ''
+      let isErr = false
+      let usedModel = req.model
+
+      const res = await runCliProcess({
+        exe,
+        args,
+        input: prompt,
+        cwd,
+        env,
+        signal,
+        onLine: (line) => {
+          try {
+            const j = JSON.parse(line) as {
+              type?: string
+              is_error?: boolean
+              result?: string
+              message?: { model?: string; content?: Array<{ type?: string; text?: string }> }
+            }
+            if (j.type === 'assistant') {
+              if (j.message?.model) usedModel = j.message.model
+              for (const part of j.message?.content ?? []) {
+                if (part.type === 'text' && part.text) {
+                  streamedText += part.text
+                  req.onDelta?.(part.text)
+                }
+              }
+            } else if (j.type === 'result') {
+              if (typeof j.result === 'string') finalText = j.result
+              isErr = Boolean(j.is_error)
+            }
+          } catch {
+            /* ignore non-JSON progress lines */
+          }
+        }
+      })
+
+      const text = (finalText || streamedText).trim()
+      if (isErr || (!text && res.code !== 0)) {
+        const msg = text || res.stderr.trim() || `Claude CLI failed (code ${res.code})`
+        if (isAuthErrorText(msg)) {
+          throw new HarnessError('AUTH', `يرجى تسجيل الدخول إلى حساب Claude أولاً من الإعدادات: ${msg.slice(0, 220)}`, {
+            retryable: false,
+            status: 401,
+            provider: this.id
+          })
+        }
+        throw new HarnessError('SERVER', msg.slice(0, 320), { retryable: false, provider: this.id })
+      }
+      if (!text) {
+        throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Claude CLI', { provider: this.id })
+      }
+      return { text, toolCalls: [], model: usedModel || req.model, provider: this.id }
+    }
+
+    if (this.kind === 'codex') {
+      delete env.OPENAI_API_KEY
+      const outFile = path.join(os.tmpdir(), `alto-codex-${randomUUID()}.txt`)
+      const args = [
+        'exec',
+        '--json',
+        '--skip-git-repo-check',
+        '-s',
+        'workspace-write',
+        '-C',
+        cwd,
+        '-o',
+        outFile,
+        ...(req.model.trim() ? ['-m', req.model.trim()] : []),
+        '-'
+      ]
+      let lastMsg = ''
+      try {
+        const res = await runCliProcess({
+          exe,
+          args,
+          input: prompt,
+          cwd,
+          env,
+          signal,
+          onLine: (line) => {
+            try {
+              const j = JSON.parse(line) as { type?: string; item?: { type?: string; text?: string } }
+              if (j.type === 'item.completed' && j.item?.type === 'agent_message' && j.item.text) {
+                lastMsg = j.item.text
+              }
+            } catch {
+              /* ignore */
+            }
+          }
+        })
+        let fileText = ''
+        try {
+          fileText = fs.readFileSync(outFile, 'utf8').trim()
+        } catch {
+          /* ignore */
+        }
+        const text = (fileText || lastMsg).trim()
+        if (!text) {
+          const msg = res.stderr.trim() || `Codex CLI failed (code ${res.code})`
+          if (isAuthErrorText(msg)) {
+            throw new HarnessError('AUTH', `يرجى تسجيل الدخول إلى حساب ChatGPT Codex أولاً من الإعدادات: ${msg.slice(0, 220)}`, {
+              retryable: false,
+              status: 401,
+              provider: this.id
+            })
+          }
+          throw new HarnessError('EMPTY_RESPONSE', msg.slice(0, 320), { provider: this.id })
+        }
+        req.onDelta?.(text)
+        return { text, toolCalls: [], model: req.model, provider: this.id }
+      } finally {
+        fs.rmSync(outFile, { force: true })
+      }
+    }
+
+    // gemini CLI
+    delete env.GEMINI_API_KEY
+    const args = [
+      '-p',
+      '',
+      '--skip-trust',
+      '--approval-mode',
+      'auto_edit',
+      '-o',
+      'json',
+      ...(req.model.trim() ? ['-m', req.model.trim()] : [])
+    ]
+    const res = await runCliProcess({
+      exe,
+      args,
+      input: prompt,
+      cwd,
+      env,
+      signal,
+      onLine: () => {
+        /* collected in res.stdout */
+      }
+    })
+    let text = ''
+    try {
+      const parsed = JSON.parse(res.stdout.trim()) as { response?: string; text?: string; error?: { message?: string } }
+      if (parsed.error?.message) {
+        const em = parsed.error.message
+        throw new HarnessError(isAuthErrorText(em) ? 'AUTH' : 'SERVER', em.slice(0, 300), {
+          retryable: false,
+          status: isAuthErrorText(em) ? 401 : 500,
+          provider: this.id
+        })
+      }
+      text = (parsed.response ?? parsed.text ?? '').trim()
+    } catch (err) {
+      if (err instanceof HarnessError) throw err
+      text = res.stdout.trim()
+    }
+    if (!text) {
+      const msg = res.stderr.trim() || `Gemini CLI failed (code ${res.code})`
+      if (isAuthErrorText(msg)) {
+        throw new HarnessError(
+          'AUTH',
+          `تعذّر استخدام حساب Gemini CLI (${msg.slice(0, 180)}). يمكنك بدلاً من ذلك إضافة مفتاح Gemini المجاني من Google AI Studio.`,
+          { retryable: false, status: 401, provider: this.id }
+        )
+      }
+      throw new HarnessError('EMPTY_RESPONSE', msg.slice(0, 320), { provider: this.id })
+    }
+    req.onDelta?.(text)
+    return { text, toolCalls: [], model: req.model, provider: this.id }
+  }
+}

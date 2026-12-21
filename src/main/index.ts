@@ -50,6 +50,10 @@ function createWindow(): void {
     if (mainWin === win) mainWin = null
   })
 
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(permission === 'media')
+  })
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const u = new URL(url)

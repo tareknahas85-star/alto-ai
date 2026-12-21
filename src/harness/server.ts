@@ -4,6 +4,7 @@ import path from 'node:path'
 import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { AgentLoop, type HarnessEvent } from './agent-loop'
+import { detectCliStatuses, launchCliLogin, type CliEngineKind } from './cli-providers'
 import type { LoopAttachment } from './compaction'
 import { HarnessError } from './errors'
 import { McpManager, type McpServerSaveInput } from './mcp'
@@ -21,6 +22,7 @@ import {
 } from './providers'
 import { SessionStore } from './session-store'
 import { ToolRegistry } from './tools'
+import { transcribeWithGoogleOrFallback } from './voice'
 
 export interface HarnessServerOptions {
   sessionsRoot: string
@@ -192,7 +194,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.6.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.7.0' })
       return
     }
 
@@ -586,6 +588,38 @@ export class HarnessServer {
       if (method === 'DELETE' && projMatch) {
         const ok = this.projects.remove(decodeURIComponent(projMatch[1]))
         sendJson(req, res, ok ? 200 : 404, { ok, projects: this.projects.list() })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/cli/status') {
+        sendJson(req, res, 200, { engines: detectCliStatuses() })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/cli/login') {
+        const body = await readJsonBody(req)
+        const kind = body.kind
+        if (kind !== 'claude' && kind !== 'codex' && kind !== 'gemini') {
+          sendJson(req, res, 400, { error: 'kind must be claude, codex, or gemini' })
+          return
+        }
+        const out = launchCliLogin(kind as CliEngineKind)
+        sendJson(req, res, out.ok ? 200 : 400, out)
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/voice/transcribe') {
+        const body = await readJsonBody(req, 16 * 1024 * 1024)
+        const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64 : ''
+        const mimeType = typeof body.mimeType === 'string' ? body.mimeType : undefined
+        const languageHint = typeof body.languageHint === 'string' ? body.languageHint : undefined
+        const result = await transcribeWithGoogleOrFallback({
+          audioBase64,
+          mimeType,
+          languageHint,
+          profiles: this.profiles
+        })
+        sendJson(req, res, 200, result)
         return
       }
 

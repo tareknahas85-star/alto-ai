@@ -1,5 +1,6 @@
-import { Check, ChevronDown, ChevronLeft, FileText, Paperclip, Play, Send, ShieldAlert, Square, Wrench, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, FileText, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
+import { harnessClient } from '../lib/harness-client'
 import type {
   ApprovalDecision,
   AttachmentInput,
@@ -318,6 +319,14 @@ export function ChatView({
 }: ChatViewProps): ReactElement {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState<AttachmentInput[]>([])
+  const [recording, setRecording] = useState(false)
+  const [recSeconds, setRecSeconds] = useState(0)
+  const [transcribing, setTranscribing] = useState(false)
+  const [voiceNote, setVoiceNote] = useState('')
+  const mediaRecRef = useRef<MediaRecorder | null>(null)
+  const mediaStreamRef = useRef<MediaStream | null>(null)
+  const recChunksRef = useRef<Blob[]>([])
+  const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => buildTimeline(events), [events])
@@ -334,6 +343,91 @@ export function ChatView({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [timeline.length, streamText, liveTools.length, statusNote, pendingApproval?.approvalId])
+
+  useEffect(() => {
+    return () => {
+      if (recTimerRef.current) clearInterval(recTimerRef.current)
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
+    }
+  }, [])
+
+  const stopRecording = (): void => {
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current)
+      recTimerRef.current = null
+    }
+    const rec = mediaRecRef.current
+    if (rec && rec.state !== 'inactive') {
+      rec.stop()
+    }
+    setRecording(false)
+  }
+
+  const toggleVoice = async (): Promise<void> => {
+    setVoiceNote('')
+    if (recording) {
+      stopRecording()
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceNote('تسجيل الصوت غير مدعوم في هذه البيئة.')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      mediaStreamRef.current = stream
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : ''
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+      recChunksRef.current = []
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recChunksRef.current.push(ev.data)
+      }
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        mediaStreamRef.current = null
+        mediaRecRef.current = null
+        const blob = new Blob(recChunksRef.current, { type: rec.mimeType || 'audio/webm' })
+        recChunksRef.current = []
+        if (blob.size < 400) {
+          setVoiceNote('التسجيل قصير جداً.')
+          return
+        }
+        setTranscribing(true)
+        setVoiceNote('جاري تفريغ الصوت عبر Google Gemini...')
+        const reader = new FileReader()
+        reader.onload = () => {
+          const dataUrl = typeof reader.result === 'string' ? reader.result : ''
+          void harnessClient
+            .transcribeVoice({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm' })
+            .then((res) => {
+              setInput((prev) => (prev.trim() ? `${prev.trim()} ${res.text}` : res.text))
+              setVoiceNote(`تم التفريغ (${res.model})`)
+              setTimeout(() => setVoiceNote(''), 2500)
+            })
+            .catch((err) => {
+              setVoiceNote(err instanceof Error ? err.message : String(err))
+            })
+            .finally(() => setTranscribing(false))
+        }
+        reader.onerror = () => {
+          setTranscribing(false)
+          setVoiceNote('فشل قراءة التسجيل الصوتي.')
+        }
+        reader.readAsDataURL(blob)
+      }
+      mediaRecRef.current = rec
+      setRecSeconds(0)
+      setRecording(true)
+      rec.start(250)
+      recTimerRef.current = setInterval(() => setRecSeconds((s) => s + 1), 1000)
+    } catch (err) {
+      setVoiceNote('تعذّر الوصول للمايكروفون: ' + (err instanceof Error ? err.message : String(err)))
+    }
+  }
 
   const addFiles = async (files: File[]): Promise<void> => {
     const remaining = Math.max(0, 6 - attachments.length)
@@ -569,6 +663,19 @@ export function ChatView({
                   </button>
                 )}
 
+                {!running && (
+                  <button
+                    type="button"
+                    className={`voice-btn ${recording ? 'recording' : ''}`}
+                    disabled={transcribing}
+                    onClick={() => void toggleVoice()}
+                    title="الإدخال الصوتي عبر Google Gemini (بدون صوت ويندوز)"
+                  >
+                    {recording ? <MicOff size={14} /> : <Mic size={14} />}
+                    {recording ? `${recSeconds}s` : transcribing ? '...' : ''}
+                  </button>
+                )}
+
                 <ModelPicker
                   profiles={profiles}
                   activeProfileId={activeProfileId}
@@ -605,7 +712,7 @@ export function ChatView({
           </div>
 
           <div className="composer-hint">
-            <span>التخزين: Append-Only JSONL + ذاكرة معزولة لكل مشروع</span>
+            <span>{voiceNote || 'التخزين: Append-Only JSONL + ذاكرة معزولة لكل مشروع'}</span>
             <span>الأدوات: 14 أساسية{activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}</span>
           </div>
         </div>

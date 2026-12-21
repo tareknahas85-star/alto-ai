@@ -1,6 +1,7 @@
 import type {
   ApprovalDecision,
   AttachmentInput,
+  CliEngineStatus,
   EffortLevel,
   HarnessEvent,
   McpServerInput,
@@ -14,7 +15,8 @@ import type {
   ProviderTestResult,
   RoutingMode,
   SessionEvent,
-  SessionMeta
+  SessionMeta,
+  VoiceTranscribeResult
 } from '../types'
 
 interface RuntimeConn {
@@ -361,6 +363,38 @@ class HarnessClient {
       method: 'DELETE'
     })
     return Array.isArray(data.projects) ? data.projects : []
+  }
+
+  async getCliStatuses(): Promise<CliEngineStatus[]> {
+    const { status, data } = await this.req<{ engines?: CliEngineStatus[] }>('/v1/cli/status')
+    return status === 200 && Array.isArray(data.engines) ? data.engines : []
+  }
+
+  async launchCliLogin(kind: 'claude' | 'codex' | 'gemini'): Promise<{ ok: boolean; message: string }> {
+    const { data } = await this.req<{ ok?: boolean; message?: string; error?: string }>('/v1/cli/login', {
+      method: 'POST',
+      body: JSON.stringify({ kind })
+    })
+    return {
+      ok: data.ok === true,
+      message: data.message ?? data.error ?? 'تعذّر فتح نافذة تسجيل الدخول.'
+    }
+  }
+
+  async transcribeVoice(input: { audioBase64: string; mimeType?: string; languageHint?: string }): Promise<VoiceTranscribeResult> {
+    const { status, data } = await this.req<Partial<VoiceTranscribeResult> & { error?: string }>('/v1/voice/transcribe', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+    if (status !== 200 || !data.text) {
+      throw new Error(data.error ?? `فشل تحويل الصوت (${status})`)
+    }
+    return {
+      ok: true,
+      text: data.text,
+      engine: data.engine ?? 'google-gemini',
+      model: data.model ?? 'gemini-2.5-flash'
+    }
   }
 
   async listTools(): Promise<Array<{ name: string; description: string; category: string }>> {

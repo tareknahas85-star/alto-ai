@@ -1,8 +1,9 @@
-import { ArrowDown, ArrowUp, CheckCircle2, ListFilter, Plus, Trash2, X, XCircle } from 'lucide-react'
-import { useState, type ReactElement } from 'react'
+import { ArrowDown, ArrowUp, CheckCircle2, ExternalLink, ListFilter, LogIn, Mic, Plus, RefreshCw, Trash2, X, XCircle } from 'lucide-react'
+import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import {
   PRESET_META,
+  type CliEngineStatus,
   type ProviderModelEntry,
   type ProviderPreset,
   type ProviderRole,
@@ -67,6 +68,55 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
   const [fetchedModels, setFetchedModels] = useState<Record<string, FetchedModelState>>({})
   const [saving, setSaving] = useState(false)
   const [saveMsg, setSaveMsg] = useState('')
+  const [cliEngines, setCliEngines] = useState<CliEngineStatus[]>([])
+  const [cliMsg, setCliMsg] = useState('')
+
+  const refreshCli = useCallback(async () => {
+    try {
+      const list = await harnessClient.getCliStatuses()
+      setCliEngines(list)
+    } catch {
+      /* ignore if harness not ready */
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshCli()
+  }, [refreshCli])
+
+  const loginCli = async (kind: 'claude' | 'codex' | 'gemini'): Promise<void> => {
+    setCliMsg('')
+    const res = await harnessClient.launchCliLogin(kind)
+    setCliMsg(res.message)
+  }
+
+  const addCliProfile = (eng: CliEngineStatus): void => {
+    const existing = profiles.find((p) => p.preset === eng.preset)
+    if (existing) {
+      setActiveId(existing.id)
+      setCliMsg(`"${eng.label}" موجود مسبقاً في قائمتك وتم تحديده كأساسي.`)
+      return
+    }
+    const id = `${eng.preset}-${Date.now().toString(36)}`
+    setProfiles((prev) => [
+      {
+        id,
+        label: eng.label,
+        preset: eng.preset,
+        baseURL: 'local-cli',
+        model: eng.defaultModel,
+        enabled: true,
+        autoPool: false,
+        role: eng.kind === 'gemini' ? 'fast' : 'planning',
+        apiKey: '',
+        hasKey: false,
+        keyHint: ''
+      },
+      ...prev
+    ])
+    setActiveId(id)
+    setCliMsg(`تمت إضافة "${eng.label}". اضغط «حفظ ومزامنة» لتفعيله.`)
+  }
 
   const addPreset = (preset: ProviderPreset): void => {
     const meta = PRESET_META[preset]
@@ -229,9 +279,91 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
         </div>
 
         <div className="modal-body">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <strong style={{ fontSize: 13.5 }}>تسجيل الدخول بحسابك الشخصي (Claude · ChatGPT · Gemini)</strong>
+              <button type="button" className="btn btn-sm" onClick={() => void refreshCli()}>
+                <RefreshCw size={12} />
+                تحديث الحالة
+              </button>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+              يستخدم الأدوات الرسمية المثبّتة على جهازك (بدون نسخ Cookies أو مفاتيح). سجّل دخولك مرة واحدة ثم أضف المحرّك لقائمة الموديلات.
+            </div>
+            <div className="cli-accounts-grid">
+              {cliEngines.map((eng) => (
+                <div key={eng.kind} className="cli-card">
+                  <div className="cli-card-head">
+                    <span>{eng.kind === 'claude' ? 'Claude Code' : eng.kind === 'codex' ? 'ChatGPT Codex' : 'Gemini CLI'}</span>
+                    <span
+                      className="chip"
+                      style={{
+                        fontSize: 10.5,
+                        padding: '2px 7px',
+                        color: !eng.installed ? 'var(--danger)' : eng.loggedInHint ? 'var(--ok)' : 'var(--gold)'
+                      }}
+                    >
+                      {!eng.installed ? 'غير مثبّت' : eng.loggedInHint ? 'متصل' : 'يحتاج دخول'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!eng.installed}
+                      onClick={() => void loginCli(eng.kind)}
+                    >
+                      <LogIn size={12} />
+                      تسجيل الدخول
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-teal btn-sm"
+                      disabled={!eng.installed}
+                      onClick={() => addCliProfile(eng)}
+                    >
+                      <Plus size={12} />
+                      إضافة
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {cliMsg && <div style={{ fontSize: 12, color: 'var(--teal)' }}>{cliMsg}</div>}
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              padding: '9px 12px',
+              borderRadius: 10,
+              background: 'rgba(0, 180, 216, 0.08)',
+              border: '1px solid rgba(0, 180, 216, 0.3)',
+              fontSize: 12
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Mic size={14} style={{ color: 'var(--teal)' }} />
+              <span>
+                <strong>صوت Google المجاني (بدل صوت ويندوز):</strong> أضف مزوّد <strong>Gemini</strong> بمفتاح مجاني من Google AI Studio ليشتغل المايكروفون 🎤 بدقة عالية للعربية والإنجليزية.
+              </span>
+            </span>
+            <button
+              type="button"
+              className="btn btn-teal btn-sm"
+              onClick={() => void window.altoClean.openExternal('https://aistudio.google.com/apikey')}
+            >
+              <ExternalLink size={12} />
+              مفتاح مجاني
+            </button>
+          </div>
+
           <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-            أضف مزوّداً واحداً رئيسياً ومزوّداً احتياطياً (اختياري)، واضغط <strong>فحص الاتصال</strong> للتأكد قبل الحفظ.
-            المفاتيح تُشفَّر محلياً ولا تُرسَل إلا للذاكرة داخل عملية Harness.
+            أو أضف مزوّداً بمفتاح API (رئيسي + احتياطي اختياري). المفاتيح تُشفَّر محلياً ولا تُرسَل إلا للذاكرة داخل عملية Harness.
           </div>
 
           <div className="preset-row">
@@ -391,25 +523,29 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                         </span>
                       )}
                     </div>
-                    <div className="field">
-                      <label>Base URL</label>
-                      <input
-                        className="ltr"
-                        value={p.baseURL}
-                        placeholder={meta.baseURL}
-                        onChange={(e) => update(p.id, { baseURL: e.target.value })}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>API Key {p.hasKey ? `(محفوظ: ${p.keyHint})` : ''}</label>
-                      <input
-                        className="ltr"
-                        type="password"
-                        value={p.apiKey ?? ''}
-                        placeholder={p.hasKey ? 'اتركه فارغاً للإبقاء على المفتاح المحفوظ' : meta.placeholder}
-                        onChange={(e) => update(p.id, { apiKey: e.target.value, clearKey: false })}
-                      />
-                    </div>
+                    {!p.preset.startsWith('cli_') && (
+                      <div className="field">
+                        <label>Base URL</label>
+                        <input
+                          className="ltr"
+                          value={p.baseURL}
+                          placeholder={meta.baseURL}
+                          onChange={(e) => update(p.id, { baseURL: e.target.value })}
+                        />
+                      </div>
+                    )}
+                    {!p.preset.startsWith('cli_') && (
+                      <div className="field">
+                        <label>API Key {p.hasKey ? `(محفوظ: ${p.keyHint})` : ''}</label>
+                        <input
+                          className="ltr"
+                          type="password"
+                          value={p.apiKey ?? ''}
+                          placeholder={p.hasKey ? 'اتركه فارغاً للإبقاء على المفتاح المحفوظ' : meta.placeholder}
+                          onChange={(e) => update(p.id, { apiKey: e.target.value, clearKey: false })}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="profile-orch-row">
@@ -442,14 +578,16 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                       <button className="btn btn-sm" disabled={testing[p.id]} onClick={() => void runTest(p)}>
                         {testing[p.id] ? 'جاري الفحص...' : 'فحص الاتصال'}
                       </button>
-                      <button
-                        className="btn btn-sm"
-                        disabled={fetchedModels[p.id]?.loading}
-                        onClick={() => void fetchModels(p)}
-                      >
-                        <ListFilter size={13} />
-                        {fetchedModels[p.id]?.loading ? 'جاري الجلب...' : 'جلب الموديلات'}
-                      </button>
+                      {!p.preset.startsWith('cli_') && (
+                        <button
+                          className="btn btn-sm"
+                          disabled={fetchedModels[p.id]?.loading}
+                          onClick={() => void fetchModels(p)}
+                        >
+                          <ListFilter size={13} />
+                          {fetchedModels[p.id]?.loading ? 'جاري الجلب...' : 'جلب الموديلات'}
+                        </button>
+                      )}
                       {tr &&
                         (tr.ok ? (
                           <span className="test-ok" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>

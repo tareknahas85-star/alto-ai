@@ -82,9 +82,13 @@ export function scoreModelForIntent(
     if (CODING_STRONG_RE.test(id)) score += 45
     if (/-coder|coder-/i.test(id)) score += 10
     if (/lite|mini|3b|4b/i.test(id)) score -= 10
+    if (preset === 'cli_claude' || preset === 'cli_codex') score += 35
+    if (preset === 'cli_gemini') score += 20
   } else if (intent === 'planning') {
     if (PLANNING_STRONG_RE.test(id)) score += 50
     if (/lite|mini|3b|4b/i.test(id)) score -= 12
+    if (preset === 'cli_claude' || preset === 'cli_codex') score += 40
+    if (preset === 'cli_gemini') score += 25
   } else {
     if (FAST_STRONG_RE.test(id)) score += 42
     if (preset === 'ollama') score += 20

@@ -1,0 +1,130 @@
+import { HarnessError } from './errors'
+import type { ConfiguredProviderProfile } from './providers'
+
+export interface VoiceTranscribeInput {
+  audioBase64: string
+  mimeType?: string
+  profiles: ConfiguredProviderProfile[]
+  languageHint?: string
+  fetchImpl?: typeof fetch
+}
+
+export interface VoiceTranscribeResult {
+  ok: true
+  text: string
+  engine: 'google-gemini' | 'openai-whisper'
+  model: string
+}
+
+const MAX_AUDIO_BASE64_LEN = 14_000_000
+
+function stripDataPrefix(raw: string): { base64: string; inferredMime?: string } {
+  const trimmed = raw.trim()
+  const m = trimmed.match(/^data:([^;]+);base64,(.+)$/s)
+  if (m) return { inferredMime: m[1].trim(), base64: m[2].trim() }
+  return { base64: trimmed }
+}
+
+export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput): Promise<VoiceTranscribeResult> {
+  const { base64, inferredMime } = stripDataPrefix(input.audioBase64 || '')
+  if (!base64) {
+    throw new HarnessError('BAD_REQUEST', 'التسجيل الصوتي فارغ.', { retryable: false, status: 400 })
+  }
+  if (base64.length > MAX_AUDIO_BASE64_LEN) {
+    throw new HarnessError('BAD_REQUEST', 'التسجيل الصوتي أكبر من الحد المسموح (10MB).', { retryable: false, status: 413 })
+  }
+  const mimeType = (input.mimeType || inferredMime || 'audio/webm').split(';')[0].trim() || 'audio/webm'
+  const doFetch = input.fetchImpl ?? fetch
+
+  // Primary path: Google Gemini Audio (works on any Google account's free AI Studio API key — zero Windows Speech!)
+  const geminiProfile = input.profiles.find((p) => p.preset === 'gemini' && p.apiKey.trim())
+  const geminiKey = geminiProfile?.apiKey.trim() || process.env.GEMINI_API_KEY?.trim() || ''
+
+  if (geminiKey) {
+    const candidateModel = geminiProfile?.model.trim() || ''
+    const model =
+      candidateModel.startsWith('gemini-') && !/embed|tts|imagen/i.test(candidateModel)
+        ? candidateModel
+        : 'gemini-2.5-flash'
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`
+    const prompt =
+      input.languageHint === 'en'
+        ? 'Transcribe this audio verbatim. Preserve exact technical terms. Return ONLY the transcript text with no commentary.'
+        : 'حوّل هذا الصوت إلى نص دقيق كما نُطق تماماً (بالعربية أو الإنجليزية). احتفظ بالمصطلحات التقنية بالإنجليزية. أعد النص المفرّغ فقط بدون أي شرح أو مقدمات.'
+
+    const res = await doFetch(endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              { inline_data: { mime_type: mimeType, data: base64 } }
+            ]
+          }
+        ],
+        generationConfig: { temperature: 0 }
+      }),
+      signal: AbortSignal.timeout(45_000)
+    })
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '')
+      throw new HarnessError(
+        res.status === 401 || res.status === 403 ? 'AUTH' : 'SERVER',
+        `فشل تحويل الصوت عبر Google Gemini (${res.status}): ${errBody.slice(0, 220)}`,
+        { retryable: false, status: res.status }
+      )
+    }
+
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+    }
+    const text = (json.candidates?.[0]?.content?.parts ?? [])
+      .map((p) => p.text ?? '')
+      .join(' ')
+      .trim()
+
+    if (!text) {
+      throw new HarnessError('EMPTY_RESPONSE', 'لم يتم التقاط كلام واضح في التسجيل الصوتي.', { retryable: false, status: 422 })
+    }
+    return { ok: true, text, engine: 'google-gemini', model }
+  }
+
+  // Secondary fallback: OpenAI Whisper-compatible endpoint if user has OpenAI key
+  const openaiProfile = input.profiles.find((p) => p.preset === 'openai' && p.apiKey.trim())
+  if (openaiProfile) {
+    const base = (openaiProfile.baseURL.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '')
+    const bytes = Buffer.from(base64, 'base64')
+    const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('wav') ? 'wav' : mimeType.includes('mp4') ? 'm4a' : 'webm'
+    const form = new FormData()
+    form.append('file', new Blob([bytes], { type: mimeType }), `recording.${ext}`)
+    form.append('model', 'whisper-1')
+    const res = await doFetch(`${base}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${openaiProfile.apiKey.trim()}` },
+      body: form,
+      signal: AbortSignal.timeout(45_000)
+    })
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '')
+      throw new HarnessError('SERVER', `فشل تفريغ الصوت عبر OpenAI (${res.status}): ${errBody.slice(0, 220)}`, {
+        retryable: false,
+        status: res.status
+      })
+    }
+    const json = (await res.json()) as { text?: string }
+    const text = (json.text ?? '').trim()
+    if (!text) {
+      throw new HarnessError('EMPTY_RESPONSE', 'لم يتم التقاط كلام واضح في التسجيل الصوتي.', { retryable: false, status: 422 })
+    }
+    return { ok: true, text, engine: 'openai-whisper', model: 'whisper-1' }
+  }
+
+  throw new HarnessError(
+    'AUTH',
+    'لتفعيل الصوت عبر Google مجاناً (بدون صوت ويندوز)، أضف مزوّد Gemini بمفتاح مجاني من Google AI Studio (aistudio.google.com/apikey) داخل الإعدادات.',
+    { retryable: false, status: 400 }
+  )
+}

@@ -1,4 +1,5 @@
 import OpenAI from 'openai'
+import { CliProviderAdapter, detectCliStatuses, type CliEngineKind } from './cli-providers'
 import type { LoopMessage, LoopToolCall } from './compaction'
 import { HarnessError, classifyError, type LlmErrorCode } from './errors'
 import { sleepAbortable, withRetry, type RetryPolicy } from './retry'
@@ -14,6 +15,9 @@ export type ProviderPreset =
   | 'nvidia'
   | 'ollama'
   | 'custom'
+  | 'cli_claude'
+  | 'cli_codex'
+  | 'cli_gemini'
 
 export const PROVIDER_PRESETS: Record<ProviderPreset, { label: string; baseURL: string; defaultModel: string; needsKey: boolean }> = {
   openrouter: {
@@ -69,7 +73,32 @@ export const PROVIDER_PRESETS: Record<ProviderPreset, { label: string; baseURL: 
     baseURL: '',
     defaultModel: '',
     needsKey: false
+  },
+  cli_claude: {
+    label: 'Claude (حساب شخصي)',
+    baseURL: 'local-cli',
+    defaultModel: 'sonnet',
+    needsKey: false
+  },
+  cli_codex: {
+    label: 'ChatGPT Codex (حساب شخصي)',
+    baseURL: 'local-cli',
+    defaultModel: 'gpt-5.4',
+    needsKey: false
+  },
+  cli_gemini: {
+    label: 'Gemini (حساب Google)',
+    baseURL: 'local-cli',
+    defaultModel: 'gemini-2.5-flash',
+    needsKey: false
   }
+}
+
+export function cliKindOfPreset(preset: ProviderPreset): CliEngineKind | null {
+  if (preset === 'cli_claude') return 'claude'
+  if (preset === 'cli_codex') return 'codex'
+  if (preset === 'cli_gemini') return 'gemini'
+  return null
 }
 
 export type ProviderRole = 'auto' | 'fast' | 'coding' | 'planning'
@@ -693,7 +722,11 @@ export class ProviderRouter {
   }
 }
 
-export function createAdapterForProfile(p: ConfiguredProviderProfile): OpenAICompatAdapter {
+export function createAdapterForProfile(p: ConfiguredProviderProfile): LlmProviderAdapter {
+  const cliKind = cliKindOfPreset(p.preset)
+  if (cliKind) {
+    return new CliProviderAdapter({ id: p.id, name: p.label, kind: cliKind })
+  }
   const baseURL = (p.baseURL.trim() || PROVIDER_PRESETS[p.preset]?.baseURL || '').replace(/\/+$/, '')
   return new OpenAICompatAdapter({
     id: p.id,
@@ -739,6 +772,30 @@ export async function testProviderProfile(
   const started = Date.now()
   if (!profile.model.trim()) {
     return { ok: false, latencyMs: 0, code: 'BAD_REQUEST', error: 'Model ID is required.' }
+  }
+  const cliKind = cliKindOfPreset(profile.preset)
+  if (cliKind) {
+    const adapter = new CliProviderAdapter({ id: profile.id || 'probe', name: profile.label || cliKind, kind: cliKind })
+    try {
+      const res = await adapter.complete(
+        {
+          model: profile.model.trim(),
+          messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
+          maxTokens: 64
+        },
+        signal
+      )
+      return { ok: true, latencyMs: Date.now() - started, reply: res.text.trim().slice(0, 60) || 'OK' }
+    } catch (err) {
+      const classified = classifyError(err, profile.id)
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        code: classified.code,
+        status: classified.status,
+        error: classified.message.slice(0, 420)
+      }
+    }
   }
   const baseURL = (profile.baseURL.trim() || PROVIDER_PRESETS[profile.preset]?.baseURL || '').replace(/\/+$/, '')
   if (PROVIDER_PRESETS[profile.preset]?.needsKey && !profile.apiKey.trim()) {
@@ -888,6 +945,18 @@ export async function listProviderModels(
   signal?: AbortSignal
 ): Promise<{ ok: boolean; models: string[]; entries: ProviderModelEntry[]; latencyMs: number; error?: string }> {
   const started = Date.now()
+  const cliKind = cliKindOfPreset(profile.preset)
+  if (cliKind) {
+    const found = detectCliStatuses().find((s) => s.kind === cliKind)
+    const models = found?.models ?? (profile.model.trim() ? [profile.model.trim()] : [])
+    return {
+      ok: Boolean(found?.installed),
+      models,
+      entries: models.map((id) => ({ id, isFree: true, supportsTools: false })),
+      latencyMs: Date.now() - started,
+      ...(found?.installed ? {} : { error: `CLI "${cliKind}" is not installed.` })
+    }
+  }
   const baseURL = (profile.baseURL.trim() || PROVIDER_PRESETS[profile.preset]?.baseURL || '').replace(/\/+$/, '')
   const apiKey = profile.apiKey.trim()
 
