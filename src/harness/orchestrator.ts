@@ -34,7 +34,7 @@ const PLANNING_RE =
   /خطة|خطط|صمم|معمارية|قارن|راجع|حلل بعمق|استراتيجية|architecture|design doc|roadmap|audit|refactor plan|compare/i
 
 const CODING_RE =
-  /ابني|أنشئ|انشئ|عدّل|عدل|صلح|أصلح|اختبر|شغّل|شغل|ملف|مجلد|كود|سيرفر|برمج|مشروع|نقطة|خطأ|\b(build|create|fix|edit|test|run|npm|node|git|debug|bug|error|script|function|server|api|component|refactor|install|write|read|shell)\b/i
+  /ابني|أنشئ|انشئ|عدّل|عدل|صلح|أصلح|اختبر|شغّل|شغل|ملف|مجلد|كود|سيرفر|برمج|مشروع|نقطة|خطأ|ابحث في الانترنت|ابحث بالنت|ابحث على النت|آخر أخبار|\b(build|create|fix|edit|test|run|npm|node|git|debug|bug|error|script|function|server|api|component|refactor|install|write|read|shell|search the web|web search)\b|https?:\/\//i
 
 const CODE_EXT_RE = /\.(ts|tsx|js|mjs|cjs|py|json|html|css|yml|yaml|sql|sh|ps1)\b/i
 

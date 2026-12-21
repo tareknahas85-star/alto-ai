@@ -1,6 +1,6 @@
-import { ChevronDown, ChevronLeft, FileText, Paperclip, Play, Send, Square, Wrench, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, FileText, Paperclip, Play, Send, ShieldAlert, Square, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
-import type { AttachmentInput, HarnessEvent, SessionEvent } from '../types'
+import type { ApprovalDecision, AttachmentInput, HarnessEvent, PendingApproval, SessionEvent } from '../types'
 import { MarkdownView } from './MarkdownView'
 
 interface LiveToolCard {
@@ -196,10 +196,12 @@ interface ChatViewProps {
   streamText: string
   liveTools: LiveToolCard[]
   statusNote: string
+  pendingApproval: PendingApproval | null
   hasProvider: boolean
   onSend: (text: string, attachments?: AttachmentInput[]) => void
   onInbox: (text: string) => void
   onAbort: () => void
+  onApprovalDecision: (approvalId: string, decision: ApprovalDecision) => void
   onOpenSettings: () => void
 }
 
@@ -247,10 +249,12 @@ export function ChatView({
   streamText,
   liveTools,
   statusNote,
+  pendingApproval,
   hasProvider,
   onSend,
   onInbox,
   onAbort,
+  onApprovalDecision,
   onOpenSettings
 }: ChatViewProps): ReactElement {
   const [input, setInput] = useState('')
@@ -270,7 +274,7 @@ export function ChatView({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [timeline.length, streamText, liveTools.length, statusNote])
+  }, [timeline.length, streamText, liveTools.length, statusNote, pendingApproval?.approvalId])
 
   const addFiles = async (files: File[]): Promise<void> => {
     const remaining = Math.max(0, 6 - attachments.length)
@@ -327,7 +331,7 @@ export function ChatView({
           {!hasProvider && timeline.length === 0 ? (
             <div className="empty-state">
               <h2>أهلاً في Alto Clean</h2>
-              <p>نواة نظيفة ومعزولة (Harness v0.3) مع الأوركستريتور الذكي، Auto Free Pool، ووضع Plan → Execute.</p>
+              <p>نواة نظيفة ومعزولة (Harness v0.4) مع الأوركستريتور الذكي، أدوات الويب، ونظام الموافقات الآمن.</p>
               <button className="btn btn-primary" onClick={onOpenSettings}>
                 أضف مزوّد الذكاء الاصطناعي للبدء
               </button>
@@ -392,6 +396,43 @@ export function ChatView({
             </div>
           )}
           {running && statusNote && <div className="status-banner">{statusNote}</div>}
+          {pendingApproval && (
+            <div className={`approval-card ${pendingApproval.risk === 'high' ? 'risk-high' : 'risk-med'}`}>
+              <div className="approval-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                  <ShieldAlert size={16} />
+                  {pendingApproval.summary}
+                </span>
+                <span className="tool-name">{pendingApproval.toolName}</span>
+              </div>
+              <pre className="approval-details" dir="ltr">{pendingApproval.details}</pre>
+              <div className="approval-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onApprovalDecision(pendingApproval.approvalId, 'allow_once')}
+                >
+                  <Check size={13} />
+                  سماح مرة واحدة
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onApprovalDecision(pendingApproval.approvalId, 'allow_session')}
+                >
+                  ✔✔ سماح لهذه الجلسة
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={() => onApprovalDecision(pendingApproval.approvalId, 'deny')}
+                >
+                  <X size={13} />
+                  رفض
+                </button>
+              </div>
+            </div>
+          )}
           {canContinue && (
             <div style={{ display: 'flex', justifyContent: 'flex-start', paddingTop: 4 }}>
               <button
@@ -481,7 +522,7 @@ export function ChatView({
           </div>
           <div className="composer-hint">
             <span>التخزين: Append-Only JSONL (مصدر الحقيقة الوحيد)</span>
-            <span>الأدوات الأساسية: 9 أدوات فقط (FS + Shell)</span>
+            <span>الأدوات الأساسية: 11 أداة (FS + Shell + Web)</span>
           </div>
         </div>
       </div>

@@ -6,6 +6,7 @@ import { AgentLoop, type HarnessEvent } from './agent-loop'
 import type { LoopAttachment } from './compaction'
 import { HarnessError } from './errors'
 import { ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
+import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import {
   listProviderModels,
   ProviderRouter,
@@ -106,6 +107,7 @@ export class HarnessServer {
   readonly registry: ToolRegistry
   readonly router: ProviderRouter
   readonly poolCache = new ModelPoolCache()
+  readonly permissions = new PermissionGate()
   readonly loop: AgentLoop
   readonly token: string
   private readonly host: string
@@ -130,6 +132,7 @@ export class HarnessServer {
       sessions: this.sessions,
       tools: this.registry,
       router: this.router,
+      permissions: this.permissions,
       onEvent: (sessionId, event) => this.broadcast(sessionId, event)
     })
   }
@@ -175,7 +178,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.3.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.4.0' })
       return
     }
 
@@ -219,6 +222,7 @@ export class HarnessServer {
         }
         if (method === 'DELETE') {
           this.loop.abortSession(sessionId)
+          this.permissions.clearSession(sessionId)
           const ok = this.sessions.deleteSession(sessionId)
           sendJson(req, res, ok ? 200 : 404, { ok })
           return
@@ -355,12 +359,16 @@ export class HarnessServer {
           })
           return
         }
+        const rawPerm = body.permissionMode
+        const permissionMode: PermissionMode =
+          rawPerm === 'smart' || rawPerm === 'strict' || rawPerm === 'auto' ? rawPerm : 'auto'
         const result = await this.loop.runTurn({
           sessionId,
           userText,
           candidates,
           plannerCandidates,
           routingMode: mode,
+          permissionMode,
           routing: routingMeta,
           attachments: attachments.length > 0 ? attachments : undefined,
           systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
@@ -434,6 +442,20 @@ export class HarnessServer {
         const poolProfiles = this.profiles.filter((p) => p.enabled && p.autoPool)
         await Promise.all(poolProfiles.map((p) => this.poolCache.getEntries(p, true)))
         sendJson(req, res, 200, { ok: true, pools: this.poolCache.getStatus() })
+        return
+      }
+
+      const approvalMatch = pathname.match(/^\/v1\/approvals\/([^/]+)$/)
+      if (method === 'POST' && approvalMatch) {
+        const approvalId = decodeURIComponent(approvalMatch[1])
+        const body = await readJsonBody(req)
+        const decision = body.decision
+        if (decision !== 'allow_once' && decision !== 'allow_session' && decision !== 'deny') {
+          sendJson(req, res, 400, { error: 'decision must be allow_once, allow_session, or deny' })
+          return
+        }
+        const ok = this.permissions.resolve(approvalId, decision as ApprovalDecision)
+        sendJson(req, res, ok ? 200 : 404, { ok })
         return
       }
 

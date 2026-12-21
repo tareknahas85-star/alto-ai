@@ -1,6 +1,8 @@
 import type {
+  ApprovalDecision,
   AttachmentInput,
   HarnessEvent,
+  PermissionMode,
   ProviderModelsResult,
   ProviderPreset,
   ProviderTestResult,
@@ -184,6 +186,7 @@ class HarnessClient {
       cwd?: string
       attachments?: AttachmentInput[]
       mode?: RoutingMode
+      permissionMode?: PermissionMode
     }
   ): Promise<{ turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }> {
     const { status, data } = await this.req<{
@@ -263,6 +266,14 @@ class HarnessClient {
       ok: status === 200 && data.ok === true,
       pools: Array.isArray(data.pools) ? data.pools : []
     }
+  }
+
+  async resolveApproval(approvalId: string, decision: ApprovalDecision): Promise<boolean> {
+    const { status, data } = await this.req<{ ok?: boolean }>(
+      `/v1/approvals/${encodeURIComponent(approvalId)}`,
+      { method: 'POST', body: JSON.stringify({ decision }) }
+    )
+    return status === 200 && data.ok === true
   }
 
   async listTools(): Promise<Array<{ name: string; description: string; category: string }>> {

@@ -96,7 +96,7 @@ export interface ToolExecutionContext {
 export interface ToolDefinition {
   name: string
   description: string
-  category: 'core' | 'fs' | 'shell'
+  category: 'core' | 'fs' | 'shell' | 'web'
   parameters: ToolParameterSchema
   timeoutMs?: number
   execute: (args: Record<string, unknown>, ctx: ToolExecutionContext) => Promise<string>
@@ -108,6 +108,7 @@ export type ToolErrorCode =
   | 'INVALID_ARGUMENTS'
   | 'TOOL_TIMEOUT'
   | 'TOOL_ABORTED'
+  | 'PERMISSION_DENIED'
   | 'TOOL_ERROR'
 
 export interface ToolExecutionResult {

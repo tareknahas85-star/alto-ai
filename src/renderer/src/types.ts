@@ -18,6 +18,18 @@ export interface AttachmentInput {
 
 export type ProviderRole = 'auto' | 'fast' | 'coding' | 'planning'
 export type RoutingMode = 'auto' | 'manual' | 'plan_execute'
+export type PermissionMode = 'smart' | 'strict' | 'auto'
+export type ApprovalDecision = 'allow_once' | 'allow_session' | 'deny'
+
+export interface PendingApproval {
+  approvalId: string
+  turnId: string
+  callId: string
+  toolName: string
+  risk: 'medium' | 'high'
+  summary: string
+  details: string
+}
 
 export interface PublicProviderProfile {
   id: string
@@ -146,6 +158,8 @@ export type HarnessEvent =
   | { type: 'provider/fallback'; from: string; to: string; code: string; reason: string }
   | { type: 'compaction/applied'; summary: string; keptFromSeq: number }
   | { type: 'inbox/claimed'; text: string }
+  | ({ type: 'approval/request' } & PendingApproval)
+  | { type: 'approval/resolved'; approvalId: string; decision: ApprovalDecision | 'aborted' }
   | {
       type: 'turn/completed'
       turnId: string

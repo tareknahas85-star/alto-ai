@@ -3,6 +3,7 @@ import path from 'node:path'
 import { registerCoreTools } from './builtin-tools'
 import { HarnessServer } from './server'
 import { ToolRegistry } from './tools'
+import { registerWebTools } from './web-tools'
 
 interface UtilityParentPort {
   postMessage: (message: unknown) => void
@@ -19,6 +20,7 @@ async function main(): Promise<void> {
 
   const registry = new ToolRegistry()
   registerCoreTools(registry)
+  registerWebTools(registry)
 
   const server = new HarnessServer({ sessionsRoot, token, port, registry })
   const started = await server.start()

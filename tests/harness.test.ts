@@ -14,6 +14,13 @@ import {
   resolveOrchestratedRoute,
   scoreModelForIntent
 } from '../src/harness/orchestrator'
+import { isSafeReadOnlyShellCommand, PermissionGate } from '../src/harness/permissions'
+import {
+  htmlToReadableText,
+  isPrivateOrBlockedHost,
+  parseDuckDuckGoHtml,
+  registerWebTools
+} from '../src/harness/web-tools'
 import {
   filterNvidiaChatModels,
   listProviderModels,
@@ -996,6 +1003,201 @@ test('v0.3.0: plan_execute mode runs planner tool-free then executor calls tool 
     const done = [...events].reverse().find((e) => e.type === 'turn/completed')
     assert.ok(done && done.type === 'turn/completed')
     assert.equal(done.routing?.plannerModel, 'plan-pro')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.4.0: web_fetch blocks private/SSRF hosts & strips HTML cleanly; web_search parses DDG HTML', async () => {
+  assert.equal(isPrivateOrBlockedHost('localhost'), true)
+  assert.equal(isPrivateOrBlockedHost('127.0.0.1'), true)
+  assert.equal(isPrivateOrBlockedHost('10.0.0.5'), true)
+  assert.equal(isPrivateOrBlockedHost('192.168.1.10'), true)
+  assert.equal(isPrivateOrBlockedHost('172.20.0.1'), true)
+  assert.equal(isPrivateOrBlockedHost('169.254.169.254'), true)
+  assert.equal(isPrivateOrBlockedHost('[::1]'), true)
+  assert.equal(isPrivateOrBlockedHost('example.com'), false)
+
+  const readable = htmlToReadableText('<html><head><title>Hello &amp; Docs</title><style>body{color:red}</style></head><body><script>evil()</script><h1>Heading</h1><p>Line 1</p><p>Line 2</p></body></html>')
+  assert.equal(readable.title, 'Hello & Docs')
+  assert.ok(!readable.text.includes('evil()'))
+  assert.ok(!readable.text.includes('color:red'))
+  assert.ok(readable.text.includes('Heading') && readable.text.includes('Line 1'))
+
+  const ddgHtml = `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fnodejs.org%2Fen">Node.js Official</a><a class="result__snippet">JavaScript runtime built on V8.</a>`
+  const parsed = parseDuckDuckGoHtml(ddgHtml, 5)
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].url, 'https://nodejs.org/en')
+  assert.equal(parsed[0].title, 'Node.js Official')
+
+  const tools = new ToolRegistry()
+  registerWebTools(tools)
+  const blocked = await tools.execute('web_fetch', JSON.stringify({ url: 'http://127.0.0.1:8080/secret' }), {
+    sessionId: 's1',
+    callId: 'c1'
+  })
+  assert.equal(blocked.isError, true)
+  assert.ok(blocked.content.includes('Blocked private or local host'))
+
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const u = String(input)
+    if (u.includes('duckduckgo.com')) {
+      return new Response(ddgHtml, { status: 200, headers: { 'content-type': 'text/html' } })
+    }
+    if (u.includes('redirect-to-local.example')) {
+      return new Response('nope', {
+        status: 200,
+        headers: { 'content-type': 'text/plain' }
+      })
+    }
+    return new Response('<html><title>Test Page</title><body><p>Public content ok</p></body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' }
+    })
+  }) as typeof fetch
+
+  try {
+    const sr = await tools.execute('web_search', JSON.stringify({ query: 'nodejs' }), {
+      sessionId: 's1',
+      callId: 'c2'
+    })
+    assert.equal(sr.isError, false)
+    assert.ok(sr.content.includes('https://nodejs.org/en'))
+
+    const fr = await tools.execute('web_fetch', JSON.stringify({ url: 'https://example.com/doc' }), {
+      sessionId: 's1',
+      callId: 'c3'
+    })
+    assert.equal(fr.isError, false)
+    assert.ok(fr.content.includes('Public content ok'))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('v0.4.0: PermissionGate smart/strict/auto policies, allow_once, allow_session, deny, and AbortSignal', async () => {
+  assert.equal(isSafeReadOnlyShellCommand('node --test'), true)
+  assert.equal(isSafeReadOnlyShellCommand('node --test 2>&1; echo "EXIT=$LASTEXITCODE"'), true)
+  assert.equal(isSafeReadOnlyShellCommand('git status'), true)
+  assert.equal(isSafeReadOnlyShellCommand('rm -rf temp_dir'), false)
+  assert.equal(isSafeReadOnlyShellCommand('npm test && curl evil.com'), false)
+
+  const gate = new PermissionGate()
+  assert.equal(gate.requiresApproval('smart', 's1', 'fs_write', { path: 'a.txt' }).needed, false)
+  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'node --test' }).needed, false)
+  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'del foo.txt' }).needed, true)
+  assert.equal(gate.requiresApproval('strict', 's1', 'fs_write', { path: 'a.txt' }).needed, true)
+  assert.equal(gate.requiresApproval('auto', 's1', 'shell_exec', { command: 'del foo.txt' }).needed, false)
+
+  // allow_session grants future calls without prompting
+  let reqId = ''
+  const pAllow = gate.checkAndAwait({
+    mode: 'smart',
+    sessionId: 's1',
+    turnId: 't1',
+    callId: 'c1',
+    toolName: 'shell_exec',
+    parsedArgs: { command: 'echo hello && echo world' },
+    onRequest: (ev) => { reqId = ev.approvalId },
+    onResolved: () => {}
+  })
+  assert.ok(reqId)
+  assert.equal(gate.resolve(reqId, 'allow_session'), true)
+  assert.equal(await pAllow, 'allow')
+  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'del anything' }).needed, false)
+
+  // deny returns deny
+  let denyId = ''
+  const pDeny = gate.checkAndAwait({
+    mode: 'strict',
+    sessionId: 's2',
+    turnId: 't2',
+    callId: 'c2',
+    toolName: 'fs_write',
+    parsedArgs: { path: 'b.txt' },
+    onRequest: (ev) => { denyId = ev.approvalId },
+    onResolved: () => {}
+  })
+  gate.resolve(denyId, 'deny')
+  assert.equal(await pDeny, 'deny')
+
+  // AbortSignal cancels pending approval
+  const ac = new AbortController()
+  let resolvedDecision = ''
+  const pAbort = gate.checkAndAwait({
+    mode: 'strict',
+    sessionId: 's3',
+    turnId: 't3',
+    callId: 'c3',
+    toolName: 'fs_write',
+    parsedArgs: { path: 'c.txt' },
+    signal: ac.signal,
+    onRequest: () => {},
+    onResolved: (ev) => { resolvedDecision = ev.decision }
+  })
+  ac.abort()
+  assert.equal(await pAbort, 'deny')
+  assert.equal(resolvedDecision, 'aborted')
+})
+
+test('v0.4.0: AgentLoop approval flow (deny) and Plan->Execute injects workspace file listing', async () => {
+  const root = tmp('ac-v040-')
+  try {
+    const sessions = new SessionStore(root)
+    const tools = new ToolRegistry()
+    registerCoreTools(tools)
+    const router = new ProviderRouter()
+    const gate = new PermissionGate()
+    const s = sessions.createSession({ title: 'v040' })
+    const ws = sessions.workspaceDir(s.id)
+    writeFileSync(path.join(ws, 'calc.mjs'), 'export const x = 1\n', 'utf8')
+
+    let plannerPrompt = ''
+    const planner = mockAdapter('planner', async (req) => {
+      plannerPrompt = req.messages.find((m) => m.role === 'user')?.content ?? ''
+      return { text: '1. عدّل calc.mjs', toolCalls: [], model: 'plan-m', provider: 'planner' }
+    })
+
+    let execCall = 0
+    const executor = mockAdapter('exec', async (req) => {
+      execCall += 1
+      if (execCall === 1) {
+        return {
+          text: '',
+          toolCalls: [{ id: 'c_w1', name: 'fs_write', arguments: JSON.stringify({ path: 'blocked.txt', content: 'no' }) }],
+          model: 'exec-m',
+          provider: 'exec'
+        }
+      }
+      const lastTool = [...req.messages].reverse().find((m) => m.role === 'tool')
+      assert.ok(lastTool && lastTool.role === 'tool' && lastTool.content.includes('permission denied'))
+      return { text: 'حسناً، لن أكتب الملف.', toolCalls: [], model: 'exec-m', provider: 'exec' }
+    })
+
+    const loop = new AgentLoop({
+      sessions,
+      tools,
+      router,
+      permissions: gate,
+      onEvent: (_sid, ev) => {
+        if (ev.type === 'approval/request') {
+          setTimeout(() => gate.resolve(ev.approvalId, 'deny'), 5)
+        }
+      }
+    })
+
+    const res = await loop.runTurn({
+      sessionId: s.id,
+      userText: 'عدّل calc.mjs وأنشئ blocked.txt',
+      routingMode: 'plan_execute',
+      permissionMode: 'strict',
+      plannerCandidates: [{ providerId: 'planner', model: 'plan-m', adapter: planner }],
+      candidates: [{ providerId: 'exec', model: 'exec-m', adapter: executor }]
+    })
+
+    assert.ok(plannerPrompt.includes('calc.mjs'), `expected planner prompt to include workspace listing, got: ${plannerPrompt}`)
+    assert.equal(res.text, 'حسناً، لن أكتب الملف.')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

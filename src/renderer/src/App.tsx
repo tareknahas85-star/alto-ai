@@ -4,9 +4,19 @@ import { ChatView, type LiveToolCard } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { harnessClient } from './lib/harness-client'
-import type { AttachmentInput, PublicProviderState, RoutingMode, SessionEvent, SessionMeta } from './types'
+import type {
+  ApprovalDecision,
+  AttachmentInput,
+  PendingApproval,
+  PermissionMode,
+  PublicProviderState,
+  RoutingMode,
+  SessionEvent,
+  SessionMeta
+} from './types'
 
 const MODE_STORAGE_KEY = 'alto-clean:routing-mode'
+const PERM_STORAGE_KEY = 'alto-clean:permission-mode'
 
 function loadSavedMode(): RoutingMode {
   try {
@@ -18,6 +28,16 @@ function loadSavedMode(): RoutingMode {
   return 'auto'
 }
 
+function loadSavedPermMode(): PermissionMode {
+  try {
+    const raw = localStorage.getItem(PERM_STORAGE_KEY)
+    if (raw === 'smart' || raw === 'strict' || raw === 'auto') return raw
+  } catch {
+    /* ignore */
+  }
+  return 'smart'
+}
+
 export function App(): ReactElement {
   const [health, setHealth] = useState<{ ok: boolean; pid?: number; version?: string }>({ ok: false })
   const [providers, setProviders] = useState<PublicProviderState>({ profiles: [] })
@@ -27,6 +47,8 @@ export function App(): ReactElement {
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [routingMode, setRoutingMode] = useState<RoutingMode>(loadSavedMode)
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(loadSavedPermMode)
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null)
   const [poolRefreshing, setPoolRefreshing] = useState(false)
 
   const [running, setRunning] = useState(false)
@@ -216,6 +238,20 @@ export function App(): ReactElement {
         setStatusNote('تم ضغط السياق تلقائياً للحفاظ على الذاكرة')
       } else if (ev.type === 'inbox/claimed') {
         setStatusNote('تم استلام رسالتك وسط التشغيل')
+      } else if (ev.type === 'approval/request') {
+        setPendingApproval({
+          approvalId: ev.approvalId,
+          turnId: ev.turnId,
+          callId: ev.callId,
+          toolName: ev.toolName,
+          risk: ev.risk,
+          summary: ev.summary,
+          details: ev.details
+        })
+        setStatusNote(`🛡️ بانتظار موافقتك: ${ev.toolName}`)
+      } else if (ev.type === 'approval/resolved') {
+        setPendingApproval((cur) => (cur?.approvalId === ev.approvalId ? null : cur))
+        setStatusNote('')
       }
     })
 
@@ -238,13 +274,15 @@ export function App(): ReactElement {
         providerId: activeProfile?.id,
         cwd: workspace ?? undefined,
         attachments,
-        mode: routingMode
+        mode: routingMode,
+        permissionMode
       })
     } catch {
       /* turn/failed or turn/aborted is already persisted in JSONL */
     } finally {
       unsub()
       activeRunSidRef.current = null
+      setPendingApproval(null)
       setRunning(false)
       setStreamText('')
       setLiveTools([])
@@ -295,6 +333,21 @@ export function App(): ReactElement {
     }
   }
 
+  const changePermissionMode = (next: PermissionMode): void => {
+    setPermissionMode(next)
+    try {
+      localStorage.setItem(PERM_STORAGE_KEY, next)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const decideApproval = (approvalId: string, decision: ApprovalDecision): void => {
+    void harnessClient.resolveApproval(approvalId, decision).then(() => {
+      setPendingApproval((cur) => (cur?.approvalId === approvalId ? null : cur))
+    })
+  }
+
   const refreshPools = async (): Promise<void> => {
     if (poolRefreshing) return
     setPoolRefreshing(true)
@@ -341,6 +394,17 @@ export function App(): ReactElement {
             <button className="btn btn-sm" onClick={() => void restartHarness()} title="إعادة تشغيل المحرك">
               <RefreshCw size={12} />
             </button>
+            <select
+              className="perm-select"
+              value={permissionMode}
+              onChange={(e) => changePermissionMode(e.target.value as PermissionMode)}
+              disabled={running}
+              title="سياسة الموافقة على الأوامر الحساسة"
+            >
+              <option value="smart">🛡️ موافقة ذكية</option>
+              <option value="strict">🔒 موافقة صارمة</option>
+              <option value="auto">⚡ سماح تلقائي</option>
+            </select>
             {enabledProfiles.length > 0 && (
               <div className="mode-group" title="وضع التوجيه">
                 <button
@@ -417,10 +481,12 @@ export function App(): ReactElement {
           streamText={streamText}
           liveTools={liveTools}
           statusNote={statusNote}
+          pendingApproval={pendingApproval}
           hasProvider={hasProvider}
           onSend={(t, atts) => void sendMessage(t, atts)}
           onInbox={sendInbox}
           onAbort={abortTurn}
+          onApprovalDecision={decideApproval}
           onOpenSettings={() => setSettingsOpen(true)}
         />
       </main>

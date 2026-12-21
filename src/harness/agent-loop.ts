@@ -1,9 +1,47 @@
 import { randomUUID } from 'node:crypto'
+import type { Dirent } from 'node:fs'
+import fs from 'node:fs'
+import path from 'node:path'
 import { compactMessages, type LoopAttachment, type LoopMessage } from './compaction'
 import { classifyError, HarnessError, type LlmErrorCode } from './errors'
+import {
+  PermissionGate,
+  type ApprovalRequestEvent,
+  type ApprovalResolvedEvent,
+  type PermissionMode
+} from './permissions'
 import type { ProviderCandidate, ProviderRouter } from './providers'
 import type { SessionEvent, SessionStore } from './session-store'
 import type { ToolRegistry } from './tools'
+
+const PLANNER_IGNORE = new Set(['node_modules', '.git', 'dist', 'out', '.next', 'coverage'])
+
+function listWorkspacePreview(cwd: string, maxItems: number = 40): string[] {
+  const out: string[] = []
+  const walk = (dir: string, relBase: string, depth: number): void => {
+    if (depth > 2 || out.length >= maxItems) return
+    let entries: Dirent<string>[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true, encoding: 'utf8' }) as Dirent<string>[]
+    } catch {
+      return
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (out.length >= maxItems) break
+      if (PLANNER_IGNORE.has(entry.name)) continue
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        out.push(`${rel}/`)
+        walk(path.join(dir, entry.name), rel, depth + 1)
+      } else {
+        out.push(rel)
+      }
+    }
+  }
+  walk(cwd, '', 0)
+  return out
+}
 
 export interface TurnRoutingMeta {
   mode: 'auto' | 'manual' | 'plan_execute'
@@ -43,6 +81,8 @@ export type HarnessEvent =
   | { type: 'provider/fallback'; from: string; to: string; code: LlmErrorCode; reason: string }
   | { type: 'compaction/applied'; summary: string; keptFromSeq: number }
   | { type: 'inbox/claimed'; text: string }
+  | ApprovalRequestEvent
+  | ApprovalResolvedEvent
   | {
       type: 'turn/completed'
       turnId: string
@@ -60,6 +100,7 @@ export interface AgentLoopOptions {
   sessions: SessionStore
   tools: ToolRegistry
   router: ProviderRouter
+  permissions?: PermissionGate
   defaultSystemPrompt?: string
   maxSteps?: number
   maxContextChars?: number
@@ -73,6 +114,7 @@ export interface RunTurnOptions {
   candidates: ProviderCandidate[]
   plannerCandidates?: ProviderCandidate[]
   routingMode?: 'auto' | 'manual' | 'plan_execute'
+  permissionMode?: PermissionMode
   routing?: TurnRoutingMeta & { provider?: string; model?: string; poolSize?: number }
   systemPrompt?: string
   attachments?: LoopAttachment[]
@@ -145,6 +187,7 @@ export class AgentLoop {
   private readonly sessions: SessionStore
   private readonly tools: ToolRegistry
   private readonly router: ProviderRouter
+  private readonly permissions: PermissionGate
   private readonly defaultSystemPrompt: string
   private readonly maxSteps: number
   private readonly maxContextChars: number
@@ -157,6 +200,7 @@ export class AgentLoop {
     this.sessions = opts.sessions
     this.tools = opts.tools
     this.router = opts.router
+    this.permissions = opts.permissions ?? new PermissionGate()
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
       'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language (Arabic if the user writes in Arabic, keeping technical terms and filenames in English). Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
@@ -264,6 +308,11 @@ export class AgentLoop {
       const workingCandidates = [...opts.candidates]
 
       if (opts.routingMode === 'plan_execute' && opts.plannerCandidates && opts.plannerCandidates.length > 0) {
+        const preview = listWorkspacePreview(effectiveCwd)
+        const filesContext =
+          preview.length > 0
+            ? `Workspace directory: ${effectiveCwd}\nExisting files:\n${preview.map((f) => `- ${f}`).join('\n')}`
+            : `Workspace directory: ${effectiveCwd}\nExisting files: (empty directory)`
         const planRes = await this.router.complete(
           opts.plannerCandidates,
           {
@@ -271,9 +320,9 @@ export class AgentLoop {
               {
                 role: 'system',
                 content:
-                  'You are a concise software architect. Write ONLY a short numbered execution plan (4 to 8 concrete steps) in the same language as the user request (Arabic if Arabic, keeping filenames and code terms in English). Do not call tools and do not write full file contents.'
+                  'You are a concise software architect. You are given the project workspace file listing below. Write ONLY a short numbered execution plan (4 to 8 concrete steps) in the same language as the user request (Arabic if Arabic, keeping filenames and code terms in English). Do not claim you cannot read files — the executor model will run tools immediately after your plan. Do not call tools and do not write full file contents.'
               },
-              { role: 'user', content: opts.userText }
+              { role: 'user', content: `${filesContext}\n\nUser request:\n${opts.userText}` }
             ],
             temperature: 0.2,
             maxTokens: 700
@@ -429,13 +478,45 @@ export class AgentLoop {
             argsPreview: call.arguments.slice(0, 240)
           })
 
-          const result = await this.tools.execute(call.name, call.arguments, {
-            signal: controller.signal,
-            sessionId,
-            callId: call.id,
-            cwd: effectiveCwd,
-            spillDir
-          })
+          let parsedArgs: Record<string, unknown> = {}
+          try {
+            const p = JSON.parse(call.arguments || '{}')
+            if (p && typeof p === 'object' && !Array.isArray(p)) parsedArgs = p as Record<string, unknown>
+          } catch {
+            /* let ToolRegistry handle invalid JSON cleanly */
+          }
+
+          const permMode: PermissionMode = opts.permissionMode ?? 'auto'
+          let permOutcome: 'allow' | 'deny' = 'allow'
+          if (permMode !== 'auto') {
+            permOutcome = await this.permissions.checkAndAwait({
+              mode: permMode,
+              sessionId,
+              turnId,
+              callId: call.id,
+              toolName: call.name,
+              parsedArgs,
+              signal: controller.signal,
+              onRequest: (ev) => this.emit(sessionId, ev),
+              onResolved: (ev) => this.emit(sessionId, ev)
+            })
+          }
+
+          const result =
+            permOutcome === 'deny'
+              ? {
+                  content: `Error: permission denied by user for tool "${call.name}". Respect this decision and ask how the user would like to proceed.`,
+                  isError: true,
+                  errorCode: 'PERMISSION_DENIED' as const,
+                  durationMs: 0
+                }
+              : await this.tools.execute(call.name, call.arguments, {
+                  signal: controller.signal,
+                  sessionId,
+                  callId: call.id,
+                  cwd: effectiveCwd,
+                  spillDir
+                })
 
           this.sessions.append(sessionId, {
             type: 'tool/result',
