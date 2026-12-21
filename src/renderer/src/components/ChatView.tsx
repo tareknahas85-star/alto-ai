@@ -880,7 +880,7 @@ export function ChatView({
 
           <div className="composer-hint">
             <span>{voiceNote || 'التخزين: Append-Only JSONL + ذاكرة معزولة لكل مشروع'}</span>
-            <span>الأدوات: 14 أساسية{activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}</span>
+            <span>الأدوات: 15 أساسية{activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}</span>
           </div>
         </div>
       </div>

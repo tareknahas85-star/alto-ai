@@ -1,4 +1,4 @@
-import { Download, Plug, RefreshCw } from 'lucide-react'
+import { Download, FolderPlus, Plug, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ChatView, type LiveToolCard } from './components/ChatView'
 import { McpModal } from './components/McpModal'
@@ -168,8 +168,11 @@ export function App(): ReactElement {
         if (alive) {
           setMcpServers(mcpList)
           setProjects(projList)
-          const savedProj = projList.find((p) => p.id === activeProjectId)
-          if (activeProjectId && !savedProj) {
+          const savedProj =
+            activeProjectId && activeProjectId !== '__general__'
+              ? projList.find((p) => p.id === activeProjectId)
+              : undefined
+          if (activeProjectId && activeProjectId !== '__general__' && !savedProj) {
             setActiveProjectId(null)
             try {
               localStorage.removeItem(PROJECT_STORAGE_KEY)
@@ -177,7 +180,14 @@ export function App(): ReactElement {
               /* ignore */
             }
           }
-          if (savedProj) {
+          if (activeProjectId === '__general__') {
+            setWorkspace(null)
+            const firstGeneral = list.find((s) => !s.cwd)
+            if (firstGeneral) {
+              setActiveSessionId(firstGeneral.id)
+              await loadSessionEvents(firstGeneral.id)
+            }
+          } else if (savedProj) {
             setWorkspace(savedProj.path)
             const firstMatch = list.find((s) => normPath(s.cwd) === normPath(savedProj.path))
             if (firstMatch) {
@@ -201,18 +211,22 @@ export function App(): ReactElement {
   }, [refreshHealth, refreshSessions, loadSessionEvents]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeProject = useMemo(
-    () => (activeProjectId ? projects.find((p) => p.id === activeProjectId) ?? null : null),
+    () =>
+      activeProjectId && activeProjectId !== '__general__'
+        ? projects.find((p) => p.id === activeProjectId) ?? null
+        : null,
     [activeProjectId, projects]
   )
 
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return sessions.filter((s) => {
+      if (activeProjectId === '__general__' && s.cwd) return false
       if (activeProject && normPath(s.cwd) !== normPath(activeProject.path)) return false
       if (q && !s.title.toLowerCase().includes(q)) return false
       return true
     })
-  }, [sessions, activeProject, searchQuery])
+  }, [sessions, activeProjectId, activeProject, searchQuery])
 
   const selectProject = async (projId: string | null): Promise<void> => {
     if (running) return
@@ -222,6 +236,18 @@ export function App(): ReactElement {
       else localStorage.removeItem(PROJECT_STORAGE_KEY)
     } catch {
       /* ignore */
+    }
+    if (projId === '__general__') {
+      setWorkspace(null)
+      const firstGeneral = sessions.find((s) => !s.cwd)
+      if (firstGeneral) {
+        setActiveSessionId(firstGeneral.id)
+        await loadSessionEvents(firstGeneral.id)
+      } else {
+        setActiveSessionId(null)
+        setEvents([])
+      }
+      return
     }
     const proj = projId ? projects.find((p) => p.id === projId) : null
     if (proj) {
@@ -238,6 +264,10 @@ export function App(): ReactElement {
       setActiveSessionId(sessions[0].id)
       setWorkspace(sessions[0].cwd ?? null)
       await loadSessionEvents(sessions[0].id)
+    } else {
+      setActiveSessionId(null)
+      setWorkspace(null)
+      setEvents([])
     }
   }
 
@@ -286,13 +316,13 @@ export function App(): ReactElement {
   const selectSession = async (id: string): Promise<void> => {
     setActiveSessionId(id)
     const found = sessions.find((s) => s.id === id)
-    setWorkspace(found?.cwd ?? activeProject?.path ?? null)
+    setWorkspace(found?.cwd ?? null)
     await loadSessionEvents(id)
   }
 
   const createNewSession = async (): Promise<void> => {
     if (running) return
-    const targetCwd = activeProject?.path ?? workspace ?? undefined
+    const targetCwd = activeProject ? activeProject.path : undefined
     const created = await harnessClient.createSession({ cwd: targetCwd })
     setSessions((prev) => [created, ...prev])
     setActiveSessionId(created.id)
@@ -301,6 +331,26 @@ export function App(): ReactElement {
     setStreamText('')
     setLiveTools([])
     setStatusNote('')
+  }
+
+  const detachSessionFolder = async (): Promise<void> => {
+    if (running) return
+    setWorkspace(null)
+    if (activeSessionId) {
+      await harnessClient.updateSession(activeSessionId, { cwd: null })
+      await refreshSessions()
+    }
+  }
+
+  const attachFolderToCurrentSession = async (): Promise<void> => {
+    if (running) return
+    const dir = await window.altoClean.pickFolder()
+    if (!dir) return
+    setWorkspace(dir)
+    if (activeSessionId) {
+      await harnessClient.updateSession(activeSessionId, { cwd: dir })
+      await refreshSessions()
+    }
   }
 
   const deleteSession = async (id: string): Promise<void> => {
@@ -347,13 +397,18 @@ export function App(): ReactElement {
   )
 
   const sendMessage = async (text: string, attachments?: AttachmentInput[]): Promise<void> => {
-    const targetCwd = activeProject?.path ?? workspace ?? undefined
     let sid = activeSessionId
+    const targetCwd = sid
+      ? sessions.find((s) => s.id === sid)?.cwd ?? undefined
+      : activeProject
+        ? activeProject.path
+        : undefined
     if (!sid) {
       const title = text.trim() || attachments?.[0]?.name || 'محادثة جديدة'
       const created = await harnessClient.createSession({ title: title.slice(0, 60), cwd: targetCwd })
       sid = created.id
       setActiveSessionId(sid)
+      setWorkspace(targetCwd ?? null)
       setSessions((prev) => [created, ...prev])
     }
 
@@ -563,7 +618,7 @@ export function App(): ReactElement {
   }
 
   const activeSession = sessions.find((s) => s.id === activeSessionId)
-  const displayWorkspace = activeProject?.path ?? activeSession?.cwd ?? workspace
+  const displayWorkspace = activeSession ? activeSession.cwd ?? null : activeProject?.path ?? workspace
 
   const exportSessionMarkdown = (): void => {
     if (!activeSession || events.length === 0) return
@@ -600,7 +655,7 @@ export function App(): ReactElement {
         activeProjectId={activeProjectId}
         searchQuery={searchQuery}
         theme={theme}
-        version={health.version ?? '0.6.0'}
+        version={health.version ?? '0.8.1'}
         mcpCount={enabledMcpServers.length}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectProject={(id) => void selectProject(id)}
@@ -619,9 +674,35 @@ export function App(): ReactElement {
         <header className="topbar">
           <div className="topbar-title-wrap">
             <div className="topbar-title">{activeSession?.title ?? 'محادثة جديدة'}</div>
-            {displayWorkspace && (
-              <div className="topbar-sub" title={displayWorkspace}>
-                {displayWorkspace}
+            {displayWorkspace ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <div className="topbar-sub" title={displayWorkspace}>
+                  {displayWorkspace}
+                </div>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  style={{ padding: 1 }}
+                  disabled={running}
+                  onClick={() => void detachSessionFolder()}
+                  title="فصل المجلد (تحويل لمحادثة عادية)"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 11, color: 'var(--muted)' }}>محادثة عادية (بدون مجلد)</span>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  style={{ padding: 1, fontSize: 11, gap: 3, color: 'var(--teal)' }}
+                  disabled={running}
+                  onClick={() => void attachFolderToCurrentSession()}
+                  title="ربط مجلد مشروع بهذه المحادثة"
+                >
+                  <FolderPlus size={11} />
+                </button>
               </div>
             )}
           </div>

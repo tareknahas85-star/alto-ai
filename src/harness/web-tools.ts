@@ -130,6 +130,93 @@ async function readLimitedText(res: Response, maxBytes: number): Promise<string>
   return Buffer.concat(chunks).toString('utf8')
 }
 
+const SKIP_IMAGE_RE = /\.(svg|ico|gif)(\?|$)|icon|logo|flag|ambox|padlock|commons-logo|wiki-wordmark|poweredby|sprite|badge|button|pixel|spacer|1x1/i
+
+function normalizePublicImageUrl(rawSrc: string, baseUrl: string): string | null {
+  const trimmed = decodeHtmlEntities(rawSrc).trim()
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null
+  try {
+    const resolved = trimmed.startsWith('//') ? new URL(`https:${trimmed}`) : new URL(trimmed, baseUrl)
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null
+    if (isPrivateOrBlockedHost(resolved.hostname)) return null
+    resolved.searchParams.delete('utm_source')
+    resolved.searchParams.delete('utm_campaign')
+    resolved.searchParams.delete('utm_content')
+    if (SKIP_IMAGE_RE.test(resolved.pathname)) return null
+    return resolved.href
+  } catch {
+    return null
+  }
+}
+
+export function extractImageUrlsFromHtml(html: string, baseUrl: string, maxImages: number = 10): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const imgRe = /<img\b[^>]*>/gi
+  let match: RegExpExecArray | null
+  while ((match = imgRe.exec(html)) !== null && out.length < maxImages) {
+    const tag = match[0]
+    const attrMatch = tag.match(/\b(?:src|data-src)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i)
+    const rawSrc = attrMatch?.[1] ?? attrMatch?.[2] ?? attrMatch?.[3] ?? ''
+    const url = normalizePublicImageUrl(rawSrc, baseUrl)
+    if (!url || seen.has(url)) continue
+    seen.add(url)
+    out.push(url)
+  }
+  return out
+}
+
+export function parseWikipediaMediaList(
+  data: unknown,
+  maxResults: number = 8
+): Array<{ title: string; url: string }> {
+  const items = (data as { items?: unknown })?.items
+  if (!Array.isArray(items)) return []
+  const out: Array<{ title: string; url: string }> = []
+  const seen = new Set<string>()
+
+  for (const rawItem of items) {
+    if (out.length >= maxResults) break
+    const item = rawItem as {
+      type?: string
+      title?: string
+      caption?: { text?: string }
+      srcset?: Array<{ src?: string; scale?: string }>
+    }
+    if (item?.type !== 'image') continue
+    const title = typeof item.title === 'string' ? item.title.replace(/^File:/i, '').replace(/_/g, ' ').trim() : ''
+    if (title && SKIP_IMAGE_RE.test(title)) continue
+
+    const srcset = Array.isArray(item.srcset) ? item.srcset : []
+    if (srcset.length === 0) continue
+
+    // Prefer a mid/high-res thumbnail (800-1280px) or the last (largest) srcset entry
+    let chosenSrc = srcset[srcset.length - 1]?.src ?? ''
+    for (const candidate of srcset) {
+      const s = candidate?.src ?? ''
+      const widthMatch = s.match(/\/(\d+)px-/)
+      const w = widthMatch ? Number(widthMatch[1]) : 0
+      if (w >= 640 && w <= 1280) {
+        chosenSrc = s
+        break
+      }
+    }
+    const url = normalizePublicImageUrl(chosenSrc, 'https://commons.wikimedia.org')
+    if (!url || seen.has(url)) continue
+    seen.add(url)
+    out.push({ title: title || item.caption?.text?.trim() || 'image', url })
+  }
+  return out
+}
+
+function stripSearchOperators(query: string): string {
+  return query
+    .replace(/\b(?:site|filetype|ext|inurl|intitle):\S+/gi, ' ')
+    .replace(/["“”]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function registerWebTools(registry: ToolRegistry): void {
   registry.register({
     name: 'web_fetch',
@@ -190,9 +277,14 @@ export function registerWebTools(registry: ToolRegistry): void {
       const raw = await readLimitedText(res, MAX_RESPONSE_BYTES)
       if (contentType.includes('html')) {
         const { title, text } = htmlToReadableText(raw)
+        const images = extractImageUrlsFromHtml(raw, finalUrl, 10)
+        const imageBlock =
+          images.length > 0
+            ? `\n\n[Images on page]\n${images.map((u, i) => `${i + 1}. ${u}`).join('\n')}`
+            : ''
         const body = text.slice(0, maxChars)
         const truncated = text.length > maxChars ? `\n\n[... truncated at ${maxChars} chars ...]` : ''
-        return `URL: ${finalUrl}\n${title ? `Title: ${title}\n` : ''}\n${body}${truncated}`
+        return `URL: ${finalUrl}\n${title ? `Title: ${title}\n` : ''}\n${body}${truncated}${imageBlock}`
       }
       const body = raw.slice(0, maxChars)
       const truncated = raw.length > maxChars ? `\n\n[... truncated at ${maxChars} chars ...]` : ''
@@ -243,11 +335,12 @@ export function registerWebTools(registry: ToolRegistry): void {
         /* fallback to Wikipedia OpenSearch */
       }
 
-      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&limit=${maxResults}&namespace=0&format=json&search=${encodeURIComponent(query)}`
+      const cleanQuery = stripSearchOperators(query) || query
+      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&limit=${maxResults}&namespace=0&format=json&search=${encodeURIComponent(cleanQuery)}`
       const wRes = await fetch(wikiUrl, {
         method: 'GET',
         signal,
-        headers: { 'user-agent': 'AltoClean/0.4 (+desktop-agent)', accept: 'application/json' }
+        headers: { 'user-agent': 'AltoClean/0.8 (+desktop-agent)', accept: 'application/json' }
       })
       if (!wRes.ok) {
         return `No search results returned for "${query}".`
@@ -263,6 +356,110 @@ export function registerWebTools(registry: ToolRegistry): void {
         .slice(0, maxResults)
         .map((t, i) => `${i + 1}. ${t}\n   URL: ${urls[i] ?? ''}${descs[i] ? `\n   ${descs[i]}` : ''}`)
         .join('\n\n')
+    }
+  })
+
+  registry.register({
+    name: 'web_image_search',
+    description:
+      'Search for verified, direct, working public image URLs (via Wikipedia media-list & Wikimedia Commons). ALWAYS call this before putting <img> tags in HTML pages and NEVER guess or invent image URLs.',
+    category: 'web',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Subject to search photos for (e.g. "Daewoo Nubira 2000")' },
+        maxResults: { type: 'integer', description: 'Maximum images to return (1..10, default 6)' }
+      },
+      required: ['query'],
+      additionalProperties: false
+    },
+    timeoutMs: 20_000,
+    execute: async (args, ctx) => {
+      const rawQuery = String(args.query ?? '').trim()
+      const cleanQuery = stripSearchOperators(rawQuery) || rawQuery
+      if (!cleanQuery) throw new Error('query is required')
+      const maxResults = Math.min(Math.max(Number(args.maxResults ?? 6) || 6, 1), 10)
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])
+      const uaHeaders = { 'user-agent': 'AltoClean/0.8 (+desktop-agent)', accept: 'application/json' }
+
+      const hasArabic = /[\u0600-\u06FF]/.test(cleanQuery)
+      const langs = hasArabic ? ['ar', 'en'] : ['en']
+      const collected: Array<{ title: string; url: string }> = []
+      const seenUrls = new Set<string>()
+      const addImages = (list: Array<{ title: string; url: string }>): void => {
+        for (const item of list) {
+          if (collected.length >= maxResults) break
+          if (seenUrls.has(item.url)) continue
+          seenUrls.add(item.url)
+          collected.push(item)
+        }
+      }
+
+      for (const lang of langs) {
+        if (collected.length >= maxResults) break
+        try {
+          const searchUrl = `https://${lang}.wikipedia.org/w/api.php?action=opensearch&limit=3&namespace=0&format=json&search=${encodeURIComponent(cleanQuery)}`
+          const sRes = await fetch(searchUrl, { method: 'GET', signal, headers: uaHeaders })
+          if (!sRes.ok) continue
+          const sData = (await sRes.json()) as [string, string[]]
+          const titles = Array.isArray(sData?.[1]) ? sData[1].slice(0, 2) : []
+          for (const title of titles) {
+            if (collected.length >= maxResults) break
+            const slug = encodeURIComponent(title.replace(/ /g, '_'))
+            const mlUrl = `https://${lang}.wikipedia.org/api/rest_v1/page/media-list/${slug}`
+            const mlRes = await fetch(mlUrl, { method: 'GET', signal, headers: uaHeaders })
+            if (!mlRes.ok) continue
+            const mlData = await mlRes.json()
+            addImages(parseWikipediaMediaList(mlData, maxResults - collected.length))
+          }
+        } catch {
+          /* continue to next source */
+        }
+      }
+
+      if (collected.length < maxResults) {
+        try {
+          const cUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(cleanQuery)}&gsrlimit=${maxResults}&prop=imageinfo&iiprop=url|mime&iiurlwidth=960&format=json`
+          const cRes = await fetch(cUrl, { method: 'GET', signal, headers: uaHeaders })
+          if (cRes.ok) {
+            const cData = (await cRes.json()) as {
+              error?: unknown
+              query?: {
+                pages?: Record<
+                  string,
+                  { title?: string; imageinfo?: Array<{ url?: string; thumburl?: string; mime?: string }> }
+                >
+              }
+            }
+            if (!cData.error && cData.query?.pages) {
+              const extras: Array<{ title: string; url: string }> = []
+              for (const page of Object.values(cData.query.pages)) {
+                const ii = page.imageinfo?.[0]
+                if (!ii || !/^image\/(jpeg|png|webp)$/i.test(ii.mime ?? '')) continue
+                const url = normalizePublicImageUrl(ii.thumburl ?? ii.url ?? '', 'https://commons.wikimedia.org')
+                if (!url) continue
+                extras.push({
+                  title: (page.title ?? 'image').replace(/^File:/i, '').replace(/_/g, ' ').trim(),
+                  url
+                })
+              }
+              addImages(extras)
+            }
+          }
+        } catch {
+          /* Commons search can be rate-limited/busy; keep collected images */
+        }
+      }
+
+      if (collected.length === 0) {
+        return `No verified images found for "${cleanQuery}". Try a simpler English subject name (e.g. brand + model).`
+      }
+
+      return [
+        ...collected.map((img, i) => `${i + 1}. ${img.title}\n   URL: ${img.url}`),
+        '',
+        'Use ONLY these exact verified URLs in <img src="..." referrerpolicy="no-referrer"> — never guess or invent image URLs.'
+      ].join('\n')
     }
   })
 }

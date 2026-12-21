@@ -1,4 +1,4 @@
-import { Brain, Folder, FolderPlus, Layers, MessageSquarePlus, Moon, Plug, Search, Settings, Sun, Trash2 } from 'lucide-react'
+import { Brain, Folder, FolderPlus, Layers, MessageSquare, MessageSquarePlus, Moon, Plug, Search, Settings, Sun, Trash2 } from 'lucide-react'
 import type { ReactElement } from 'react'
 import type { ProjectRecord, SessionMeta, ThemeMode } from '../types'
 
@@ -78,12 +78,20 @@ export function Sidebar({
         </div>
         <div className="projects-list">
           <div
+            className={`project-item ${activeProjectId === '__general__' ? 'active' : ''}`}
+            onClick={() => onSelectProject('__general__')}
+            title="محادثات عادية بدون ربط بمجلد مشروع"
+          >
+            <MessageSquare size={13} style={{ flexShrink: 0, color: 'var(--gold)' }} />
+            <span className="project-name">محادثات عادية (بدون مجلد)</span>
+          </div>
+          <div
             className={`project-item ${activeProjectId === null ? 'active' : ''}`}
             onClick={() => onSelectProject(null)}
-            title="عرض جميع الجلسات"
+            title="عرض جميع المحادثات"
           >
             <Layers size={13} style={{ flexShrink: 0 }} />
-            <span className="project-name">كل المشاريع</span>
+            <span className="project-name">كل المحادثات</span>
           </div>
           {projects.map((p) => (
             <div

@@ -22,9 +22,11 @@ import {
 } from '../src/harness/orchestrator'
 import { isSafeReadOnlyShellCommand, PermissionGate } from '../src/harness/permissions'
 import {
+  extractImageUrlsFromHtml,
   htmlToReadableText,
   isPrivateOrBlockedHost,
   parseDuckDuckGoHtml,
+  parseWikipediaMediaList,
   registerWebTools
 } from '../src/harness/web-tools'
 import {
@@ -1678,5 +1680,113 @@ test('v0.8.0: CheckpointManager + AgentLoop diff & undo restores edited files an
     assert.equal(existsSync(newFile), false)
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.8.1: voice stripDataPrefix handles data:audio/webm;codecs=opus;base64,... cleanly', async () => {
+  let sentMime = ''
+  let sentData = ''
+  const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+      contents?: Array<{ parts?: Array<{ inline_data?: { mime_type: string; data: string } }> }>
+    }
+    const inline = parsed.contents?.[0]?.parts?.find((p) => p.inline_data)?.inline_data
+    sentMime = inline?.mime_type ?? ''
+    sentData = inline?.data ?? ''
+    return new Response(
+      JSON.stringify({ candidates: [{ content: { parts: [{ text: 'اختبار الصوت نجح' }] } }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )
+  }) as typeof fetch
+
+  const rawPayload = Buffer.from('opus-webm-sample-bytes').toString('base64')
+  const res = await transcribeWithGoogleOrFallback({
+    audioBase64: `data:audio/webm;codecs=opus;base64,${rawPayload}`,
+    mimeType: 'audio/webm;codecs=opus',
+    profiles: [
+      {
+        id: 'gem-v',
+        label: 'Gemini',
+        preset: 'gemini',
+        baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: 'AIzaTestKey456',
+        model: 'gemini-2.5-flash',
+        enabled: true
+      }
+    ],
+    fetchImpl: fakeFetch
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.text, 'اختبار الصوت نجح')
+  assert.equal(sentMime, 'audio/webm')
+  assert.equal(sentData, rawPayload)
+  assert.ok(!sentData.startsWith('data:'))
+})
+
+test('v0.8.1: web_image_search parses Wikipedia media-list & web_fetch extracts HTML image URLs', async () => {
+  const sampleMediaList = {
+    items: [
+      {
+        type: 'image',
+        title: 'File:Commons-logo.svg',
+        srcset: [{ src: '//upload.wikimedia.org/commons/Commons-logo.svg' }]
+      },
+      {
+        type: 'image',
+        title: 'File:1999_Daewoo_Nubira_SE.jpg',
+        srcset: [
+          { src: '//thumb.wikimedia.org/500px-Nubira.jpg?utm_source=en.wikipedia.org' },
+          { src: '//thumb.wikimedia.org/1024px-Nubira.jpg?utm_source=en.wikipedia.org' }
+        ]
+      }
+    ]
+  }
+  const parsed = parseWikipediaMediaList(sampleMediaList, 5)
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].url, 'https://thumb.wikimedia.org/1024px-Nubira.jpg')
+  assert.ok(parsed[0].title.includes('Daewoo Nubira'))
+
+  const html = `<html><body><img src="/assets/hero.jpg"><img data-src="https://cdn.example.com/photo.png"><img src="/icon-logo.png"><img src="data:image/png;base64,abc"></body></html>`
+  const extracted = extractImageUrlsFromHtml(html, 'https://example.com/cars/nubira', 10)
+  assert.deepEqual(extracted, ['https://example.com/assets/hero.jpg', 'https://cdn.example.com/photo.png'])
+
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const u = String(input)
+    if (u.includes('api.php?action=opensearch')) {
+      return new Response(JSON.stringify(['Daewoo Nubira', ['Daewoo Nubira'], [''], ['https://en.wikipedia.org/wiki/Daewoo_Nubira']]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }
+    if (u.includes('/page/media-list/')) {
+      return new Response(JSON.stringify(sampleMediaList), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }
+    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })
+  }) as typeof fetch
+
+  try {
+    const reg = new ToolRegistry()
+    registerWebTools(reg)
+    const imgRes = await reg.execute('web_image_search', { query: 'Daewoo Nubira 2000', maxResults: 4 }, {
+      sessionId: 's1',
+      callId: 'c1'
+    })
+    assert.equal(imgRes.isError, false)
+    assert.ok(imgRes.content.includes('https://thumb.wikimedia.org/1024px-Nubira.jpg'))
+    assert.ok(imgRes.content.includes('referrerpolicy="no-referrer"'))
+
+    const fetchRes = await reg.execute('web_fetch', { url: 'https://example.com/cars/nubira' }, {
+      sessionId: 's1',
+      callId: 'c2'
+    })
+    assert.equal(fetchRes.isError, false)
+    assert.ok(fetchRes.content.includes('[Images on page]'))
+    assert.ok(fetchRes.content.includes('https://example.com/assets/hero.jpg'))
+  } finally {
+    globalThis.fetch = origFetch
   }
 })

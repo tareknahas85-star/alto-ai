@@ -20,9 +20,14 @@ const MAX_AUDIO_BASE64_LEN = 14_000_000
 
 function stripDataPrefix(raw: string): { base64: string; inferredMime?: string } {
   const trimmed = raw.trim()
-  const m = trimmed.match(/^data:([^;]+);base64,(.+)$/s)
-  if (m) return { inferredMime: m[1].trim(), base64: m[2].trim() }
-  return { base64: trimmed }
+  const m = trimmed.match(/^data:([^;,]+)(?:;[^,]*)?;base64,(.+)$/is)
+  if (m) {
+    return {
+      inferredMime: m[1].trim(),
+      base64: m[2].replace(/\s+/g, '')
+    }
+  }
+  return { base64: trimmed.replace(/\s+/g, '') }
 }
 
 export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput): Promise<VoiceTranscribeResult> {

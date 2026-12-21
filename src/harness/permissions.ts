@@ -28,6 +28,7 @@ const READ_ONLY_TOOLS = new Set([
   'fs_search',
   'web_search',
   'web_fetch',
+  'web_image_search',
   'memory_list',
   'memory_save',
   'memory_delete'

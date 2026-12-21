@@ -146,7 +146,7 @@ export class ToolRegistry {
     return [...this.defs.values()]
   }
 
-  selectForTask(maxTools: number = 16): ToolDefinition[] {
+  selectForTask(maxTools: number = 18): ToolDefinition[] {
     return this.listAll().slice(0, maxTools)
   }
 
