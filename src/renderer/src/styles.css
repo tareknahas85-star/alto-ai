@@ -1231,3 +1231,97 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--inline-code-text);
 }
+
+/* ================= Connectors Gallery (v1.0.0) ================= */
+.connector-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.15s ease;
+}
+.connector-card.connector-connected {
+  border-color: rgba(0, 180, 216, 0.55);
+}
+.connector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.connector-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+.connector-icon.cat-workspace {
+  background: rgba(241, 90, 36, 0.14);
+  color: var(--primary);
+  border-color: rgba(241, 90, 36, 0.35);
+}
+.connector-icon.cat-dev {
+  background: rgba(0, 180, 216, 0.14);
+  color: var(--teal);
+  border-color: rgba(0, 180, 216, 0.35);
+}
+.connector-icon.cat-browser {
+  background: rgba(244, 162, 97, 0.16);
+  color: var(--gold);
+  border-color: rgba(244, 162, 97, 0.38);
+}
+.connector-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+}
+.connector-badge.badge-ok,
+.connector-badge.badge-runtime-ok {
+  color: var(--ok);
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.08);
+}
+.connector-badge.badge-in-chat {
+  color: var(--teal);
+  border-color: rgba(0, 180, 216, 0.4);
+  background: rgba(0, 180, 216, 0.1);
+}
+.connector-badge.badge-ready {
+  color: var(--gold);
+  border-color: rgba(244, 162, 97, 0.35);
+  background: rgba(244, 162, 97, 0.09);
+}
+.connector-badge.badge-err {
+  color: var(--danger);
+  border-color: rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.09);
+}
+.connector-warn {
+  font-size: 11.5px;
+  color: var(--danger);
+  background: rgba(248, 113, 113, 0.08);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.connector-note {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.5;
+  padding-top: 2px;
+  border-top: 1px dashed var(--border);
+}

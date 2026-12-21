@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { killProcessTree } from './builtin-tools'
 import type { JsonSchemaProperty, ToolDefinition, ToolParameterSchema } from './tools'
@@ -13,6 +14,7 @@ export interface McpServerConfig {
   env?: Record<string, string>
   cwd?: string
   enabled: boolean
+  preferredTools?: string[]
 }
 
 export interface McpServerSaveInput extends Omit<McpServerConfig, 'env'> {
@@ -46,6 +48,24 @@ const WINDOWS_CMD_SHIMS = new Set(['npx', 'npm', 'pnpm', 'yarn', 'uvx'])
 function sanitizeNameSegment(raw: string): string {
   const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '')
   return cleaned.slice(0, 32) || 'srv'
+}
+
+export function prioritizeTools(tools: McpDiscoveredTool[], preferred?: string[]): McpDiscoveredTool[] {
+  if (!preferred || preferred.length === 0) return tools
+  const byName = new Map(tools.map((t) => [t.name, t]))
+  const chosen = new Set<string>()
+  const out: McpDiscoveredTool[] = []
+  for (const name of preferred) {
+    const t = byName.get(name)
+    if (t && !chosen.has(t.name)) {
+      chosen.add(t.name)
+      out.push(t)
+    }
+  }
+  for (const t of tools) {
+    if (!chosen.has(t.name)) out.push(t)
+  }
+  return out
 }
 
 export function normalizeInputSchema(raw: unknown): ToolParameterSchema {
@@ -185,7 +205,10 @@ class McpStdioConnection {
     const useShell = process.platform === 'win32' && WINDOWS_CMD_SHIMS.has(baseName)
 
     const env = { ...process.env, ...(this.cfg.env ?? {}) }
-    const child = spawn(cmd, this.cfg.args, {
+    const spawnArgs = useShell
+      ? this.cfg.args.map((a) => (/\s/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
+      : this.cfg.args
+    const child = spawn(cmd, spawnArgs, {
       cwd: this.cfg.cwd?.trim() || undefined,
       env,
       windowsHide: true,
@@ -223,13 +246,13 @@ class McpStdioConnection {
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'alto-clean', version: '0.5.0' }
+        clientInfo: { name: 'alto-clean', version: '1.0.0' }
       },
-      20_000
+      60_000
     )
     this.notify('notifications/initialized', {})
 
-    const listRes = (await this.request('tools/list', {}, 15_000)) as {
+    const listRes = (await this.request('tools/list', {}, 20_000)) as {
       tools?: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown }>
     }
     const rawTools = Array.isArray(listRes?.tools) ? listRes.tools : []
@@ -249,15 +272,15 @@ class McpStdioConnection {
     return discovered
   }
 
-  async callTool(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+  async callTool(toolName: string, args: Record<string, unknown>, signal?: AbortSignal, saveDir?: string): Promise<string> {
     const res = (await this.request(
       'tools/call',
       { name: toolName, arguments: args },
-      30_000,
+      60_000,
       signal
     )) as {
       isError?: boolean
-      content?: Array<{ type?: string; text?: string; mimeType?: string; resource?: { uri?: string; text?: string } }>
+      content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string; resource?: { uri?: string; text?: string } }>
     }
     const parts: string[] = []
     if (Array.isArray(res?.content)) {
@@ -265,8 +288,25 @@ class McpStdioConnection {
         if (!item || typeof item !== 'object') continue
         if (item.type === 'text' && typeof item.text === 'string') parts.push(item.text)
         else if (item.type === 'resource' && item.resource?.text) parts.push(item.resource.text)
-        else if (item.type === 'image') parts.push(`[image: ${item.mimeType ?? 'image/*'}]`)
-        else parts.push(JSON.stringify(item))
+        else if (item.type === 'image') {
+          if (typeof item.data === 'string' && item.data.trim()) {
+            try {
+              const targetRoot = saveDir?.trim() || os.tmpdir()
+              const dir = path.join(targetRoot, '.alto-screenshots')
+              fs.mkdirSync(dir, { recursive: true })
+              const mime = (item.mimeType ?? '').toLowerCase()
+              const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png'
+              const fileName = `mcp-${sanitizeNameSegment(toolName)}-${Date.now()}-${randomUUID().slice(0, 6)}.${ext}`
+              const outPath = path.join(dir, fileName)
+              fs.writeFileSync(outPath, Buffer.from(item.data.trim(), 'base64'))
+              parts.push(`[Screenshot saved: ${outPath}]`)
+            } catch {
+              parts.push(`[image: ${item.mimeType ?? 'image/*'}]`)
+            }
+          } else {
+            parts.push(`[image: ${item.mimeType ?? 'image/*'}]`)
+          }
+        } else parts.push(JSON.stringify(item))
       }
     }
     const output = parts.join('\n').trim() || JSON.stringify(res ?? {})
@@ -339,7 +379,10 @@ export class McpManager {
           args: Array.isArray(s.args) ? s.args.map(String) : [],
           env: s.env && typeof s.env === 'object' ? { ...s.env } : undefined,
           cwd: typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : undefined,
-          enabled: s.enabled !== false
+          enabled: s.enabled !== false,
+          ...(Array.isArray(s.preferredTools) && s.preferredTools.length > 0
+            ? { preferredTools: s.preferredTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0) }
+            : {})
         }))
     } catch {
       this.configs = []
@@ -383,6 +426,9 @@ export class McpManager {
           : inp.keepExistingEnv !== false
             ? prev?.env
             : undefined
+      const preferredTools = Array.isArray(inp.preferredTools)
+        ? inp.preferredTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : prev?.preferredTools
       nextConfigs.push({
         id,
         name: (inp.name || id).trim().slice(0, 60),
@@ -390,7 +436,8 @@ export class McpManager {
         args: Array.isArray(inp.args) ? inp.args.map((a) => String(a).trim()).filter(Boolean) : [],
         ...(mergedEnv && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
         ...(typeof inp.cwd === 'string' && inp.cwd.trim() ? { cwd: inp.cwd.trim() } : {}),
-        enabled: inp.enabled !== false
+        enabled: inp.enabled !== false,
+        ...(preferredTools && preferredTools.length > 0 ? { preferredTools } : {})
       })
     }
 
@@ -412,6 +459,58 @@ export class McpManager {
     this.configs = nextConfigs
     writeAtomicJson(this.configPath, { servers: this.configs })
     return this.listServers()
+  }
+
+  async upsertServer(inp: McpServerSaveInput): Promise<McpServerStatus> {
+    if (!inp || typeof inp.id !== 'string' || !inp.id.trim()) {
+      throw new Error('MCP server id is required.')
+    }
+    const id = inp.id.trim()
+    const prev = this.configs.find((c) => c.id === id)
+    const mergedEnv =
+      inp.env && Object.keys(inp.env).length > 0
+        ? inp.keepExistingEnv !== false && prev?.env
+          ? { ...prev.env, ...inp.env }
+          : { ...inp.env }
+        : inp.keepExistingEnv !== false
+          ? prev?.env
+          : undefined
+    const preferredTools = Array.isArray(inp.preferredTools)
+      ? inp.preferredTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+      : prev?.preferredTools
+    const nextCfg: McpServerConfig = {
+      id,
+      name: (inp.name || id).trim().slice(0, 60),
+      command: (inp.command || '').trim(),
+      args: Array.isArray(inp.args) ? inp.args.map((a) => String(a).trim()).filter(Boolean) : [],
+      ...(mergedEnv && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+      ...(typeof inp.cwd === 'string' && inp.cwd.trim() ? { cwd: inp.cwd.trim() } : {}),
+      enabled: inp.enabled !== false,
+      ...(preferredTools && preferredTools.length > 0 ? { preferredTools } : {})
+    }
+    if (prev) {
+      const changed =
+        !nextCfg.enabled ||
+        nextCfg.command !== prev.command ||
+        nextCfg.cwd !== prev.cwd ||
+        JSON.stringify(nextCfg.args) !== JSON.stringify(prev.args) ||
+        JSON.stringify(nextCfg.env ?? {}) !== JSON.stringify(prev.env ?? {})
+      if (changed) await this.disconnectServer(id)
+      this.configs = this.configs.map((c) => (c.id === id ? nextCfg : c))
+    } else {
+      this.configs = [...this.configs, nextCfg]
+    }
+    writeAtomicJson(this.configPath, { servers: this.configs })
+    return this.toStatus(nextCfg)
+  }
+
+  async removeServer(id: string): Promise<boolean> {
+    const idx = this.configs.findIndex((c) => c.id === id)
+    if (idx < 0) return false
+    await this.disconnectServer(id)
+    this.configs = this.configs.filter((c) => c.id !== id)
+    writeAtomicJson(this.configPath, { servers: this.configs })
+    return true
   }
 
   async connectServer(id: string): Promise<McpServerStatus> {
@@ -452,7 +551,7 @@ export class McpManager {
     opts: { maxPerServer?: number; maxTotal?: number } = {}
   ): Promise<ToolDefinition[]> {
     const maxPerServer = opts.maxPerServer ?? 12
-    const maxTotal = opts.maxTotal ?? 16
+    const maxTotal = opts.maxTotal ?? 24
     const tools: ToolDefinition[] = []
     const uniqueIds = [...new Set(serverIds.map((s) => s.trim()).filter(Boolean))]
 
@@ -464,15 +563,15 @@ export class McpManager {
       const rt = this.runtimes.get(id)
       if (status.status !== 'connected' || !rt?.conn) continue
       const conn = rt.conn
-      for (const discovered of rt.tools.slice(0, maxPerServer)) {
+      for (const discovered of prioritizeTools(rt.tools, cfg.preferredTools).slice(0, maxPerServer)) {
         if (tools.length >= maxTotal) break
         tools.push({
           name: discovered.fullName,
           description: `[MCP:${cfg.name}] ${discovered.description}`,
           category: 'mcp',
           parameters: discovered.inputSchema,
-          timeoutMs: 30_000,
-          execute: async (args, ctx) => conn.callTool(discovered.name, args, ctx.signal)
+          timeoutMs: 60_000,
+          execute: async (args, ctx) => conn.callTool(discovered.name, args, ctx.signal, ctx.cwd)
         })
       }
     }

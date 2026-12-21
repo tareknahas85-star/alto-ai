@@ -7,6 +7,7 @@ import { AgentLoop, type HarnessEvent } from './agent-loop'
 import { CheckpointManager } from './checkpoints'
 import { createVirtualCliProfiles, detectCliStatuses, launchCliLogin, type CliEngineKind } from './cli-providers'
 import type { LoopAttachment } from './compaction'
+import { configureConnector, listConnectorStatuses, removeConnector, type ConnectorConfigureInput } from './connectors'
 import { HarnessError } from './errors'
 import { McpManager, type McpServerSaveInput } from './mcp'
 import { MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
@@ -268,7 +269,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.9.3' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.0.0' })
       return
     }
 
@@ -618,6 +619,34 @@ export class HarnessServer {
       if (method === 'POST' && mcpDisconnectMatch) {
         const server = await this.mcp.disconnectServer(decodeURIComponent(mcpDisconnectMatch[1]))
         sendJson(req, res, server ? 200 : 404, { ok: Boolean(server), server })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/connectors') {
+        sendJson(req, res, 200, { connectors: listConnectorStatuses(this.mcp) })
+        return
+      }
+
+      const connectorConfigMatch = pathname.match(/^\/v1\/connectors\/([^/]+)\/configure$/)
+      if (method === 'POST' && connectorConfigMatch) {
+        const id = decodeURIComponent(connectorConfigMatch[1])
+        const body = await readJsonBody(req)
+        const input: ConnectorConfigureInput = {
+          env: body.env && typeof body.env === 'object' && !Array.isArray(body.env) ? (body.env as Record<string, string>) : undefined,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          autoConnect: typeof body.autoConnect === 'boolean' ? body.autoConnect : undefined,
+          useGhCli: body.useGhCli === true
+        }
+        const result = await configureConnector(this.mcp, id, input)
+        sendJson(req, res, 200, result)
+        return
+      }
+
+      const connectorDeleteMatch = pathname.match(/^\/v1\/connectors\/([^/]+)$/)
+      if (method === 'DELETE' && connectorDeleteMatch) {
+        const id = decodeURIComponent(connectorDeleteMatch[1])
+        const result = await removeConnector(this.mcp, id)
+        sendJson(req, res, result.ok ? 200 : 404, result)
         return
       }
 

@@ -712,6 +712,32 @@ export function App(): ReactElement {
     })
   }
 
+  const enableSessionMcp = (serverId: string): void => {
+    setSelectedMcpIds((prev) => {
+      if (prev.includes(serverId)) return prev
+      const next = [...prev, serverId]
+      try {
+        localStorage.setItem(MCP_SELECTION_KEY, JSON.stringify(next))
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }
+
+  const disableSessionMcp = (serverId: string): void => {
+    setSelectedMcpIds((prev) => {
+      if (!prev.includes(serverId)) return prev
+      const next = prev.filter((id) => id !== serverId)
+      try {
+        localStorage.setItem(MCP_SELECTION_KEY, JSON.stringify(next))
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }
+
   const activeSession = sessions.find((s) => s.id === activeSessionId)
   const displayWorkspace = activeSession ? activeSession.cwd ?? null : activeProject?.path ?? workspace
 
@@ -751,7 +777,7 @@ export function App(): ReactElement {
         activeProjectId={activeProjectId}
         searchQuery={searchQuery}
         theme={theme}
-        version={health.version ?? '0.9.3'}
+        version={health.version ?? '1.0.0'}
         mcpCount={enabledMcpServers.length}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectProject={(id) => void selectProject(id)}
@@ -838,15 +864,15 @@ export function App(): ReactElement {
                   style={{ cursor: 'pointer', gap: 5 }}
                   disabled={activeRunState.running}
                   onClick={() => setMcpPopoverOpen((v) => !v)}
-                  title="خوادم MCP المفعّلة (تُحفظ تلقائياً)"
+                  title="الموصلات وخوادم MCP المفعّلة (تُحفظ تلقائياً)"
                 >
                   <Plug size={12} />
-                  MCP ({activeMcpIds.length})
+                  الموصلات ({activeMcpIds.length})
                 </button>
                 {mcpPopoverOpen && (
                   <div className="mcp-popover">
                     <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 4 }}>
-                      خوادم MCP المفعّلة (تُحفظ تلقائياً):
+                      الموصلات وخوادم MCP المفعّلة (تُحفظ تلقائياً):
                     </div>
                     {enabledMcpServers.map((srv) => (
                       <label key={srv.id} className="mcp-popover-item">
@@ -923,6 +949,9 @@ export function App(): ReactElement {
       {mcpOpen && (
         <McpModal
           initial={mcpServers}
+          activeMcpIds={activeMcpIds}
+          onEnableMcpId={enableSessionMcp}
+          onDisableMcpId={disableSessionMcp}
           onUpdated={(next) => setMcpServers(next)}
           onClose={() => {
             setMcpOpen(false)

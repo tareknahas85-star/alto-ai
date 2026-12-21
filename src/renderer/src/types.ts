@@ -320,6 +320,45 @@ export interface McpServerInput {
   keepExistingEnv?: boolean
   cwd?: string
   enabled: boolean
+  preferredTools?: string[]
+}
+
+export interface ConnectorFieldSpec {
+  key: string
+  label: string
+  placeholder: string
+  secret?: boolean
+  required: boolean
+}
+
+export interface ConnectorStatus {
+  id: string
+  name: string
+  tagline: string
+  category: 'workspace' | 'dev' | 'browser'
+  runtimeBinary: string
+  runtimeInstalled: boolean
+  runtimeInstallHint: string
+  setupUrl?: string
+  setupUrlLabel?: string
+  supportsGhCliImport?: boolean
+  ghLoggedIn?: boolean
+  fields: ConnectorFieldSpec[]
+  notes: string
+  installed: boolean
+  enabled: boolean
+  status: 'disconnected' | 'connecting' | 'connected' | 'error'
+  toolCount: number
+  tools: Array<{ name: string; fullName: string; description: string }>
+  configuredKeys: string[]
+  error?: string
+}
+
+export interface ConnectorConfigureInput {
+  env?: Record<string, string>
+  enabled?: boolean
+  autoConnect?: boolean
+  useGhCli?: boolean
 }
 
 declare global {

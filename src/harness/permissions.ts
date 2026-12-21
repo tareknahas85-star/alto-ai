@@ -131,7 +131,7 @@ export class PermissionGate {
       const inner = toolName.split('__').slice(2).join('__') || toolName
       if (
         mode === 'smart' &&
-        /^(get|list|read|search|find|query|describe|show|fetch|inspect|status|ping|echo)/i.test(inner)
+        /^(get|list|read|search|find|query|describe|show|fetch|inspect|status|ping|echo|start_google_auth|browser_navigate|browser_navigate_back|browser_snapshot|browser_take_screenshot|browser_wait_for|browser_tabs|browser_console_messages|browser_network_requests|browser_close)/i.test(inner)
       ) {
         return { needed: false, risk: 'medium', summary: '', details: '' }
       }

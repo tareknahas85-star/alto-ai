@@ -9,8 +9,9 @@ import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../sr
 import { buildSimpleDiff, CheckpointManager } from '../src/harness/checkpoints'
 import { detectCliStatuses } from '../src/harness/cli-providers'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
+import { configureConnector, listConnectorStatuses, removeConnector } from '../src/harness/connectors'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
-import { McpManager } from '../src/harness/mcp'
+import { McpManager, prioritizeTools, type McpDiscoveredTool } from '../src/harness/mcp'
 import { MemoryStore, projectKeyOf, registerMemoryTools } from '../src/harness/memory'
 import { ProjectStore } from '../src/harness/projects'
 import { transcribeWithGoogleOrFallback } from '../src/harness/voice'
@@ -2053,4 +2054,207 @@ test('v0.9.1: orchestrator honors stickyWinnerKey, excludes unrequested CLI prof
   // Must stay sticky on the previous winning healthy model
   assert.equal(dec.provider, 'p_nv')
   assert.equal(dec.model, 'qwen/qwen4-35b-a3b')
+})
+
+test('v1.0.0: connectors catalog lists all 3 presets, validates inputs, supports GitHub CLI import, and never leaks secrets', async () => {
+  const root = tmp('alto-connectors-')
+  try {
+    const mcp = new McpManager(path.join(root, 'mcp-servers.json'))
+    const initial = listConnectorStatuses(mcp, {
+      checkBinary: (bin) => bin === 'npx' || bin === 'uvx',
+      checkGhLoggedIn: () => true
+    })
+    assert.equal(initial.length, 3)
+    assert.deepEqual(
+      initial.map((c) => c.id),
+      ['connector_google_workspace', 'connector_github', 'connector_playwright']
+    )
+    assert.equal(initial[1].ghLoggedIn, true)
+    assert.equal(initial[0].runtimeInstalled, true)
+    assert.equal(initial[2].fields.length, 0)
+
+    // Unknown connector id rejected
+    await assert.rejects(() => configureConnector(mcp, 'connector_unknown', { autoConnect: false }), /Unknown connector/)
+
+    // Missing required field rejected
+    await assert.rejects(
+      () => configureConnector(mcp, 'connector_github', { autoConnect: false }),
+      /Personal Access Token/
+    )
+
+    // Missing gh token rejected cleanly
+    await assert.rejects(
+      () =>
+        configureConnector(
+          mcp,
+          'connector_github',
+          { useGhCli: true, autoConnect: false },
+          { importGhToken: () => null }
+        ),
+      /GitHub CLI/
+    )
+
+    // Explicit gh import succeeds and never exposes secret value
+    const secretVal = 'gho_SUPER_SECRET_TEST_TOKEN_987654'
+    const res = await configureConnector(
+      mcp,
+      'connector_github',
+      { useGhCli: true, autoConnect: false },
+      {
+        importGhToken: () => secretVal,
+        checkBinary: () => true,
+        checkGhLoggedIn: () => true
+      }
+    )
+    assert.equal(res.connector.installed, true)
+    assert.equal(res.connector.enabled, true)
+    assert.deepEqual(res.connector.configuredKeys, ['GITHUB_PERSONAL_ACCESS_TOKEN'])
+    assert.ok(!JSON.stringify(res).includes(secretVal), 'Secret token leaked in connector response!')
+
+    // Re-configuring without re-entering token keeps existing saved key
+    const res2 = await configureConnector(
+      mcp,
+      'connector_github',
+      { autoConnect: false },
+      { checkBinary: () => true, checkGhLoggedIn: () => true }
+    )
+    assert.deepEqual(res2.connector.configuredKeys, ['GITHUB_PERSONAL_ACCESS_TOKEN'])
+
+    // Remove cleanly
+    const removed = await removeConnector(mcp, 'connector_github')
+    assert.equal(removed.ok, true)
+    assert.equal(removed.servers.length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.0.0: prioritizeTools orders preferredTools first and respects per-server cap', () => {
+  const mk = (name: string): McpDiscoveredTool => ({
+    name,
+    fullName: `mcp__srv__${name}`,
+    description: name,
+    inputSchema: { type: 'object', properties: {} }
+  })
+  const all = [
+    mk('alpha_tool'),
+    mk('beta_tool'),
+    mk('zeta_keep'),
+    mk('gamma_tool'),
+    mk('omega_keep')
+  ]
+  const ordered = prioritizeTools(all, ['omega_keep', 'zeta_keep', 'missing_tool'])
+  assert.deepEqual(
+    ordered.slice(0, 3).map((t) => t.name),
+    ['omega_keep', 'zeta_keep', 'alpha_tool']
+  )
+  assert.equal(ordered.length, all.length)
+})
+
+test('v1.0.0: McpStdioConnection saves returned base64 image content to .alto-screenshots and returns saved path', async () => {
+  const root = tmp('alto-mcp-img-')
+  const workDir = path.join(root, 'workspace')
+  const serverScript = path.join(root, 'fake-img-mcp.cjs')
+  const onePxPng =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  writeFileSync(
+    serverScript,
+    `
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'fake', version: '1.0' } } }) + '\\n');
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'browser_take_screenshot', description: 'shot', inputSchema: { type: 'object', properties: {} } }] } }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'captured' }, { type: 'image', mimeType: 'image/png', data: '${onePxPng}' }] } }) + '\\n');
+  }
+});
+`,
+    'utf8'
+  )
+
+  const mcp = new McpManager(path.join(root, 'mcp-servers.json'))
+  try {
+    await mcp.upsertServer({
+      id: 'srv_img',
+      name: 'Img Fake',
+      command: process.execPath,
+      args: [serverScript],
+      enabled: true
+    })
+    const tools = await mcp.getToolsForSession(['srv_img'])
+    assert.equal(tools.length, 1)
+    assert.equal(tools[0].timeoutMs, 60_000)
+    const out = await tools[0].execute({}, { sessionId: 's1', callId: 'c1', cwd: workDir })
+    assert.ok(out.includes('captured'))
+    const match = out.match(/\[Screenshot saved: ([^\]]+)\]/)
+    assert.ok(match, `Expected screenshot saved message, got: ${out}`)
+    const savedPath = match[1]
+    assert.ok(savedPath.includes('.alto-screenshots'))
+    assert.ok(existsSync(savedPath))
+    const bytes = readFileSync(savedPath)
+    assert.equal(bytes.subarray(0, 4).toString('hex'), '89504e47')
+  } finally {
+    await mcp.disconnectAll()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELETE) + smart permissions', async () => {
+  const root = tmp('alto-srv-conn-')
+  const sessionsRoot = path.join(root, 'sessions')
+  const srv = new HarnessServer({ sessionsRoot, token: 'test-token-100' })
+  const info = await srv.start()
+  const headers = { authorization: `Bearer ${info.token}`, 'content-type': 'application/json' }
+  try {
+    const hRes = await fetch(`${info.url}/health`)
+    const hJson = (await hRes.json()) as { version: string }
+    assert.equal(hJson.version, '1.0.0')
+
+    const listRes = await fetch(`${info.url}/v1/connectors`, { headers })
+    assert.equal(listRes.status, 200)
+    const listJson = (await listRes.json()) as { connectors: Array<{ id: string }> }
+    assert.equal(listJson.connectors.length, 3)
+
+    const secret = 'ghp_FAKE_SECRET_123456'
+    const cfgRes = await fetch(`${info.url}/v1/connectors/connector_github/configure`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ env: { GITHUB_PERSONAL_ACCESS_TOKEN: secret }, autoConnect: false })
+    })
+    assert.equal(cfgRes.status, 200)
+    const cfgText = await cfgRes.text()
+    assert.ok(!cfgText.includes(secret), 'Secret leaked from /v1/connectors configure route!')
+    const cfgJson = JSON.parse(cfgText) as { connector: { installed: boolean; configuredKeys: string[] } }
+    assert.equal(cfgJson.connector.installed, true)
+    assert.deepEqual(cfgJson.connector.configuredKeys, ['GITHUB_PERSONAL_ACCESS_TOKEN'])
+
+    const delRes = await fetch(`${info.url}/v1/connectors/connector_github`, {
+      method: 'DELETE',
+      headers
+    })
+    assert.equal(delRes.status, 200)
+
+    const delAgain = await fetch(`${info.url}/v1/connectors/connector_github`, {
+      method: 'DELETE',
+      headers
+    })
+    assert.equal(delAgain.status, 404)
+
+    // Smart permissions: safe navigation/screenshot/oauth-start allowed; write/click gated
+    const gate = new PermissionGate()
+    assert.equal(gate.requiresApproval('smart', 's1', 'mcp__connector_playwright__browser_navigate', { url: 'https://example.com' }).needed, false)
+    assert.equal(gate.requiresApproval('smart', 's1', 'mcp__connector_playwright__browser_take_screenshot', {}).needed, false)
+    assert.equal(gate.requiresApproval('smart', 's1', 'mcp__connector_google_workspace__start_google_auth', {}).needed, false)
+    assert.equal(gate.requiresApproval('smart', 's1', 'mcp__connector_playwright__browser_click', { ref: 'e1' }).needed, true)
+    assert.equal(gate.requiresApproval('smart', 's1', 'mcp__connector_github__create_issue', { title: 'x' }).needed, true)
+    assert.equal(gate.requiresApproval('smart', 's1', 'mcp__connector_google_workspace__send_gmail_message', { to: 'a@b.com' }).needed, true)
+  } finally {
+    await srv.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
 })

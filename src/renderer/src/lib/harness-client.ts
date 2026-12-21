@@ -2,6 +2,8 @@ import type {
   ApprovalDecision,
   AttachmentInput,
   CliEngineStatus,
+  ConnectorConfigureInput,
+  ConnectorStatus,
   EffortLevel,
   HarnessEvent,
   McpServerInput,
@@ -318,6 +320,43 @@ class HarnessClient {
       { method: 'POST' }
     )
     return status === 200 ? data.server ?? null : null
+  }
+
+  async listConnectors(): Promise<ConnectorStatus[]> {
+    const { status, data } = await this.req<{ connectors?: ConnectorStatus[] }>('/v1/connectors')
+    return status === 200 && Array.isArray(data.connectors) ? data.connectors : []
+  }
+
+  async configureConnector(
+    id: string,
+    input: ConnectorConfigureInput
+  ): Promise<{ connector: ConnectorStatus; servers: McpServerStatus[] }> {
+    const { status, data } = await this.req<{
+      connector?: ConnectorStatus
+      servers?: McpServerStatus[]
+      error?: string
+    }>(`/v1/connectors/${encodeURIComponent(id)}/configure`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+    if (status !== 200 || !data.connector) {
+      throw new Error(data.error ?? `فشل تهيئة الموصل (${status})`)
+    }
+    return {
+      connector: data.connector,
+      servers: Array.isArray(data.servers) ? data.servers : []
+    }
+  }
+
+  async removeConnector(id: string): Promise<{ ok: boolean; servers: McpServerStatus[] }> {
+    const { status, data } = await this.req<{ ok?: boolean; servers?: McpServerStatus[] }>(
+      `/v1/connectors/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    )
+    return {
+      ok: status === 200 && data.ok === true,
+      servers: Array.isArray(data.servers) ? data.servers : []
+    }
   }
 
   async listMemory(cwd?: string): Promise<MemoryContextView> {

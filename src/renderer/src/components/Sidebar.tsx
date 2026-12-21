@@ -173,9 +173,9 @@ export function Sidebar({
             <Brain size={16} />
             <span>الذاكرة</span>
           </button>
-          <button type="button" className="sidebar-action-btn" onClick={onOpenMcp} title="خوادم MCP">
+          <button type="button" className="sidebar-action-btn" onClick={onOpenMcp} title="الموصلات وخوادم MCP">
             <Plug size={16} />
-            <span>MCP{mcpCount > 0 ? ` (${mcpCount})` : ''}</span>
+            <span>الموصلات{mcpCount > 0 ? ` (${mcpCount})` : ''}</span>
           </button>
           <button type="button" className="sidebar-action-btn" onClick={onOpenSettings} title="المزوّدون والحسابات">
             <Settings size={16} />
