@@ -155,7 +155,7 @@ export function registerCoreTools(registry: ToolRegistry): void {
 
   registry.register({
     name: 'fs_write',
-    description: 'Atomically write UTF-8 text to a file (temp -> fsync -> rename) inside the workspace.',
+    description: 'Atomically write UTF-8 text to a file (auto-creates missing parent directories; no need to call fs_mkdir first).',
     category: 'fs',
     parameters: {
       type: 'object',

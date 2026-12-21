@@ -56,7 +56,7 @@ export function classifyTask(userText: string, hasAttachments: boolean = false):
 }
 
 export const BAD_MODEL_RE =
-  /gemma-3-(1|4|12)b|computer-use|imagen|veo|aqa|bison|gecko|learnlm|deep-research|native-audio|live-preview|robotics|-exp\b|experimental|embed|guard|rerank|whisper|tts|diffusion/i
+  /gemma-3-(1|4|12)b|computer-use|transcribe|imagen|veo|aqa|bison|gecko|learnlm|deep-research|native-audio|live-preview|robotics|-exp\b|experimental|embed|guard|rerank|whisper|tts|diffusion/i
 
 const CODING_STRONG_RE =
   /coder|claude-sonnet|claude-opus|gpt-5|gpt-4\.1|qwen-?3\.8-max|qwen3-coder|qwen4|deepseek-v4|deepseek-v3|deepseek-chat|kimi-k3|kimi-k2|gemini-3\.5-flash(?!-lite)|gemini-3\.5-pro|gemini-2\.5-pro|glm-5|mistral-large|llama-3\.3-70b/i

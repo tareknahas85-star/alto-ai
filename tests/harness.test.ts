@@ -1835,6 +1835,7 @@ test('v0.9.0: Gemini filter strips computer-use/imagen/veo/exp & classifyError m
         data: [
           { id: 'models/gemini-2.5-flash' },
           { id: 'models/gemini-2.5-computer-use-preview-10-2025' },
+          { id: 'models/gemini-transcribe-1' },
           { id: 'models/gemini-2.0-flash-exp' },
           { id: 'models/imagen-3.0-generate-002' },
           { id: 'models/gemini-2.5-pro' }
