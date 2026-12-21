@@ -217,6 +217,15 @@ export class AgentLoop {
   private readonly onEvent?: (sessionId: string, ev: HarnessEvent) => void
   private readonly activeControllers = new Map<string, AbortController>()
   private readonly inboxes = new Map<string, string[]>()
+  private readonly lastWinnerBySession = new Map<string, string>()
+
+  getLastWinner(sessionId: string): string | undefined {
+    return this.lastWinnerBySession.get(sessionId)
+  }
+
+  clearLastWinner(sessionId: string): void {
+    this.lastWinnerBySession.delete(sessionId)
+  }
 
   constructor(opts: AgentLoopOptions) {
     this.sessions = opts.sessions
@@ -472,6 +481,7 @@ export class AgentLoop {
         })
 
         if (response.toolCalls.length === 0) {
+          this.lastWinnerBySession.set(sessionId, `${lastProvider}:${lastModel}`)
           const changes = this.checkpoints?.getSummary(sessionId, turnId)
           this.sessions.append(sessionId, {
             type: 'turn/completed',

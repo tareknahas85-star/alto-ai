@@ -306,6 +306,11 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                       {!eng.installed ? 'غير مثبّت' : eng.loggedInHint ? 'متصل' : 'يحتاج دخول'}
                     </span>
                   </div>
+                  {eng.kind === 'gemini' && (
+                    <div style={{ fontSize: 10.5, color: 'var(--muted)', lineHeight: 1.4 }}>
+                      للمشاريع المؤسسية فقط — للحساب الشخصي استخدم مفتاح Gemini API المجاني بالأسفل.
+                    </div>
+                  )}
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
                       type="button"

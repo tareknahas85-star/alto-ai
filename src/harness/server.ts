@@ -268,7 +268,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.9.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.9.1' })
       return
     }
 
@@ -312,6 +312,7 @@ export class HarnessServer {
         }
         if (method === 'DELETE') {
           this.loop.abortSession(sessionId)
+          this.loop.clearLastWinner(sessionId)
           this.permissions.clearSession(sessionId)
           const ok = this.sessions.deleteSession(sessionId)
           sendJson(req, res, ok ? 200 : 404, { ok })
@@ -424,6 +425,7 @@ export class HarnessServer {
             preferredModelId: mode === 'manual' ? preferredModelId : undefined,
             orchestratorProviderId: mode === 'auto' ? orchestratorProviderId : undefined,
             orchestratorModelId: mode === 'auto' ? orchestratorModelId : undefined,
+            stickyWinnerKey: this.loop.getLastWinner(sessionId),
             mode,
             userText,
             hasAttachments: attachments.length > 0,

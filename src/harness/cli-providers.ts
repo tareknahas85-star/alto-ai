@@ -149,8 +149,9 @@ export function detectCliStatuses(): CliEngineStatus[] {
 }
 
 export function createVirtualCliProfiles(): ConfiguredProviderProfile[] {
+  const hasGcpProject = Boolean(process.env.GOOGLE_CLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT_ID)
   return detectCliStatuses()
-    .filter((s) => s.installed && s.loggedInHint)
+    .filter((s) => s.installed && s.loggedInHint && (s.kind !== 'gemini' || hasGcpProject))
     .map((s) => ({
       id: `__cli_${s.kind}__`,
       label: s.label,

@@ -1953,3 +1953,103 @@ test('v0.9.0: GET /v1/models/catalog returns grouped usable models without leaki
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('v0.9.1: ProviderRouter fails over immediately on 429/TIMEOUT when fallback exists & cools down TIMEOUT immediately', async () => {
+  let fakeNow = 100_000
+  let slowCalls = 0
+  let fastCalls = 0
+  const router = new ProviderRouter({ now: () => fakeNow })
+
+  const slowCand = {
+    providerId: 'slow',
+    model: 'slow-m',
+    adapter: mockAdapter('slow', async () => {
+      slowCalls += 1
+      throw new HarnessError('TIMEOUT', 'Request timed out', { retryable: true })
+    })
+  }
+  const fastCand = {
+    providerId: 'fast',
+    model: 'fast-m',
+    adapter: mockAdapter('fast', async () => {
+      fastCalls += 1
+      return { text: 'quick-ok', toolCalls: [], model: 'fast-m', provider: 'fast' }
+    })
+  }
+
+  const r1 = await router.complete([slowCand, fastCand], { messages: [] })
+  assert.equal(r1.text, 'quick-ok')
+  // Zero retries on TIMEOUT when fallback exists!
+  assert.equal(slowCalls, 1)
+  assert.equal(fastCalls, 1)
+
+  const slowHealth = router.getHealth().find((h) => h.key === 'slow:slow-m')
+  assert.ok(slowHealth?.blockedUntil && slowHealth.blockedUntil > fakeNow)
+
+  // Next call immediately skips cooled-down slowCand
+  const r2 = await router.complete([slowCand, fastCand], { messages: [] })
+  assert.equal(r2.text, 'quick-ok')
+  assert.equal(slowCalls, 1)
+  assert.equal(fastCalls, 2)
+})
+
+test('v0.9.1: orchestrator honors stickyWinnerKey, excludes unrequested CLI profiles from auto, and never stalls on slow poolCache', async () => {
+  const slowCache = new ModelPoolCache({
+    fetcher: async () => {
+      await new Promise((r) => setTimeout(r, 4000))
+      return { ok: true, models: ['late-model'] }
+    }
+  })
+  const router = new ProviderRouter()
+  const profiles = [
+    {
+      id: '__cli_claude__',
+      label: 'Claude CLI',
+      preset: 'cli_claude' as const,
+      baseURL: 'local-cli',
+      apiKey: '',
+      model: 'opus',
+      enabled: true,
+      autoPool: false
+    },
+    {
+      id: 'p_gem',
+      label: 'Gemini',
+      preset: 'gemini' as const,
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      apiKey: 'k1',
+      model: 'gemini-3.5-flash-lite',
+      enabled: true,
+      autoPool: true
+    },
+    {
+      id: 'p_nv',
+      label: 'NVIDIA',
+      preset: 'nvidia' as const,
+      baseURL: 'https://integrate.api.nvidia.com/v1',
+      apiKey: 'k2',
+      model: 'qwen/qwen4-35b-a3b',
+      enabled: true,
+      autoPool: false
+    }
+  ]
+
+  const started = Date.now()
+  const dec = await resolveOrchestratedRoute({
+    profiles,
+    stickyWinnerKey: 'p_nv:qwen/qwen4-35b-a3b',
+    mode: 'auto',
+    userText: 'ابني لي دالة سريعة',
+    poolCache: slowCache,
+    router
+  })
+  const elapsed = Date.now() - started
+
+  // Must NOT stall for 4000ms (capped at ~2500ms)
+  assert.ok(elapsed < 3400, `Expected capped pool lookup, took ${elapsed}ms`)
+  // Must exclude unrequested CLI from auto routing
+  assert.ok(!dec.candidates.some((c) => c.providerId === '__cli_claude__'))
+  // Must stay sticky on the previous winning healthy model
+  assert.equal(dec.provider, 'p_nv')
+  assert.equal(dec.model, 'qwen/qwen4-35b-a3b')
+})

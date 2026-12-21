@@ -131,6 +131,13 @@ export class ModelPoolCache {
     return `${p.id}:${p.baseURL.trim().replace(/\/+$/, '')}:${p.preset}`
   }
 
+  getCachedEntries(profile: ConfiguredProviderProfile): ProviderModelEntry[] | null {
+    const cached = this.cache.get(this.keyOf(profile))
+    if (!cached) return null
+    if (this.now() - cached.updatedAt >= this.ttlMs) return null
+    return cached.entries
+  }
+
   async getEntries(profile: ConfiguredProviderProfile, forceRefresh: boolean = false): Promise<ProviderModelEntry[]> {
     const key = this.keyOf(profile)
     const cached = this.cache.get(key)
@@ -197,6 +204,7 @@ export async function resolveOrchestratedRoute(opts: {
   preferredModelId?: string
   orchestratorProviderId?: string
   orchestratorModelId?: string
+  stickyWinnerKey?: string
   mode: RoutingMode
   userText: string
   hasAttachments?: boolean
@@ -309,8 +317,51 @@ export async function resolveOrchestratedRoute(opts: {
   const seen = new Set<string>()
   let orderCounter = 0
 
-  for (let pIdx = 0; pIdx < usable.length; pIdx++) {
-    const p = usable[pIdx]
+  const healthBonusOf = (providerId: string, model: string): number => {
+    const key = `${providerId}:${model}`
+    const h = healthMap.get(key)
+    let bonus = 0
+    if (h?.lastOkAt && now - h.lastOkAt < 10 * 60_000) {
+      bonus += 12
+      if (h.lastLatencyMs !== undefined) {
+        if (h.lastLatencyMs < 8_000) bonus += 6
+        else if (h.lastLatencyMs > 20_000) bonus -= 10
+      }
+    }
+    if (opts.stickyWinnerKey && key === opts.stickyWinnerKey && isHealthy(providerId, model)) {
+      bonus += 35
+    }
+    return bonus
+  }
+
+  // Exclude CLI profiles from automatic routing unless explicitly chosen by the user.
+  const autoProfiles = usable.filter((p) => !p.preset.startsWith('cli_') || p.id === opts.orchestratorProviderId)
+  const poolCandidates = autoProfiles.filter((p) => p.autoPool)
+  const entriesByProfileId = new Map<string, ProviderModelEntry[]>()
+  const coldProfiles: ConfiguredProviderProfile[] = []
+  for (const p of poolCandidates) {
+    const cached = opts.poolCache.getCachedEntries(p)
+    if (cached) entriesByProfileId.set(p.id, cached)
+    else coldProfiles.push(p)
+  }
+  if (coldProfiles.length > 0) {
+    const fetchAll = Promise.all(
+      coldProfiles.map(async (p) => {
+        const res = await opts.poolCache.getEntries(p).catch(() => [])
+        entriesByProfileId.set(p.id, res)
+      })
+    )
+    let timeoutId: ReturnType<typeof setTimeout> | undefined
+    const cap = new Promise<void>((resolve) => {
+      timeoutId = setTimeout(resolve, 2_500)
+      timeoutId.unref?.()
+    })
+    await Promise.race([fetchAll, cap])
+    if (timeoutId) clearTimeout(timeoutId)
+  }
+
+  for (let pIdx = 0; pIdx < autoProfiles.length; pIdx++) {
+    const p = autoProfiles[pIdx]
     const adapter = createAdapterForProfile(p)
     const roleBonus =
       p.role === intent ? 40 : !p.role || p.role === 'auto' ? 0 : -35
@@ -329,7 +380,7 @@ export async function resolveOrchestratedRoute(opts: {
       expanded.push({
         candidate: { providerId: p.id, providerLabel: p.label, model: explicitMatch, adapter },
         healthy: isHealthy(p.id, explicitMatch),
-        score: roleBonus + baseScore + orchBonus + 10,
+        score: roleBonus + baseScore + orchBonus + healthBonusOf(p.id, explicitMatch) + 10,
         order: orderCounter++
       })
     }
@@ -349,13 +400,13 @@ export async function resolveOrchestratedRoute(opts: {
       expanded.push({
         candidate: { providerId: p.id, providerLabel: p.label, model: primaryModel, adapter },
         healthy: isHealthy(p.id, primaryModel),
-        score: roleBonus + baseScore + orchBonus + 4,
+        score: roleBonus + baseScore + orchBonus + healthBonusOf(p.id, primaryModel) + 18,
         order: orderCounter++
       })
     }
 
     if (p.autoPool) {
-      const entries = await opts.poolCache.getEntries(p)
+      const entries = entriesByProfileId.get(p.id) ?? []
       const freeOnly = entries.filter((e) => e.isFree)
       const pool = freeOnly.length > 0 ? freeOnly : entries
       const filtered = pool.filter((e) => {
@@ -379,7 +430,7 @@ export async function resolveOrchestratedRoute(opts: {
         expanded.push({
           candidate: { providerId: p.id, providerLabel: p.label, model: entry.id, adapter },
           healthy: isHealthy(p.id, entry.id),
-          score: roleBonus + scoreModelForIntent(entry.id, p.preset, intent, entry.supportsTools),
+          score: roleBonus + scoreModelForIntent(entry.id, p.preset, intent, entry.supportsTools) + healthBonusOf(p.id, entry.id),
           order: orderCounter++
         })
       }

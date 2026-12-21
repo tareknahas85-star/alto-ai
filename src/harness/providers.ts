@@ -506,6 +506,7 @@ export interface ProviderHealthEntry {
   lastErrorCode?: LlmErrorCode
   lastErrorMessage?: string
   lastOkAt?: number
+  lastLatencyMs?: number
 }
 
 export type RouterEvent =
@@ -561,8 +562,14 @@ export class ProviderRouter {
     this.health.clear()
   }
 
-  private recordOk(key: string): void {
-    this.health.set(key, { key, consecutiveFailures: 0, blockedUntil: undefined, lastOkAt: this.now() })
+  private recordOk(key: string, latencyMs?: number): void {
+    this.health.set(key, {
+      key,
+      consecutiveFailures: 0,
+      blockedUntil: undefined,
+      lastOkAt: this.now(),
+      ...(latencyMs !== undefined ? { lastLatencyMs: latencyMs } : {})
+    })
   }
 
   private recordFailure(key: string, err: HarnessError): void {
@@ -573,7 +580,9 @@ export class ProviderRouter {
     if (err.code === 'AUTH' || err.code === 'BILLING') {
       blockedUntil = this.now() + 5 * 60 * 1000
     } else if (err.code === 'RATE_LIMIT') {
-      blockedUntil = this.now() + (err.retryAfterMs && err.retryAfterMs > 0 ? err.retryAfterMs : 15_000)
+      blockedUntil = this.now() + (err.retryAfterMs && err.retryAfterMs > 0 ? err.retryAfterMs : 60_000)
+    } else if (err.code === 'TIMEOUT') {
+      blockedUntil = this.now() + 2 * 60 * 1000
     } else if (err.code === 'SERVER' && DEGRADED_SERVER_RE.test(err.message)) {
       blockedUntil = this.now() + 5 * 60 * 1000
     } else if (consecutiveFailures >= 2 && err.retryable) {
@@ -586,7 +595,8 @@ export class ProviderRouter {
       blockedUntil,
       lastErrorCode: err.code,
       lastErrorMessage: err.message.slice(0, 240),
-      lastOkAt: prev?.lastOkAt
+      lastOkAt: prev?.lastOkAt,
+      lastLatencyMs: prev?.lastLatencyMs
     })
   }
 
@@ -630,11 +640,29 @@ export class ProviderRouter {
       if (attempted >= this.maxChainLength) break
       attempted += 1
 
+      const hasFallback =
+        attempted < this.maxChainLength &&
+        candidates.slice(i + 1).some((c) => {
+          const ne = this.health.get(this.keyOf(c))
+          return !(ne?.blockedUntil && ne.blockedUntil > this.now())
+        })
+      const effectivePolicy =
+        this.retryPolicy ??
+        (hasFallback
+          ? {
+              maxRetries: 1,
+              initialDelayMs: 300,
+              maxDelayMs: 1_000,
+              retryableCodes: ['EMPTY_RESPONSE', 'TRANSPORT'] as readonly LlmErrorCode[]
+            }
+          : undefined)
+
+      const callStart = this.now()
       try {
         const res = await withRetry(
           async () => candidate.adapter.complete({ ...req, model: candidate.model }, opts.signal),
           {
-            policy: this.retryPolicy,
+            policy: effectivePolicy,
             provider: candidate.providerId,
             signal: opts.signal,
             random: this.random,
@@ -643,7 +671,7 @@ export class ProviderRouter {
             }
           }
         )
-        this.recordOk(key)
+        this.recordOk(key, Math.max(0, this.now() - callStart))
         return res
       } catch (err) {
         const classified = classifyError(err, candidate.providerId)
@@ -1081,6 +1109,14 @@ export async function listProviderModels(
     const entries = dedupeCapEntries(parsed)
     return { ok: true, models: entries.map((e) => e.id), entries, latencyMs: Date.now() - started }
   } catch (err) {
+    if (profile.preset === 'nvidia') {
+      return {
+        ok: true,
+        models: [...NVIDIA_PREFERRED],
+        entries: NVIDIA_PREFERRED.map((id) => ({ id, isFree: true })),
+        latencyMs: Date.now() - started
+      }
+    }
     return {
       ok: false,
       models: [],
