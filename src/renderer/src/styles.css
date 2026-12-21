@@ -650,3 +650,49 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: var(--bg); 
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* Lazy MCP topbar popover & discovered tools */
+.mcp-popover-wrap { position: relative; }
+.mcp-active-chip {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: rgba(56, 189, 248, 0.12);
+}
+.mcp-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 210px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 40;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+.mcp-popover-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.mcp-tools-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 4px;
+}
+.mcp-tool-chip {
+  font-family: Consolas, 'Cascadia Code', monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #0b1220;
+  border: 1px solid var(--border);
+  color: #bae6fd;
+}

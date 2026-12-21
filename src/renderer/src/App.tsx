@@ -1,12 +1,14 @@
-import { RefreshCw } from 'lucide-react'
+import { Plug, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { ChatView, type LiveToolCard } from './components/ChatView'
+import { McpModal } from './components/McpModal'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { harnessClient } from './lib/harness-client'
 import type {
   ApprovalDecision,
   AttachmentInput,
+  McpServerStatus,
   PendingApproval,
   PermissionMode,
   PublicProviderState,
@@ -46,6 +48,10 @@ export function App(): ReactElement {
   const [events, setEvents] = useState<SessionEvent[]>([])
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [mcpOpen, setMcpOpen] = useState(false)
+  const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false)
+  const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([])
+  const [sessionMcpIds, setSessionMcpIds] = useState<Record<string, string[]>>({})
   const [routingMode, setRoutingMode] = useState<RoutingMode>(loadSavedMode)
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(loadSavedPermMode)
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null)
@@ -94,7 +100,11 @@ export function App(): ReactElement {
         ok = await refreshHealth()
       }
       if (ok && alive) {
-        const list = await refreshSessions()
+        const [list, mcpList] = await Promise.all([
+          refreshSessions(),
+          harnessClient.listMcpServers().catch(() => [])
+        ])
+        if (alive) setMcpServers(mcpList)
         if (list.length > 0 && alive) {
           setActiveSessionId(list[0].id)
           setWorkspace(list[0].cwd ?? null)
@@ -275,7 +285,8 @@ export function App(): ReactElement {
         cwd: workspace ?? undefined,
         attachments,
         mode: routingMode,
-        permissionMode
+        permissionMode,
+        mcpServerIds: activeSessionId ? sessionMcpIds[activeSessionId] : sessionMcpIds.__draft__
       })
     } catch {
       /* turn/failed or turn/aborted is already persisted in JSONL */
@@ -363,6 +374,20 @@ export function App(): ReactElement {
     }
   }
 
+  const activeMcpKey = activeSessionId ?? '__draft__'
+  const activeMcpIds = (sessionMcpIds[activeMcpKey] ?? []).filter((id) =>
+    mcpServers.some((s) => s.id === id && s.enabled)
+  )
+  const enabledMcpServers = mcpServers.filter((s) => s.enabled)
+
+  const toggleSessionMcp = (serverId: string): void => {
+    setSessionMcpIds((prev) => {
+      const cur = prev[activeMcpKey] ?? []
+      const next = cur.includes(serverId) ? cur.filter((id) => id !== serverId) : [...cur, serverId]
+      return { ...prev, [activeMcpKey]: next }
+    })
+  }
+
   const enabledProfiles = providers.profiles.filter((p) => p.enabled && (p.model.trim() || p.autoPool))
   const activeSession = sessions.find((s) => s.id === activeSessionId)
 
@@ -377,6 +402,8 @@ export function App(): ReactElement {
         onDelete={(id) => void deleteSession(id)}
         onPickFolder={() => void pickFolder()}
         onClearFolder={() => void clearFolder()}
+        mcpCount={enabledMcpServers.length}
+        onOpenMcp={() => setMcpOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -405,6 +432,41 @@ export function App(): ReactElement {
               <option value="strict">🔒 موافقة صارمة</option>
               <option value="auto">⚡ سماح تلقائي</option>
             </select>
+            {enabledMcpServers.length > 0 && (
+              <div className="mcp-popover-wrap">
+                <button
+                  type="button"
+                  className={`chip ${activeMcpIds.length > 0 ? 'mcp-active-chip' : ''}`}
+                  style={{ cursor: 'pointer', gap: 5 }}
+                  disabled={running}
+                  onClick={() => setMcpPopoverOpen((v) => !v)}
+                  title="تفعيل خوادم MCP لهذه الجلسة فقط"
+                >
+                  <Plug size={12} />
+                  MCP ({activeMcpIds.length})
+                </button>
+                {mcpPopoverOpen && (
+                  <div className="mcp-popover">
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 4 }}>
+                      تفعيل لهذه الجلسة فقط:
+                    </div>
+                    {enabledMcpServers.map((srv) => (
+                      <label key={srv.id} className="mcp-popover-item">
+                        <input
+                          type="checkbox"
+                          checked={activeMcpIds.includes(srv.id)}
+                          onChange={() => toggleSessionMcp(srv.id)}
+                        />
+                        <span>{srv.name}</span>
+                        {srv.status === 'connected' && (
+                          <span style={{ color: 'var(--ok)', fontSize: 10 }}>({srv.toolCount})</span>
+                        )}
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {enabledProfiles.length > 0 && (
               <div className="mode-group" title="وضع التوجيه">
                 <button
@@ -482,6 +544,7 @@ export function App(): ReactElement {
           liveTools={liveTools}
           statusNote={statusNote}
           pendingApproval={pendingApproval}
+          activeMcpCount={activeMcpIds.length}
           hasProvider={hasProvider}
           onSend={(t, atts) => void sendMessage(t, atts)}
           onInbox={sendInbox}
@@ -496,6 +559,17 @@ export function App(): ReactElement {
           initial={providers}
           onSaved={(next) => setProviders(next)}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {mcpOpen && (
+        <McpModal
+          initial={mcpServers}
+          onUpdated={(next) => setMcpServers(next)}
+          onClose={() => {
+            setMcpOpen(false)
+            void harnessClient.listMcpServers().then(setMcpServers).catch(() => {})
+          }}
         />
       )}
     </div>

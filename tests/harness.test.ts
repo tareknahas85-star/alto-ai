@@ -8,6 +8,7 @@ import { AgentLoop, sanitizeModelText, type HarnessEvent } from '../src/harness/
 import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../src/harness/builtin-tools'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
+import { McpManager } from '../src/harness/mcp'
 import {
   classifyTask,
   ModelPoolCache,
@@ -1269,6 +1270,158 @@ test('v0.4.1: sanitizeModelText strips DSML blocks, broken DSML plan is skipped,
     })
     assert.equal(sawExecPlanHandoff, true)
     assert.equal(sawPlanAsAssistant, false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.5.0: McpManager lazy stdio JSON-RPC initialize, tools/list, tools/call, cap, env mask, and disconnect', async () => {
+  const root = tmp('ac-mcp-')
+  const serverScript = path.join(root, 'mock-mcp.mjs')
+  const configPath = path.join(root, 'mcp-servers.json')
+
+  writeFileSync(
+    serverScript,
+    `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'mock', version: '1.0.0' } } }) + '\\n');
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [
+          { name: 'ping', description: 'Ping mock MCP', inputSchema: { type: 'object', properties: { msg: { type: 'string' } }, required: ['msg'] } },
+          { name: 'extra_one', description: 'Extra 1', inputSchema: { type: 'object', properties: {} } },
+          { name: 'extra_two', description: 'Extra 2', inputSchema: { type: 'object', properties: {} } }
+        ]
+      }
+    }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    const val = msg.params?.arguments?.msg ?? '';
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { content: [{ type: 'text', text: 'PONG:' + val + ':' + (process.env.SECRET_MCP_TOKEN || '') }] }
+    }) + '\\n');
+  }
+});
+`,
+    'utf8'
+  )
+
+  const mcp = new McpManager(configPath)
+  try {
+    const saved = await mcp.saveServers([
+      {
+        id: 'mock',
+        name: 'Mock MCP',
+        command: process.execPath,
+        args: [serverScript],
+        env: { SECRET_MCP_TOKEN: 'ultra-secret-value' },
+        enabled: true
+      }
+    ])
+    // Lazy: does NOT connect on save
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].status, 'disconnected')
+    assert.deepEqual(saved[0].envKeys, ['SECRET_MCP_TOKEN'])
+    assert.ok(!JSON.stringify(saved).includes('ultra-secret-value'))
+
+    // Lazy connect + maxPerServer cap = 2
+    const tools = await mcp.getToolsForSession(['mock'], { maxPerServer: 2, maxTotal: 4 })
+    assert.equal(tools.length, 2)
+    assert.equal(tools[0].name, 'mcp__mock__ping')
+
+    const registry = new ToolRegistry()
+    const res = await registry.execute('mcp__mock__ping', JSON.stringify({ msg: 'hello' }), {
+      sessionId: 's1',
+      callId: 'c1',
+      extraTools: tools
+    })
+    assert.equal(res.isError, false)
+    assert.equal(res.content, 'PONG:hello:ultra-secret-value')
+
+    const listed = mcp.listServers()
+    assert.equal(listed[0].status, 'connected')
+    assert.equal(listed[0].toolCount, 3)
+
+    await mcp.disconnectAll()
+    assert.equal(mcp.listServers()[0].status, 'disconnected')
+  } finally {
+    await mcp.disconnectAll()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.5.0: AgentLoop executes session-scoped MCP extraTools with PermissionGate and isolates turns', async () => {
+  const root = tmp('ac-mcp-loop-')
+  try {
+    const sessions = new SessionStore(root)
+    const tools = new ToolRegistry()
+    registerCoreTools(tools)
+    const router = new ProviderRouter()
+    const gate = new PermissionGate()
+    const s = sessions.createSession({ title: 'mcp-loop' })
+
+    // Smart permission policy: read-only MCP allowed, mutating MCP requires approval
+    assert.equal(gate.requiresApproval('smart', s.id, 'mcp__demo__get_info', {}).needed, false)
+    assert.equal(gate.requiresApproval('smart', s.id, 'mcp__demo__delete_item', { id: '1' }).needed, true)
+    assert.equal(gate.requiresApproval('strict', s.id, 'mcp__demo__get_info', {}).needed, true)
+
+    const mcpTool = {
+      name: 'mcp__demo__get_info',
+      description: 'Read info',
+      category: 'mcp' as const,
+      parameters: { type: 'object' as const, properties: {} },
+      execute: async () => 'INFO_OK'
+    }
+
+    let step = 0
+    let turn2ToolNames: string[] = []
+    const adapter = mockAdapter('a', async (req) => {
+      step += 1
+      if (step === 1) {
+        assert.ok(req.tools?.some((t) => t.name === 'mcp__demo__get_info'))
+        return {
+          text: '',
+          toolCalls: [{ id: 'c_m1', name: 'mcp__demo__get_info', arguments: '{}' }],
+          model: 'm1',
+          provider: 'a'
+        }
+      }
+      if (step === 2) {
+        const tr = [...req.messages].reverse().find((m) => m.role === 'tool')
+        assert.ok(tr && tr.role === 'tool' && tr.content === 'INFO_OK')
+        return { text: 'mcp done', toolCalls: [], model: 'm1', provider: 'a' }
+      }
+      turn2ToolNames = (req.tools ?? []).map((t) => t.name)
+      return { text: 'isolated turn', toolCalls: [], model: 'm1', provider: 'a' }
+    })
+
+    const loop = new AgentLoop({ sessions, tools, router, permissions: gate })
+    const r1 = await loop.runTurn({
+      sessionId: s.id,
+      userText: 'use mcp',
+      permissionMode: 'smart',
+      extraTools: [mcpTool],
+      candidates: [{ providerId: 'a', model: 'm1', adapter }]
+    })
+    assert.equal(r1.text, 'mcp done')
+
+    // Subsequent turn WITHOUT extraTools must NOT expose MCP tool
+    const r2 = await loop.runTurn({
+      sessionId: s.id,
+      userText: 'no mcp now',
+      permissionMode: 'smart',
+      candidates: [{ providerId: 'a', model: 'm1', adapter }]
+    })
+    assert.equal(r2.text, 'isolated turn')
+    assert.ok(!turn2ToolNames.includes('mcp__demo__get_info'))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

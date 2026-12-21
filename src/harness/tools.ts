@@ -96,7 +96,7 @@ export interface ToolExecutionContext {
 export interface ToolDefinition {
   name: string
   description: string
-  category: 'core' | 'fs' | 'shell' | 'web'
+  category: 'core' | 'fs' | 'shell' | 'web' | 'mcp'
   parameters: ToolParameterSchema
   timeoutMs?: number
   execute: (args: Record<string, unknown>, ctx: ToolExecutionContext) => Promise<string>
@@ -128,6 +128,7 @@ export interface ExecuteToolOptions {
   spillDir?: string
   maxInlineChars?: number
   abortGraceMs?: number
+  extraTools?: ToolDefinition[]
 }
 
 export class ToolRegistry {
@@ -166,9 +167,9 @@ export class ToolRegistry {
     opts: ExecuteToolOptions
   ): Promise<ToolExecutionResult> {
     const started = Date.now()
-    const def = this.defs.get(name)
+    const def = this.defs.get(name) ?? opts.extraTools?.find((t) => t.name === name)
     if (!def) {
-      const available = [...this.defs.keys()].join(', ') || '(none)'
+      const available = [...this.defs.keys(), ...(opts.extraTools ?? []).map((t) => t.name)].join(', ') || '(none)'
       return {
         content: `Error: unknown tool "${name}". Available tools: ${available}`,
         isError: true,

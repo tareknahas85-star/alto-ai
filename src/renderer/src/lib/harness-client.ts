@@ -2,6 +2,8 @@ import type {
   ApprovalDecision,
   AttachmentInput,
   HarnessEvent,
+  McpServerInput,
+  McpServerStatus,
   PermissionMode,
   ProviderModelsResult,
   ProviderPreset,
@@ -187,6 +189,7 @@ class HarnessClient {
       attachments?: AttachmentInput[]
       mode?: RoutingMode
       permissionMode?: PermissionMode
+      mcpServerIds?: string[]
     }
   ): Promise<{ turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }> {
     const { status, data } = await this.req<{
@@ -274,6 +277,35 @@ class HarnessClient {
       { method: 'POST', body: JSON.stringify({ decision }) }
     )
     return status === 200 && data.ok === true
+  }
+
+  async listMcpServers(): Promise<McpServerStatus[]> {
+    const { status, data } = await this.req<{ servers?: McpServerStatus[] }>('/v1/mcp/servers')
+    return status === 200 && Array.isArray(data.servers) ? data.servers : []
+  }
+
+  async saveMcpServers(servers: McpServerInput[]): Promise<McpServerStatus[]> {
+    const { status, data } = await this.req<{ servers?: McpServerStatus[] }>('/v1/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify({ servers })
+    })
+    return status === 200 && Array.isArray(data.servers) ? data.servers : []
+  }
+
+  async connectMcpServer(id: string): Promise<McpServerStatus | null> {
+    const { status, data } = await this.req<{ server?: McpServerStatus }>(
+      `/v1/mcp/servers/${encodeURIComponent(id)}/connect`,
+      { method: 'POST' }
+    )
+    return status === 200 ? data.server ?? null : null
+  }
+
+  async disconnectMcpServer(id: string): Promise<McpServerStatus | null> {
+    const { status, data } = await this.req<{ server?: McpServerStatus }>(
+      `/v1/mcp/servers/${encodeURIComponent(id)}/disconnect`,
+      { method: 'POST' }
+    )
+    return status === 200 ? data.server ?? null : null
   }
 
   async listTools(): Promise<Array<{ name: string; description: string; category: string }>> {

@@ -1,4 +1,4 @@
-import { FolderOpen, MessageSquarePlus, Settings, Trash2 } from 'lucide-react'
+import { FolderOpen, MessageSquarePlus, Plug, Settings, Trash2 } from 'lucide-react'
 import type { ReactElement } from 'react'
 import type { SessionMeta } from '../types'
 
@@ -11,6 +11,8 @@ interface SidebarProps {
   onDelete: (id: string) => void
   onPickFolder: () => void
   onClearFolder: () => void
+  mcpCount: number
+  onOpenMcp: () => void
   onOpenSettings: () => void
 }
 
@@ -23,13 +25,15 @@ export function Sidebar({
   onDelete,
   onPickFolder,
   onClearFolder,
+  mcpCount,
+  onOpenMcp,
   onOpenSettings
 }: SidebarProps): ReactElement {
   return (
     <aside className="sidebar">
       <div className="brand">
         <span>Alto Clean</span>
-        <span className="brand-sub">v0.4.1</span>
+        <span className="brand-sub">v0.5.0</span>
       </div>
 
       <button className="btn btn-primary" onClick={onNew}>
@@ -84,6 +88,11 @@ export function Sidebar({
             اختيار مجلد مشروع
           </button>
         </div>
+
+        <button className="btn" onClick={onOpenMcp}>
+          <Plug size={15} />
+          خوادم MCP{mcpCount > 0 ? ` (${mcpCount})` : ''}
+        </button>
 
         <button className="btn" onClick={onOpenSettings}>
           <Settings size={15} />

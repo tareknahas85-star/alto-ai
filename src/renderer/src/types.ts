@@ -202,6 +202,31 @@ export interface ProviderModelsResult {
   error?: string
 }
 
+export interface McpServerStatus {
+  id: string
+  name: string
+  command: string
+  args: string[]
+  cwd?: string
+  enabled: boolean
+  envKeys: string[]
+  status: 'disconnected' | 'connecting' | 'connected' | 'error'
+  toolCount: number
+  tools: Array<{ name: string; fullName: string; description: string }>
+  error?: string
+}
+
+export interface McpServerInput {
+  id: string
+  name: string
+  command: string
+  args: string[]
+  env?: Record<string, string>
+  keepExistingEnv?: boolean
+  cwd?: string
+  enabled: boolean
+}
+
 declare global {
   interface Window {
     altoClean: {

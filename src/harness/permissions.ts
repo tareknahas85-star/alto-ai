@@ -123,6 +123,22 @@ export class PermissionGate {
       }
     }
 
+    if (toolName.startsWith('mcp__')) {
+      const inner = toolName.split('__').slice(2).join('__') || toolName
+      if (
+        mode === 'smart' &&
+        /^(get|list|read|search|find|query|describe|show|fetch|inspect|status|ping|echo)/i.test(inner)
+      ) {
+        return { needed: false, risk: 'medium', summary: '', details: '' }
+      }
+      return {
+        needed: true,
+        risk: 'medium',
+        summary: `تشغيل أداة MCP (${inner})`,
+        details: JSON.stringify(parsedArgs, null, 2).slice(0, 600)
+      }
+    }
+
     return { needed: false, risk: 'medium', summary: '', details: '' }
   }
 

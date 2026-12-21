@@ -1,0 +1,486 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { killProcessTree } from './builtin-tools'
+import type { JsonSchemaProperty, ToolDefinition, ToolParameterSchema } from './tools'
+
+export interface McpServerConfig {
+  id: string
+  name: string
+  command: string
+  args: string[]
+  env?: Record<string, string>
+  cwd?: string
+  enabled: boolean
+}
+
+export interface McpServerSaveInput extends Omit<McpServerConfig, 'env'> {
+  env?: Record<string, string>
+  keepExistingEnv?: boolean
+}
+
+export interface McpDiscoveredTool {
+  name: string
+  fullName: string
+  description: string
+  inputSchema: ToolParameterSchema
+}
+
+export interface McpServerStatus {
+  id: string
+  name: string
+  command: string
+  args: string[]
+  cwd?: string
+  enabled: boolean
+  envKeys: string[]
+  status: 'disconnected' | 'connecting' | 'connected' | 'error'
+  toolCount: number
+  tools: Array<{ name: string; fullName: string; description: string }>
+  error?: string
+}
+
+const WINDOWS_CMD_SHIMS = new Set(['npx', 'npm', 'pnpm', 'yarn', 'uvx'])
+
+function sanitizeNameSegment(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '')
+  return cleaned.slice(0, 32) || 'srv'
+}
+
+export function normalizeInputSchema(raw: unknown): ToolParameterSchema {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { type: 'object', properties: {} }
+  }
+  const rec = raw as Record<string, unknown>
+  const rawProps = rec.properties
+  const properties: Record<string, JsonSchemaProperty> = {}
+  if (rawProps && typeof rawProps === 'object' && !Array.isArray(rawProps)) {
+    for (const [k, v] of Object.entries(rawProps)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        properties[k] = v as JsonSchemaProperty
+      }
+    }
+  }
+  const required = Array.isArray(rec.required)
+    ? rec.required.filter((r): r is string => typeof r === 'string' && Object.hasOwn(properties, r))
+    : undefined
+  return {
+    type: 'object',
+    properties,
+    ...(required && required.length > 0 ? { required } : {})
+  }
+}
+
+interface PendingRpc {
+  resolve: (value: unknown) => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
+  cleanupAbort: () => void
+}
+
+class McpStdioConnection {
+  private readonly cfg: McpServerConfig
+  private child: ChildProcessWithoutNullStreams | null = null
+  private nextId = 1
+  private stdoutBuf = ''
+  private stderrTail = ''
+  private readonly pending = new Map<number, PendingRpc>()
+  private closed = false
+
+  constructor(cfg: McpServerConfig) {
+    this.cfg = cfg
+  }
+
+  private rejectAll(err: Error): void {
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer)
+      entry.cleanupAbort()
+      this.pending.delete(id)
+      entry.reject(err)
+    }
+  }
+
+  private handleLine(line: string): void {
+    const trimmed = line.trim()
+    if (!trimmed || !trimmed.startsWith('{')) return
+    let msg: { id?: unknown; result?: unknown; error?: { message?: string; code?: number } }
+    try {
+      msg = JSON.parse(trimmed)
+    } catch {
+      return
+    }
+    if (typeof msg.id !== 'number') return
+    const pending = this.pending.get(msg.id)
+    if (!pending) return
+    this.pending.delete(msg.id)
+    clearTimeout(pending.timer)
+    pending.cleanupAbort()
+    if (msg.error) {
+      pending.reject(new Error(msg.error.message || `MCP RPC error ${String(msg.error.code ?? '')}`))
+    } else {
+      pending.resolve(msg.result)
+    }
+  }
+
+  private notify(method: string, params: Record<string, unknown> = {}): void {
+    if (!this.child?.stdin?.writable) return
+    try {
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    } catch {
+      /* ignore write errors during close */
+    }
+  }
+
+  private request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number = 20_000,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    if (!this.child?.stdin?.writable) {
+      return Promise.reject(new Error(`MCP server "${this.cfg.name}" is not connected.`))
+    }
+    if (signal?.aborted) {
+      return Promise.reject(new Error(`MCP request "${method}" aborted.`))
+    }
+    const id = this.nextId++
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const p = this.pending.get(id)
+        if (!p) return
+        this.pending.delete(id)
+        p.cleanupAbort()
+        reject(new Error(`MCP request "${method}" timed out after ${timeoutMs}ms.`))
+      }, timeoutMs)
+
+      const onAbort = (): void => {
+        const p = this.pending.get(id)
+        if (!p) return
+        this.pending.delete(id)
+        clearTimeout(timer)
+        reject(new Error(`MCP request "${method}" aborted.`))
+      }
+      const cleanupAbort = (): void => {
+        signal?.removeEventListener('abort', onAbort)
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+
+      this.pending.set(id, { resolve, reject, timer, cleanupAbort })
+      try {
+        this.child!.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      } catch (err) {
+        this.pending.delete(id)
+        clearTimeout(timer)
+        cleanupAbort()
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  }
+
+  async connect(): Promise<McpDiscoveredTool[]> {
+    const cmd = this.cfg.command.trim()
+    if (!cmd) throw new Error('MCP command is required.')
+    const baseName = path.basename(cmd).toLowerCase().replace(/\.(cmd|exe)$/i, '')
+    const useShell = process.platform === 'win32' && WINDOWS_CMD_SHIMS.has(baseName)
+
+    const env = { ...process.env, ...(this.cfg.env ?? {}) }
+    const child = spawn(cmd, this.cfg.args, {
+      cwd: this.cfg.cwd?.trim() || undefined,
+      env,
+      windowsHide: true,
+      shell: useShell,
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+    this.child = child
+
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      this.stdoutBuf += chunk
+      const lines = this.stdoutBuf.split('\n')
+      this.stdoutBuf = lines.pop() ?? ''
+      for (const ln of lines) this.handleLine(ln)
+    })
+
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk: string) => {
+      this.stderrTail = `${this.stderrTail}${chunk}`.slice(-1000)
+    })
+
+    child.once('error', (err) => {
+      this.rejectAll(new Error(`MCP spawn failed: ${err.message}`))
+    })
+    child.once('exit', (code) => {
+      this.child = null
+      if (!this.closed) {
+        const suffix = this.stderrTail.trim() ? ` (${this.stderrTail.trim().slice(-200)})` : ''
+        this.rejectAll(new Error(`MCP server "${this.cfg.name}" exited with code ${String(code ?? -1)}${suffix}`))
+      }
+    })
+
+    await this.request(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'alto-clean', version: '0.5.0' }
+      },
+      20_000
+    )
+    this.notify('notifications/initialized', {})
+
+    const listRes = (await this.request('tools/list', {}, 15_000)) as {
+      tools?: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown }>
+    }
+    const rawTools = Array.isArray(listRes?.tools) ? listRes.tools : []
+    const safeSrv = sanitizeNameSegment(this.cfg.id)
+    const discovered: McpDiscoveredTool[] = []
+    for (const item of rawTools) {
+      if (!item || typeof item.name !== 'string' || !item.name.trim()) continue
+      const tName = item.name.trim()
+      const safeTool = sanitizeNameSegment(tName)
+      discovered.push({
+        name: tName,
+        fullName: `mcp__${safeSrv}__${safeTool}`,
+        description: typeof item.description === 'string' && item.description.trim() ? item.description.trim() : `MCP tool ${tName} (${this.cfg.name})`,
+        inputSchema: normalizeInputSchema(item.inputSchema)
+      })
+    }
+    return discovered
+  }
+
+  async callTool(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    const res = (await this.request(
+      'tools/call',
+      { name: toolName, arguments: args },
+      30_000,
+      signal
+    )) as {
+      isError?: boolean
+      content?: Array<{ type?: string; text?: string; mimeType?: string; resource?: { uri?: string; text?: string } }>
+    }
+    const parts: string[] = []
+    if (Array.isArray(res?.content)) {
+      for (const item of res.content) {
+        if (!item || typeof item !== 'object') continue
+        if (item.type === 'text' && typeof item.text === 'string') parts.push(item.text)
+        else if (item.type === 'resource' && item.resource?.text) parts.push(item.resource.text)
+        else if (item.type === 'image') parts.push(`[image: ${item.mimeType ?? 'image/*'}]`)
+        else parts.push(JSON.stringify(item))
+      }
+    }
+    const output = parts.join('\n').trim() || JSON.stringify(res ?? {})
+    if (res?.isError) throw new Error(output)
+    return output
+  }
+
+  async close(): Promise<void> {
+    this.closed = true
+    const child = this.child
+    this.child = null
+    this.rejectAll(new Error(`MCP server "${this.cfg.name}" disconnected.`))
+    if (!child) return
+    try {
+      child.stdin.end()
+    } catch {
+      /* ignore */
+    }
+    if (child.pid) {
+      await killProcessTree(child.pid)
+    }
+  }
+}
+
+function writeAtomicJson(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  const fd = fs.openSync(tmp, 'w', 0o600)
+  try {
+    fs.writeSync(fd, JSON.stringify(data, null, 2), 0, 'utf8')
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+  try {
+    fs.renameSync(tmp, filePath)
+  } catch (err) {
+    fs.rmSync(tmp, { force: true })
+    throw err
+  }
+}
+
+interface RuntimeEntry {
+  status: 'disconnected' | 'connecting' | 'connected' | 'error'
+  conn?: McpStdioConnection
+  tools: McpDiscoveredTool[]
+  error?: string
+}
+
+export class McpManager {
+  private readonly configPath: string
+  private configs: McpServerConfig[] = []
+  private readonly runtimes = new Map<string, RuntimeEntry>()
+
+  constructor(configPath: string) {
+    this.configPath = configPath
+    this.loadFromDisk()
+  }
+
+  private loadFromDisk(): void {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8')) as { servers?: unknown }
+      if (!Array.isArray(raw.servers)) return
+      this.configs = raw.servers
+        .filter((s): s is McpServerConfig => Boolean(s && typeof s === 'object' && typeof (s as McpServerConfig).id === 'string'))
+        .map((s) => ({
+          id: s.id.trim(),
+          name: (s.name || s.id).trim(),
+          command: (s.command || '').trim(),
+          args: Array.isArray(s.args) ? s.args.map(String) : [],
+          env: s.env && typeof s.env === 'object' ? { ...s.env } : undefined,
+          cwd: typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : undefined,
+          enabled: s.enabled !== false
+        }))
+    } catch {
+      this.configs = []
+    }
+  }
+
+  private toStatus(cfg: McpServerConfig): McpServerStatus {
+    const rt = this.runtimes.get(cfg.id)
+    return {
+      id: cfg.id,
+      name: cfg.name,
+      command: cfg.command,
+      args: cfg.args,
+      cwd: cfg.cwd,
+      enabled: cfg.enabled,
+      envKeys: Object.keys(cfg.env ?? {}),
+      status: rt?.status ?? 'disconnected',
+      toolCount: rt?.tools.length ?? 0,
+      tools: (rt?.tools ?? []).map((t) => ({ name: t.name, fullName: t.fullName, description: t.description })),
+      ...(rt?.error ? { error: rt.error } : {})
+    }
+  }
+
+  listServers(): McpServerStatus[] {
+    return this.configs.map((cfg) => this.toStatus(cfg))
+  }
+
+  async saveServers(nextInputs: McpServerSaveInput[]): Promise<McpServerStatus[]> {
+    const prevMap = new Map(this.configs.map((c) => [c.id, c]))
+    const nextConfigs: McpServerConfig[] = []
+
+    for (const inp of nextInputs) {
+      if (!inp || typeof inp.id !== 'string' || !inp.id.trim()) continue
+      const id = inp.id.trim()
+      const prev = prevMap.get(id)
+      const mergedEnv =
+        inp.env && Object.keys(inp.env).length > 0
+          ? inp.keepExistingEnv && prev?.env
+            ? { ...prev.env, ...inp.env }
+            : { ...inp.env }
+          : inp.keepExistingEnv !== false
+            ? prev?.env
+            : undefined
+      nextConfigs.push({
+        id,
+        name: (inp.name || id).trim().slice(0, 60),
+        command: (inp.command || '').trim(),
+        args: Array.isArray(inp.args) ? inp.args.map((a) => String(a).trim()).filter(Boolean) : [],
+        ...(mergedEnv && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+        ...(typeof inp.cwd === 'string' && inp.cwd.trim() ? { cwd: inp.cwd.trim() } : {}),
+        enabled: inp.enabled !== false
+      })
+    }
+
+    const nextIds = new Set(nextConfigs.map((c) => c.id))
+    for (const prev of this.configs) {
+      const next = nextConfigs.find((c) => c.id === prev.id)
+      const changed =
+        !next ||
+        !next.enabled ||
+        next.command !== prev.command ||
+        next.cwd !== prev.cwd ||
+        JSON.stringify(next.args) !== JSON.stringify(prev.args) ||
+        JSON.stringify(next.env ?? {}) !== JSON.stringify(prev.env ?? {})
+      if (changed || !nextIds.has(prev.id)) {
+        await this.disconnectServer(prev.id)
+      }
+    }
+
+    this.configs = nextConfigs
+    writeAtomicJson(this.configPath, { servers: this.configs })
+    return this.listServers()
+  }
+
+  async connectServer(id: string): Promise<McpServerStatus> {
+    const cfg = this.configs.find((c) => c.id === id)
+    if (!cfg) throw new Error(`MCP server "${id}" not found.`)
+    const existing = this.runtimes.get(id)
+    if (existing?.status === 'connected' && existing.conn) return this.toStatus(cfg)
+    if (existing?.conn) await existing.conn.close().catch(() => {})
+
+    this.runtimes.set(id, { status: 'connecting', tools: [] })
+    const conn = new McpStdioConnection(cfg)
+    try {
+      const tools = await conn.connect()
+      this.runtimes.set(id, { status: 'connected', conn, tools })
+    } catch (err) {
+      await conn.close().catch(() => {})
+      this.runtimes.set(id, {
+        status: 'error',
+        tools: [],
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
+    return this.toStatus(cfg)
+  }
+
+  async disconnectServer(id: string): Promise<McpServerStatus | null> {
+    const rt = this.runtimes.get(id)
+    if (rt?.conn) {
+      await rt.conn.close().catch(() => {})
+    }
+    this.runtimes.set(id, { status: 'disconnected', tools: [] })
+    const cfg = this.configs.find((c) => c.id === id)
+    return cfg ? this.toStatus(cfg) : null
+  }
+
+  async getToolsForSession(
+    serverIds: string[],
+    opts: { maxPerServer?: number; maxTotal?: number } = {}
+  ): Promise<ToolDefinition[]> {
+    const maxPerServer = opts.maxPerServer ?? 12
+    const maxTotal = opts.maxTotal ?? 16
+    const tools: ToolDefinition[] = []
+    const uniqueIds = [...new Set(serverIds.map((s) => s.trim()).filter(Boolean))]
+
+    for (const id of uniqueIds) {
+      if (tools.length >= maxTotal) break
+      const cfg = this.configs.find((c) => c.id === id && c.enabled)
+      if (!cfg) continue
+      const status = await this.connectServer(id)
+      const rt = this.runtimes.get(id)
+      if (status.status !== 'connected' || !rt?.conn) continue
+      const conn = rt.conn
+      for (const discovered of rt.tools.slice(0, maxPerServer)) {
+        if (tools.length >= maxTotal) break
+        tools.push({
+          name: discovered.fullName,
+          description: `[MCP:${cfg.name}] ${discovered.description}`,
+          category: 'mcp',
+          parameters: discovered.inputSchema,
+          timeoutMs: 30_000,
+          execute: async (args, ctx) => conn.callTool(discovered.name, args, ctx.signal)
+        })
+      }
+    }
+    return tools
+  }
+
+  async disconnectAll(): Promise<void> {
+    const ids = [...this.runtimes.keys()]
+    await Promise.all(ids.map((id) => this.disconnectServer(id)))
+  }
+}

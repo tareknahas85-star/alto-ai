@@ -12,7 +12,7 @@ import {
 } from './permissions'
 import type { ProviderCandidate, ProviderRouter } from './providers'
 import type { SessionEvent, SessionStore } from './session-store'
-import type { ToolRegistry } from './tools'
+import type { ToolDefinition, ToolRegistry } from './tools'
 
 const PLANNER_IGNORE = new Set(['node_modules', '.git', 'dist', 'out', '.next', 'coverage'])
 
@@ -118,6 +118,7 @@ export interface RunTurnOptions {
   routing?: TurnRoutingMeta & { provider?: string; model?: string; poolSize?: number }
   systemPrompt?: string
   attachments?: LoopAttachment[]
+  extraTools?: ToolDefinition[]
   maxTools?: number
   cwd?: string
   temperature?: number
@@ -315,7 +316,7 @@ export class AgentLoop {
       const osLabel = process.platform === 'win32' ? 'Windows (PowerShell)' : process.platform
       const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}`
       let messages = rebuildMessagesFromEvents(events, systemPrompt)
-      const selectedTools = this.tools.selectForTask(opts.maxTools ?? 12)
+      const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 12), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)
       const workingCandidates = [...opts.candidates]
 
@@ -530,7 +531,8 @@ export class AgentLoop {
                   sessionId,
                   callId: call.id,
                   cwd: effectiveCwd,
-                  spillDir
+                  spillDir,
+                  extraTools: opts.extraTools
                 })
 
           this.sessions.append(sessionId, {

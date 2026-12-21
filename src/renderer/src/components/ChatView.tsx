@@ -220,6 +220,7 @@ interface ChatViewProps {
   liveTools: LiveToolCard[]
   statusNote: string
   pendingApproval: PendingApproval | null
+  activeMcpCount?: number
   hasProvider: boolean
   onSend: (text: string, attachments?: AttachmentInput[]) => void
   onInbox: (text: string) => void
@@ -273,6 +274,7 @@ export function ChatView({
   liveTools,
   statusNote,
   pendingApproval,
+  activeMcpCount = 0,
   hasProvider,
   onSend,
   onInbox,
@@ -354,7 +356,7 @@ export function ChatView({
           {!hasProvider && timeline.length === 0 ? (
             <div className="empty-state">
               <h2>أهلاً في Alto Clean</h2>
-              <p>نواة نظيفة ومعزولة (Harness v0.4) مع الأوركستريتور الذكي، أدوات الويب، ونظام الموافقات الآمن.</p>
+              <p>نواة نظيفة ومعزولة (Harness v0.5) مع الأوركستريتور الذكي، أدوات الويب، الموافقات، وLazy MCP.</p>
               <button className="btn btn-primary" onClick={onOpenSettings}>
                 أضف مزوّد الذكاء الاصطناعي للبدء
               </button>
@@ -545,7 +547,7 @@ export function ChatView({
           </div>
           <div className="composer-hint">
             <span>التخزين: Append-Only JSONL (مصدر الحقيقة الوحيد)</span>
-            <span>الأدوات الأساسية: 11 أداة (FS + Shell + Web)</span>
+            <span>الأدوات: 11 أساسية{activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}</span>
           </div>
         </div>
       </div>

@@ -1,10 +1,12 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import path from 'node:path'
 import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { AgentLoop, type HarnessEvent } from './agent-loop'
 import type { LoopAttachment } from './compaction'
 import { HarnessError } from './errors'
+import { McpManager, type McpServerSaveInput } from './mcp'
 import { ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import {
@@ -108,6 +110,7 @@ export class HarnessServer {
   readonly router: ProviderRouter
   readonly poolCache = new ModelPoolCache()
   readonly permissions = new PermissionGate()
+  readonly mcp: McpManager
   readonly loop: AgentLoop
   readonly token: string
   private readonly host: string
@@ -128,6 +131,7 @@ export class HarnessServer {
     this.registry = opts.registry ?? new ToolRegistry()
     this.router = opts.router ?? new ProviderRouter()
     this.candidatesResolver = opts.candidatesResolver
+    this.mcp = new McpManager(path.join(path.dirname(opts.sessionsRoot), 'mcp-servers.json'))
     this.loop = new AgentLoop({
       sessions: this.sessions,
       tools: this.registry,
@@ -178,7 +182,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.4.1' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.5.0' })
       return
     }
 
@@ -362,6 +366,11 @@ export class HarnessServer {
         const rawPerm = body.permissionMode
         const permissionMode: PermissionMode =
           rawPerm === 'smart' || rawPerm === 'strict' || rawPerm === 'auto' ? rawPerm : 'auto'
+        const mcpServerIds = Array.isArray(body.mcpServerIds)
+          ? body.mcpServerIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : []
+        const extraTools = mcpServerIds.length > 0 ? await this.mcp.getToolsForSession(mcpServerIds) : undefined
+
         const result = await this.loop.runTurn({
           sessionId,
           userText,
@@ -371,6 +380,7 @@ export class HarnessServer {
           permissionMode,
           routing: routingMeta,
           attachments: attachments.length > 0 ? attachments : undefined,
+          extraTools,
           systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
           maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
           cwd: typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
@@ -459,6 +469,33 @@ export class HarnessServer {
         return
       }
 
+      if (method === 'GET' && pathname === '/v1/mcp/servers') {
+        sendJson(req, res, 200, { servers: this.mcp.listServers() })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/mcp/servers') {
+        const body = await readJsonBody(req)
+        const list = Array.isArray(body.servers) ? (body.servers as McpServerSaveInput[]) : []
+        const servers = await this.mcp.saveServers(list)
+        sendJson(req, res, 200, { servers })
+        return
+      }
+
+      const mcpConnectMatch = pathname.match(/^\/v1\/mcp\/servers\/([^/]+)\/connect$/)
+      if (method === 'POST' && mcpConnectMatch) {
+        const server = await this.mcp.connectServer(decodeURIComponent(mcpConnectMatch[1]))
+        sendJson(req, res, 200, { server })
+        return
+      }
+
+      const mcpDisconnectMatch = pathname.match(/^\/v1\/mcp\/servers\/([^/]+)\/disconnect$/)
+      if (method === 'POST' && mcpDisconnectMatch) {
+        const server = await this.mcp.disconnectServer(decodeURIComponent(mcpDisconnectMatch[1]))
+        sendJson(req, res, server ? 200 : 404, { ok: Boolean(server), server })
+        return
+      }
+
       if (method === 'GET' && pathname === '/v1/tools') {
         const tools = this.registry.listAll().map((t) => ({
           name: t.name,
@@ -524,6 +561,7 @@ export class HarnessServer {
   }
 
   async stop(): Promise<void> {
+    await this.mcp.disconnectAll().catch(() => {})
     for (const ws of this.clients) {
       try {
         ws.terminate()
