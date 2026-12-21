@@ -197,9 +197,11 @@ export function McpModal({ initial, onUpdated, onClose }: McpModalProps): ReactE
         </div>
 
         <div className="modal-body">
-          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-            الخوادم هنا <strong>لا تُشغَّل تلقائياً ولا تستهلك سياق الموديل</strong> إلا عندما تفعّلها للجلسة من زر{' '}
-            <strong>🔌 MCP</strong> في الشريط العلوي (بحد أقصى 12 أداة للخادم و16 أداة إجمالاً).
+          <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
+            الخوادم هنا <strong>لا تُشغَّل تلقائياً ولا تستهلك سياق الموديل</strong> إلا عندما تفعّلها من زر{' '}
+            <strong>🔌 MCP</strong> في الشريط العلوي، ويُحفظ اختيارك تلقائياً بعد إعادة التشغيل (بحد أقصى 12 أداة للخادم و16 أداة إجمالاً).
+            <br />
+            <strong>ملاحظة:</strong> أدوات الملفات والذاكرة وجلب الويب مدمجة أصلاً في البرنامج؛ أضف هنا خوادم MCP الخارجية الإضافية فقط.
           </div>
 
           <div className="preset-row">

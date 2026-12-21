@@ -30,6 +30,18 @@ const SELECTED_MODEL_KEY = 'alto-clean:selected-model'
 const ORCH_TARGET_KEY = 'alto-clean:orchestrator-target'
 const EFFORT_STORAGE_KEY = 'alto-clean:effort'
 const PROJECT_STORAGE_KEY = 'alto-clean:active-project'
+const MCP_SELECTION_KEY = 'alto-clean:active-mcp-ids'
+
+function loadSavedMcpIds(): string[] {
+  try {
+    const raw = localStorage.getItem(MCP_SELECTION_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : []
+  } catch {
+    return []
+  }
+}
 
 interface SessionRunState {
   running: boolean
@@ -133,7 +145,7 @@ export function App(): ReactElement {
   const [mcpOpen, setMcpOpen] = useState(false)
   const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false)
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([])
-  const [sessionMcpIds, setSessionMcpIds] = useState<Record<string, string[]>>({})
+  const [selectedMcpIds, setSelectedMcpIds] = useState<string[]>(loadSavedMcpIds)
   const [theme, setTheme] = useState<ThemeMode>(loadSavedTheme)
   const [routingMode, setRoutingMode] = useState<RoutingMode>(loadSavedMode)
   const [selectedModel, setSelectedModel] = useState<ModelTarget | null>(() => loadSavedTarget(SELECTED_MODEL_KEY))
@@ -581,7 +593,7 @@ export function App(): ReactElement {
         attachments,
         mode: routingMode,
         permissionMode,
-        mcpServerIds: sessionMcpIds[runSid] ?? sessionMcpIds.__draft__
+        mcpServerIds: activeMcpIds
       })
     } catch {
       /* turn/failed or turn/aborted is already persisted in JSONL */
@@ -683,17 +695,20 @@ export function App(): ReactElement {
     }
   }
 
-  const activeMcpKey = activeSessionId ?? '__draft__'
-  const activeMcpIds = (sessionMcpIds[activeMcpKey] ?? []).filter((id) =>
+  const activeMcpIds = selectedMcpIds.filter((id) =>
     mcpServers.some((s) => s.id === id && s.enabled)
   )
   const enabledMcpServers = mcpServers.filter((s) => s.enabled)
 
   const toggleSessionMcp = (serverId: string): void => {
-    setSessionMcpIds((prev) => {
-      const cur = prev[activeMcpKey] ?? []
-      const next = cur.includes(serverId) ? cur.filter((id) => id !== serverId) : [...cur, serverId]
-      return { ...prev, [activeMcpKey]: next }
+    setSelectedMcpIds((prev) => {
+      const next = prev.includes(serverId) ? prev.filter((id) => id !== serverId) : [...prev, serverId]
+      try {
+        localStorage.setItem(MCP_SELECTION_KEY, JSON.stringify(next))
+      } catch {
+        /* ignore */
+      }
+      return next
     })
   }
 
@@ -736,7 +751,7 @@ export function App(): ReactElement {
         activeProjectId={activeProjectId}
         searchQuery={searchQuery}
         theme={theme}
-        version={health.version ?? '0.9.1'}
+        version={health.version ?? '0.9.2'}
         mcpCount={enabledMcpServers.length}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectProject={(id) => void selectProject(id)}
@@ -823,7 +838,7 @@ export function App(): ReactElement {
                   style={{ cursor: 'pointer', gap: 5 }}
                   disabled={activeRunState.running}
                   onClick={() => setMcpPopoverOpen((v) => !v)}
-                  title="تفعيل خوادم MCP لهذه الجلسة فقط"
+                  title="خوادم MCP المفعّلة (تُحفظ تلقائياً)"
                 >
                   <Plug size={12} />
                   MCP ({activeMcpIds.length})
@@ -831,7 +846,7 @@ export function App(): ReactElement {
                 {mcpPopoverOpen && (
                   <div className="mcp-popover">
                     <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 4 }}>
-                      تفعيل لهذه الجلسة فقط:
+                      خوادم MCP المفعّلة (تُحفظ تلقائياً):
                     </div>
                     {enabledMcpServers.map((srv) => (
                       <label key={srv.id} className="mcp-popover-item">
