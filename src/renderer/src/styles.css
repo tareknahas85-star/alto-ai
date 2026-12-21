@@ -507,8 +507,12 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: var(--bg); 
   border-top: 1px solid rgba(35, 48, 70, 0.7);
   font-size: 11px;
   color: var(--muted);
-  direction: ltr;
+  direction: rtl;
   text-align: right;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
   font-family: 'Segoe UI', Tahoma, system-ui, sans-serif;
 }
 

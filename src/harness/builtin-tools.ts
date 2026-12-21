@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import type { Dirent } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -39,6 +39,18 @@ export function resolveSafePath(rawPath: string, cwd?: string): string {
     }
   }
   return resolved
+}
+
+let cachedWinShell: string | null = null
+function resolveWindowsShell(): string {
+  if (cachedWinShell) return cachedWinShell
+  try {
+    const check = spawnSync('where', ['pwsh.exe'], { windowsHide: true, stdio: 'ignore' })
+    cachedWinShell = check.status === 0 ? 'pwsh.exe' : 'powershell.exe'
+  } catch {
+    cachedWinShell = 'powershell.exe'
+  }
+  return cachedWinShell
 }
 
 export function isBlockedShellCommand(cmd: string): string | null {
@@ -347,7 +359,7 @@ export function registerCoreTools(registry: ToolRegistry): void {
       return new Promise<string>((resolve, reject) => {
         const isWin = process.platform === 'win32'
         const child = isWin
-          ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+          ? spawn(resolveWindowsShell(), ['-NoProfile', '-NonInteractive', '-Command', command], {
               cwd,
               windowsHide: true,
               stdio: ['ignore', 'pipe', 'pipe']

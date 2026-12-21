@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { WebSocket } from 'ws'
-import { AgentLoop, type HarnessEvent } from '../src/harness/agent-loop'
+import { AgentLoop, sanitizeModelText, type HarnessEvent } from '../src/harness/agent-loop'
 import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../src/harness/builtin-tools'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
@@ -1198,6 +1198,77 @@ test('v0.4.0: AgentLoop approval flow (deny) and Plan->Execute injects workspace
 
     assert.ok(plannerPrompt.includes('calc.mjs'), `expected planner prompt to include workspace listing, got: ${plannerPrompt}`)
     assert.equal(res.text, 'حسناً، لن أكتب الملف.')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.4.1: sanitizeModelText strips DSML blocks, broken DSML plan is skipped, planner header not echoed to executor', async () => {
+  const dirty = '.\n\nتم التنفيذ بنجاح\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="bash">bad</｜DSML｜ invoke>'
+  assert.equal(sanitizeModelText(dirty), 'تم التنفيذ بنجاح')
+  assert.equal(sanitizeModelText('<｜DSML｜ calls>\n<｜DSML｜ invoke name="x">'), '')
+  assert.equal(sanitizeModelText('<tool_call>{"name":"x"}</tool_call>نتيجة نظيفة'), 'نتيجة نظيفة')
+
+  const root = tmp('ac-v041-')
+  try {
+    const sessions = new SessionStore(root)
+    const tools = new ToolRegistry()
+    registerCoreTools(tools)
+    const router = new ProviderRouter()
+    const s = sessions.createSession({ title: 'dsml-skip' })
+
+    const brokenPlanner = mockAdapter('bp', async () => ({
+      text: '<｜DSML｜ calls><｜DSML｜ invoke name="bash">ls</｜DSML｜ invoke>',
+      toolCalls: [],
+      model: 'broken-plan',
+      provider: 'bp'
+    }))
+    let sawHeaderInAssistant = false
+    const exec = mockAdapter('ex', async (req) => {
+      for (const m of req.messages) {
+        if (m.role === 'assistant' && m.content.includes('📋 خطة التنفيذ (')) sawHeaderInAssistant = true
+      }
+      return { text: 'تم بدون خطة مكسورة', toolCalls: [], model: 'ex-m', provider: 'ex' }
+    })
+
+    const loop = new AgentLoop({ sessions, tools, router })
+    await loop.runTurn({
+      sessionId: s.id,
+      userText: 'افحص المشروع',
+      routingMode: 'plan_execute',
+      plannerCandidates: [{ providerId: 'bp', model: 'broken-plan', adapter: brokenPlanner }],
+      candidates: [{ providerId: 'ex', model: 'ex-m', adapter: exec }]
+    })
+    assert.equal(sawHeaderInAssistant, false)
+    const ev1 = sessions.readEvents(s.id).events
+    assert.ok(!ev1.some((e) => e.type === 'assistant/message' && e.text.includes('DSML')))
+
+    // Valid plan is displayed in UI (JSONL) but passed to executor as [EXECUTION PLAN] user handoff, not assistant bubble
+    const s2 = sessions.createSession({ title: 'valid-plan' })
+    const goodPlanner = mockAdapter('gp', async () => ({
+      text: '1. اقرأ الملفات\n2. عدّل الكود\n3. شغّل الاختبارات',
+      toolCalls: [],
+      model: 'good-plan',
+      provider: 'gp'
+    }))
+    let sawExecPlanHandoff = false
+    let sawPlanAsAssistant = false
+    const exec2 = mockAdapter('ex2', async (req) => {
+      for (const m of req.messages) {
+        if (m.role === 'user' && m.content.includes('[EXECUTION PLAN by good-plan]')) sawExecPlanHandoff = true
+        if (m.role === 'assistant' && m.content.includes('📋 خطة التنفيذ (')) sawPlanAsAssistant = true
+      }
+      return { text: 'خلصت', toolCalls: [], model: 'ex-m', provider: 'ex2' }
+    })
+    await loop.runTurn({
+      sessionId: s2.id,
+      userText: 'نفّذ المهمة',
+      routingMode: 'plan_execute',
+      plannerCandidates: [{ providerId: 'gp', model: 'good-plan', adapter: goodPlanner }],
+      candidates: [{ providerId: 'ex2', model: 'ex-m', adapter: exec2 }]
+    })
+    assert.equal(sawExecPlanHandoff, true)
+    assert.equal(sawPlanAsAssistant, false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

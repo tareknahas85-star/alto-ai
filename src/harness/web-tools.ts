@@ -144,7 +144,7 @@ export function registerWebTools(registry: ToolRegistry): void {
       required: ['url'],
       additionalProperties: false
     },
-    timeoutMs: 25_000,
+    timeoutMs: 15_000,
     execute: async (args, ctx) => {
       const rawUrl = String(args.url ?? '').trim()
       let parsed: URL
@@ -161,7 +161,7 @@ export function registerWebTools(registry: ToolRegistry): void {
       }
 
       const maxChars = Math.min(Math.max(Number(args.maxChars ?? DEFAULT_MAX_CHARS) || DEFAULT_MAX_CHARS, 500), 40_000)
-      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(20_000)])
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(12_000)])
       const res = await fetch(parsed.href, {
         method: 'GET',
         redirect: 'follow',

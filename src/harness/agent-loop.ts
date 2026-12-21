@@ -145,6 +145,16 @@ function errorSignature(name: string, content: string): string {
   return `${name}:${normalized}`
 }
 
+export function sanitizeModelText(raw: string): string {
+  if (!raw) return ''
+  let text = raw
+  text = text.replace(/<[｜|]DSML[｜|][\s\S]*?<\/[｜|]DSML[｜|][^>]*>/gi, '')
+  text = text.replace(/<[｜|]DSML[｜|][\s\S]*$/i, '')
+  text = text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '')
+  text = text.replace(/^\.\s*\r?\n+/g, '')
+  return text.trim()
+}
+
 function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string): LoopMessage[] {
   const messages: LoopMessage[] = [{ role: 'system', content: systemPrompt }]
   let startIdx = 0
@@ -170,6 +180,7 @@ function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string)
         ...(ev.attachments?.length ? { attachments: ev.attachments } : {})
       })
     } else if (ev.type === 'assistant/message') {
+      if (ev.text && ev.text.startsWith('📋 خطة التنفيذ (')) continue
       messages.push({
         role: 'assistant',
         content: ev.text,
@@ -203,7 +214,7 @@ export class AgentLoop {
     this.permissions = opts.permissions ?? new PermissionGate()
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
-      'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language (Arabic if the user writes in Arabic, keeping technical terms and filenames in English). Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
+      'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language. Write pure Arabic when replying in Arabic (never mix Korean, Russian, or Chinese words; use English only for code, filenames, and technical terms). Prefer fs_list/fs_read/fs_search over shell commands when inspecting files. Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
     this.maxSteps = opts.maxSteps ?? 40
     this.maxContextChars = opts.maxContextChars ?? 160_000
     this.keepRecentChars = opts.keepRecentChars ?? 48_000
@@ -301,7 +312,8 @@ export class AgentLoop {
       const { events } = this.sessions.readEvents(sessionId)
       const effectiveCwd = opts.cwd ?? session.cwd ?? this.sessions.workspaceDir(sessionId)
       const basePrompt = opts.systemPrompt ?? this.defaultSystemPrompt
-      const systemPrompt = `${basePrompt}\n\nWorking directory: ${effectiveCwd}`
+      const osLabel = process.platform === 'win32' ? 'Windows (PowerShell)' : process.platform
+      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}`
       let messages = rebuildMessagesFromEvents(events, systemPrompt)
       const selectedTools = this.tools.selectForTask(opts.maxTools ?? 12)
       const spillDir = this.sessions.spillDir(sessionId)
@@ -332,23 +344,25 @@ export class AgentLoop {
             onEvent: (ev) => this.emit(sessionId, ev)
           }
         )
-        const planText = `📋 خطة التنفيذ (${planRes.model}):\n\n${planRes.text.trim()}`
-        this.sessions.append(sessionId, {
-          type: 'assistant/message',
-          turnId,
-          text: planText,
-          model: planRes.model,
-          provider: planRes.provider,
-          finishReason: planRes.finishReason,
-          usage: planRes.usage
-        })
-        this.emit(sessionId, { type: 'stream/delta', turnId, delta: `${planText}\n\n` })
-        if (routingMeta) routingMeta.plannerModel = planRes.model
-        messages.push({ role: 'assistant', content: planText })
-        messages.push({
-          role: 'user',
-          content: 'نفّذ الخطة أعلاه خطوة بخطوة باستخدام الأدوات وتحقّق فعلياً من النتائج قبل الرد النهائي.'
-        })
+        const cleanPlan = sanitizeModelText(planRes.text)
+        if (cleanPlan.length >= 15) {
+          const planText = `📋 خطة التنفيذ (${planRes.model}):\n\n${cleanPlan}`
+          this.sessions.append(sessionId, {
+            type: 'assistant/message',
+            turnId,
+            text: planText,
+            model: planRes.model,
+            provider: planRes.provider,
+            finishReason: planRes.finishReason,
+            usage: planRes.usage
+          })
+          this.emit(sessionId, { type: 'stream/delta', turnId, delta: `${planText}\n\n` })
+          if (routingMeta) routingMeta.plannerModel = planRes.model
+          messages.push({
+            role: 'user',
+            content: `[EXECUTION PLAN by ${planRes.model}]\n${cleanPlan}\n\nExecute the plan above step by step using tools and verify results before answering.`
+          })
+        }
       }
 
       let lastSig = ''
@@ -410,12 +424,13 @@ export class AgentLoop {
 
         lastModel = response.model
         lastProvider = response.provider
-        finalText = response.text
+        const cleanText = sanitizeModelText(response.text)
+        finalText = cleanText
 
         this.sessions.append(sessionId, {
           type: 'assistant/message',
           turnId,
-          text: response.text,
+          text: cleanText,
           reasoning: response.reasoning,
           toolCalls: response.toolCalls.length > 0 ? response.toolCalls : undefined,
           model: response.model,
@@ -425,7 +440,7 @@ export class AgentLoop {
         })
         messages.push({
           role: 'assistant',
-          content: response.text,
+          content: cleanText,
           ...(response.reasoning ? { reasoning: response.reasoning } : {}),
           ...(response.toolCalls.length > 0 ? { toolCalls: response.toolCalls } : {})
         })

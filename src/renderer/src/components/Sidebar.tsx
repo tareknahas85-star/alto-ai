@@ -29,7 +29,7 @@ export function Sidebar({
     <aside className="sidebar">
       <div className="brand">
         <span>Alto Clean</span>
-        <span className="brand-sub">v0.4.0</span>
+        <span className="brand-sub">v0.4.1</span>
       </div>
 
       <button className="btn btn-primary" onClick={onNew}>

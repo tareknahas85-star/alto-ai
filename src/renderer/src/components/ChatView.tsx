@@ -35,26 +35,49 @@ type TimelineItem =
   | { kind: 'tool'; key: string; tool: LiveToolCard }
   | { kind: 'error'; key: string; text: string }
 
-function formatStats(s: TurnStats): string {
-  const parts: string[] = []
+function renderStatsNodes(s: TurnStats): ReactElement {
+  const items: Array<{ key: string; node: ReactElement | string }> = []
   if (s.routing) {
     const modeLabel =
       s.routing.mode === 'plan_execute' ? 'خطة ← تنفيذ' : s.routing.mode === 'auto' ? 'تلقائي' : 'يدوي'
-    parts.push(s.routing.intentLabel && s.routing.intentLabel !== 'يدوي' ? `${modeLabel} · ${s.routing.intentLabel}` : modeLabel)
+    items.push({
+      key: 'mode',
+      node: s.routing.intentLabel && s.routing.intentLabel !== 'يدوي' ? `${modeLabel} · ${s.routing.intentLabel}` : modeLabel
+    })
     if (s.routing.plannerModel && s.model) {
-      parts.push(`خطة (${s.routing.plannerModel}) ← تنفيذ (${s.model})`)
+      items.push({
+        key: 'model',
+        node: (
+          <span>
+            خطة (<bdi dir="ltr">{s.routing.plannerModel}</bdi>) ← تنفيذ (<bdi dir="ltr">{s.model}</bdi>)
+          </span>
+        )
+      })
     } else if (s.model) {
-      parts.push(s.model)
+      items.push({ key: 'model', node: <bdi dir="ltr">{s.model}</bdi> })
     }
   } else if (s.model) {
-    parts.push(s.model)
+    items.push({ key: 'model', node: <bdi dir="ltr">{s.model}</bdi> })
   }
-  if (s.steps !== undefined) parts.push(`${s.steps} ${s.steps === 1 ? 'خطوة' : 'خطوات'}`)
-  if (s.durationMs !== undefined) parts.push(`${(s.durationMs / 1000).toFixed(1)}s`)
+  if (s.steps !== undefined) {
+    items.push({ key: 'steps', node: `${s.steps} ${s.steps === 1 ? 'خطوة' : 'خطوات'}` })
+  }
+  if (s.durationMs !== undefined) {
+    items.push({ key: 'dur', node: <bdi dir="ltr">{(s.durationMs / 1000).toFixed(1)}s</bdi> })
+  }
   if (s.promptTokens > 0 || s.completionTokens > 0) {
-    parts.push(`${s.promptTokens} in / ${s.completionTokens} out`)
+    items.push({ key: 'tok', node: <bdi dir="ltr">{s.promptTokens} in / {s.completionTokens} out</bdi> })
   }
-  return parts.join(' · ')
+  return (
+    <>
+      {items.map((it, idx) => (
+        <span key={it.key}>
+          {idx > 0 && <span style={{ opacity: 0.45, marginLeft: 6 }}>·</span>}
+          {it.node}
+        </span>
+      ))}
+    </>
+  )
 }
 
 function buildTimeline(events: SessionEvent[]): TimelineItem[] {
@@ -372,7 +395,7 @@ export function ChatView({
                     <MarkdownView text={item.text} />
                     {(item.stats || item.meta) && (
                       <div className="msg-stats">
-                        {item.stats ? formatStats(item.stats) : item.meta}
+                        {item.stats ? renderStatsNodes(item.stats) : <bdi dir="ltr">{item.meta}</bdi>}
                       </div>
                     )}
                   </div>
