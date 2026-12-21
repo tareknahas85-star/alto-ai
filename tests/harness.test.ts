@@ -6,10 +6,12 @@ import test from 'node:test'
 import { WebSocket } from 'ws'
 import { AgentLoop, type HarnessEvent } from '../src/harness/agent-loop'
 import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../src/harness/builtin-tools'
-import { compactMessages, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
+import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import {
+  filterNvidiaChatModels,
   OpenAICompatAdapter,
+  PROVIDER_PRESETS,
   ProviderRouter,
   type LlmCompletionRequest,
   type LlmCompletionResponse,
@@ -628,6 +630,93 @@ test('v0.1.2: maxSteps persists handoff message, compaction preserves original t
     const [headPart, tailPart] = spilled.text.split('[... omitted ')
     const afterNotice = tailPart.split('...]\n\n')[1] ?? ''
     assert.ok(afterNotice.length > headPart.length, `expected tail (${afterNotice.length}) > head (${headPart.length})`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.2.0: apinex & nvidia presets and filterNvidiaChatModels', () => {
+  assert.equal(PROVIDER_PRESETS.apinex.baseURL, 'https://api.apinex.bond/v1')
+  assert.equal(PROVIDER_PRESETS.apinex.needsKey, true)
+  assert.equal(PROVIDER_PRESETS.nvidia.baseURL, 'https://integrate.api.nvidia.com/v1')
+  assert.equal(PROVIDER_PRESETS.nvidia.needsKey, true)
+
+  const filtered = filterNvidiaChatModels([
+    'nvidia/nv-embedqa-e5-v5',
+    'meta/llama-3.3-70b-instruct',
+    'nvidia/riva-translate-4b',
+    'custom/zebra-chat-70b',
+    'qwen/qwen3-coder-480b-a35b-instruct',
+    'nvidia/llama-guard-3-8b',
+    'custom/alpha-chat-8b',
+    'google/paligemma-vl-7b'
+  ])
+  assert.deepEqual(filtered, [
+    'qwen/qwen3-coder-480b-a35b-instruct',
+    'meta/llama-3.3-70b-instruct',
+    'custom/alpha-chat-8b',
+    'custom/zebra-chat-70b'
+  ])
+})
+
+test('v0.2.0: multimodal image & text attachments round-trip through adapter, compaction, and SessionStore', async () => {
+  const bigImage = `data:image/png;base64,${'A'.repeat(100_000)}`
+  const attachments = [
+    { name: 'shot.png', mimeType: 'image/png', kind: 'image' as const, data: bigImage },
+    { name: 'note.js', mimeType: 'text/javascript', kind: 'text' as const, data: 'console.log(42)' }
+  ]
+
+  // estimateMessageChars does not explode on large base64 image
+  const est = estimateMessageChars({ role: 'user', content: 'describe this', attachments })
+  assert.ok(est < 2500, `expected compact char estimate, got ${est}`)
+
+  // OpenAICompatAdapter serializes text + image_url content parts
+  let capturedBody: Record<string, unknown> | undefined
+  const mockClient = {
+    chat: {
+      completions: {
+        create: async (body: Record<string, unknown>) => {
+          capturedBody = body
+          return { choices: [{ finish_reason: 'stop', message: { content: 'looks good' } }] }
+        }
+      }
+    }
+  } as unknown as ConstructorParameters<typeof OpenAICompatAdapter>[0]['client']
+
+  const adapter = new OpenAICompatAdapter({
+    id: 'mm',
+    name: 'Multimodal',
+    baseURL: 'https://api.openai.com/v1',
+    apiKey: 'fake',
+    capabilities: { streaming: false, nativeTools: false, systemRole: true },
+    client: mockClient
+  })
+
+  const res = await adapter.complete({
+    model: 'gpt-4.1',
+    messages: [{ role: 'user', content: 'describe this', attachments }]
+  })
+  assert.equal(res.text, 'looks good')
+  const msgs = capturedBody?.messages as Array<{ role: string; content: Array<{ type: string; text?: string; image_url?: { url: string } }> }>
+  assert.ok(Array.isArray(msgs[0].content))
+  assert.equal(msgs[0].content[0].type, 'text')
+  assert.ok(msgs[0].content[0].text?.includes('[Attached file: note.js]'))
+  assert.ok(msgs[0].content[0].text?.includes('console.log(42)'))
+  assert.equal(msgs[0].content[1].type, 'image_url')
+  assert.equal(msgs[0].content[1].image_url?.url, bigImage)
+
+  // SessionStore JSONL round-trip preserves attachments
+  const root = tmp('ac-att-')
+  try {
+    const store = new SessionStore(root)
+    const s = store.createSession({ title: 'att' })
+    store.append(s.id, { type: 'user/message', id: 'u1', text: 'check', source: 'user', attachments })
+    const { events } = store.readEvents(s.id)
+    const um = events.find((e) => e.type === 'user/message')
+    assert.ok(um && um.type === 'user/message')
+    assert.equal(um.attachments?.length, 2)
+    assert.equal(um.attachments?.[0].name, 'shot.png')
+    assert.equal(um.attachments?.[1].data, 'console.log(42)')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

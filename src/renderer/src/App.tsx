@@ -4,7 +4,7 @@ import { ChatView, type LiveToolCard } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { harnessClient } from './lib/harness-client'
-import type { PublicProviderState, SessionEvent, SessionMeta } from './types'
+import type { AttachmentInput, PublicProviderState, SessionEvent, SessionMeta } from './types'
 
 export function App(): ReactElement {
   const [health, setHealth] = useState<{ ok: boolean; pid?: number; version?: string }>({ ok: false })
@@ -147,10 +147,11 @@ export function App(): ReactElement {
       (activeProfile.preset === 'ollama' || activeProfile.preset === 'custom' || activeProfile.hasKey)
   )
 
-  const sendMessage = async (text: string): Promise<void> => {
+  const sendMessage = async (text: string, attachments?: AttachmentInput[]): Promise<void> => {
     let sid = activeSessionId
     if (!sid) {
-      const created = await harnessClient.createSession({ title: text.slice(0, 60), cwd: workspace ?? undefined })
+      const title = text.trim() || attachments?.[0]?.name || 'محادثة جديدة'
+      const created = await harnessClient.createSession({ title: title.slice(0, 60), cwd: workspace ?? undefined })
       sid = created.id
       setActiveSessionId(sid)
       setSessions((prev) => [created, ...prev])
@@ -202,14 +203,22 @@ export function App(): ReactElement {
     // Optimistic local display until JSONL reload finishes.
     setEvents((prev) => [
       ...prev,
-      { seq: Date.now(), ts: Date.now(), type: 'user/message', text, source: 'user' }
+      {
+        seq: Date.now(),
+        ts: Date.now(),
+        type: 'user/message',
+        text: text.trim() || (attachments?.length ? 'انظر إلى المرفقات.' : ''),
+        source: 'user',
+        attachments
+      }
     ])
 
     try {
       await harnessClient.runTurn(sid, {
         text,
         providerId: activeProfile?.id,
-        cwd: workspace ?? undefined
+        cwd: workspace ?? undefined,
+        attachments
       })
     } catch {
       /* turn/failed or turn/aborted is already persisted in JSONL */
@@ -240,6 +249,24 @@ export function App(): ReactElement {
     void harnessClient.abort(sid)
   }
 
+  const switchActiveProvider = async (nextId: string): Promise<void> => {
+    if (!nextId || nextId === providers.activeId) return
+    try {
+      const saved = await window.altoClean.saveProviders({
+        activeId: nextId,
+        profiles: providers.profiles.map(({ hasKey: _h, keyHint: _k, ...rest }) => ({
+          ...rest,
+          apiKey: '',
+          clearKey: false
+        }))
+      })
+      setProviders(saved)
+    } catch (err) {
+      setStatusNote('تعذّر تبديل الموديل: ' + (err instanceof Error ? err.message : String(err)))
+    }
+  }
+
+  const enabledProfiles = providers.profiles.filter((p) => p.enabled && p.model.trim())
   const activeSession = sessions.find((s) => s.id === activeSessionId)
 
   return (
@@ -270,10 +297,28 @@ export function App(): ReactElement {
             <button className="btn btn-sm" onClick={() => void restartHarness()} title="إعادة تشغيل المحرك">
               <RefreshCw size={12} />
             </button>
-            <span className="chip" style={{ direction: 'ltr' }}>
-              <span className={`dot ${hasProvider ? 'dot-ok' : 'dot-err'}`} />
-              {activeProfile ? activeProfile.model || activeProfile.label : 'لا يوجد مزوّد'}
-            </span>
+            {enabledProfiles.length > 0 ? (
+              <div className="chip model-switcher" title="تبديل الموديل بسرعة">
+                <span className={`dot ${hasProvider ? 'dot-ok' : 'dot-err'}`} />
+                <select
+                  className="model-switcher-select"
+                  value={activeProfile?.id ?? enabledProfiles[0].id}
+                  onChange={(e) => void switchActiveProvider(e.target.value)}
+                  disabled={running}
+                >
+                  {enabledProfiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.model} ({p.label})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <button className="chip" onClick={() => setSettingsOpen(true)} style={{ cursor: 'pointer' }}>
+                <span className="dot dot-err" />
+                لا يوجد مزوّد
+              </button>
+            )}
           </div>
         </header>
 
@@ -284,7 +329,7 @@ export function App(): ReactElement {
           liveTools={liveTools}
           statusNote={statusNote}
           hasProvider={hasProvider}
-          onSend={(t) => void sendMessage(t)}
+          onSend={(t, atts) => void sendMessage(t, atts)}
           onInbox={sendInbox}
           onAbort={abortTurn}
           onOpenSettings={() => setSettingsOpen(true)}

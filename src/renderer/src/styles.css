@@ -370,3 +370,151 @@ html, body, #root { height: 100%; margin: 0; padding: 0; background: var(--bg); 
   flex: 1;
   min-width: 200px;
 }
+
+/* Quick model switcher in topbar */
+.model-switcher { padding: 2px 8px; gap: 6px; }
+.model-switcher-select {
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 12px;
+  direction: ltr;
+  outline: none;
+  cursor: pointer;
+  max-width: 280px;
+}
+.model-switcher-select option { background: var(--panel); color: var(--text); }
+
+/* Model selector in Settings */
+.model-select {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.model-select:focus { border-color: var(--primary); }
+
+/* Markdown & code highlighting */
+.md-root { display: flex; flex-direction: column; gap: 8px; white-space: normal; }
+.md-p { margin: 0; line-height: 1.7; }
+.md-h1, .md-h2, .md-h3, .md-h4 { margin: 6px 0 2px; line-height: 1.35; }
+.md-h1 { font-size: 18px; }
+.md-h2 { font-size: 16px; }
+.md-h3 { font-size: 15px; }
+.md-h4 { font-size: 14px; color: var(--primary); }
+.md-hr { border: none; border-top: 1px solid var(--border); margin: 6px 0; }
+.md-quote {
+  margin: 2px 0;
+  padding: 6px 12px;
+  border-right: 3px solid var(--primary);
+  background: rgba(56, 189, 248, 0.06);
+  border-radius: 6px;
+  color: #cbd5e1;
+}
+.md-list { margin: 0; padding-right: 20px; display: flex; flex-direction: column; gap: 4px; }
+.inline-code {
+  font-family: Consolas, 'Cascadia Code', monospace;
+  font-size: 12.5px;
+  background: #0b1220;
+  border: 1px solid var(--border);
+  padding: 1px 5px;
+  border-radius: 5px;
+  direction: ltr;
+  unicode-bidi: isolate;
+  color: #bae6fd;
+}
+.md-link { color: var(--primary); text-decoration: underline; cursor: pointer; }
+.md-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 9px; }
+.md-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.md-table th, .md-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: right; }
+.md-table th { background: #0f1624; color: #cbd5e1; font-weight: 600; }
+.md-table tr:last-child td { border-bottom: none; }
+
+.code-block {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #070b12;
+  direction: ltr;
+  text-align: left;
+  margin: 4px 0;
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: #0f1624;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+.code-lang { font-family: Consolas, 'Cascadia Code', monospace; text-transform: lowercase; }
+.code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.code-copy:hover { background: var(--card-hover); }
+.code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: Consolas, 'Cascadia Code', monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #e2e8f0;
+}
+.code-line { min-height: 1.2em; }
+.tok-kw { color: #c084fc; font-weight: 600; }
+.tok-str { color: #86efac; }
+.tok-num { color: #fbbf24; }
+.tok-cmt { color: #64748b; font-style: italic; }
+.tok-fn { color: #38bdf8; }
+
+/* Reply stats footer */
+.msg-stats {
+  margin-top: 10px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(35, 48, 70, 0.7);
+  font-size: 11px;
+  color: var(--muted);
+  direction: ltr;
+  text-align: right;
+  font-family: 'Segoe UI', Tahoma, system-ui, sans-serif;
+}
+
+/* Attachments */
+.attach-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.attach-thumb-sm { width: 18px; height: 18px; object-fit: cover; border-radius: 4px; }
+.msg-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.msg-img-thumb {
+  max-width: 220px;
+  max-height: 180px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  object-fit: contain;
+  background: #070b12;
+}

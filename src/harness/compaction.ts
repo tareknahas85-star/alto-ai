@@ -1,3 +1,10 @@
+export interface LoopAttachment {
+  name: string
+  mimeType: string
+  kind: 'image' | 'text'
+  data: string
+}
+
 export interface LoopToolCall {
   id: string
   name: string
@@ -7,7 +14,7 @@ export interface LoopToolCall {
 
 export type LoopMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string; attachments?: LoopAttachment[] }
   | { role: 'assistant'; content: string; reasoning?: string; toolCalls?: LoopToolCall[] }
   | { role: 'tool'; toolCallId: string; name: string; content: string }
 
@@ -21,6 +28,13 @@ export function estimateMessageChars(msg: LoopMessage): number {
   }
   if (msg.role === 'tool') {
     return msg.toolCallId.length + msg.name.length + msg.content.length + 16
+  }
+  if (msg.role === 'user' && msg.attachments?.length) {
+    const attChars = msg.attachments.reduce(
+      (sum, att) => sum + (att.kind === 'image' ? 1200 : att.data.length + att.name.length + 32),
+      0
+    )
+    return msg.content.length + attChars + 12
   }
   return msg.content.length + 12
 }

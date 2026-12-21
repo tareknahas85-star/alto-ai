@@ -1,5 +1,7 @@
 import type {
+  AttachmentInput,
   HarnessEvent,
+  ProviderModelsResult,
   ProviderPreset,
   ProviderTestResult,
   SessionEvent,
@@ -175,7 +177,7 @@ class HarnessClient {
 
   async runTurn(
     sessionId: string,
-    payload: { text: string; providerId?: string; cwd?: string }
+    payload: { text: string; providerId?: string; cwd?: string; attachments?: AttachmentInput[] }
   ): Promise<{ turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }> {
     const { status, data } = await this.req<{
       result?: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }
@@ -220,6 +222,22 @@ class HarnessClient {
     systemRole?: boolean
   }): Promise<ProviderTestResult> {
     const { data } = await this.req<ProviderTestResult>('/v1/providers/test', {
+      method: 'POST',
+      body: JSON.stringify({ profile })
+    })
+    return data
+  }
+
+  async listProviderModels(profile: {
+    id: string
+    label: string
+    preset: ProviderPreset
+    baseURL: string
+    apiKey: string
+    model: string
+    enabled: boolean
+  }): Promise<ProviderModelsResult> {
+    const { data } = await this.req<ProviderModelsResult>('/v1/providers/models', {
       method: 'POST',
       body: JSON.stringify({ profile })
     })

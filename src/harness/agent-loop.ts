@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { compactMessages, type LoopMessage } from './compaction'
+import { compactMessages, type LoopAttachment, type LoopMessage } from './compaction'
 import { classifyError, HarnessError, type LlmErrorCode } from './errors'
 import type { ProviderCandidate, ProviderRouter } from './providers'
 import type { SessionEvent, SessionStore } from './session-store'
@@ -52,6 +52,7 @@ export interface RunTurnOptions {
   userText: string
   candidates: ProviderCandidate[]
   systemPrompt?: string
+  attachments?: LoopAttachment[]
   maxTools?: number
   cwd?: string
   temperature?: number
@@ -97,7 +98,11 @@ function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string)
   for (let i = startIdx; i < events.length; i++) {
     const ev = events[i]
     if (ev.type === 'user/message') {
-      messages.push({ role: 'user', content: ev.text })
+      messages.push({
+        role: 'user',
+        content: ev.text,
+        ...(ev.attachments?.length ? { attachments: ev.attachments } : {})
+      })
     } else if (ev.type === 'assistant/message') {
       messages.push({
         role: 'assistant',
@@ -191,7 +196,13 @@ export class AgentLoop {
 
     try {
       this.sessions.recoverInterruptedTurn(sessionId)
-      this.sessions.append(sessionId, { type: 'user/message', id: randomUUID(), text: opts.userText, source: 'user' })
+      this.sessions.append(sessionId, {
+        type: 'user/message',
+        id: randomUUID(),
+        text: opts.userText,
+        source: 'user',
+        ...(opts.attachments?.length ? { attachments: opts.attachments } : {})
+      })
       this.sessions.append(sessionId, { type: 'turn/started', turnId })
       this.emit(sessionId, { type: 'turn/started', turnId })
 

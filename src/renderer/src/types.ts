@@ -1,4 +1,20 @@
-export type ProviderPreset = 'openrouter' | 'deepseek' | 'openai' | 'anthropic' | 'gemini' | 'ollama' | 'custom'
+export type ProviderPreset =
+  | 'openrouter'
+  | 'apinex'
+  | 'nvidia'
+  | 'deepseek'
+  | 'openai'
+  | 'anthropic'
+  | 'gemini'
+  | 'ollama'
+  | 'custom'
+
+export interface AttachmentInput {
+  name: string
+  mimeType: string
+  kind: 'image' | 'text'
+  data: string
+}
 
 export interface PublicProviderProfile {
   id: string
@@ -66,8 +82,10 @@ export interface SessionEvent {
   id?: string
   text?: string
   source?: string
+  attachments?: AttachmentInput[]
   model?: string
   provider?: string
+  usage?: { promptTokens: number; completionTokens: number }
   callId?: string
   name?: string
   arguments?: string
@@ -124,6 +142,13 @@ export interface ProviderTestResult {
   error?: string
 }
 
+export interface ProviderModelsResult {
+  ok: boolean
+  models: string[]
+  latencyMs: number
+  error?: string
+}
+
 declare global {
   interface Window {
     altoClean: {
@@ -148,6 +173,20 @@ export const PRESET_META: Record<
     defaultModel: 'anthropic/claude-sonnet-4',
     needsKey: true,
     placeholder: 'sk-or-v1-...'
+  },
+  apinex: {
+    label: 'APInex',
+    baseURL: 'https://api.apinex.bond/v1',
+    defaultModel: 'free/deepseek-v4.1-flash',
+    needsKey: true,
+    placeholder: 'sk-...'
+  },
+  nvidia: {
+    label: 'NVIDIA NIM',
+    baseURL: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'qwen/qwen3-coder-480b-a35b-instruct',
+    needsKey: true,
+    placeholder: 'nvapi-...'
   },
   deepseek: {
     label: 'DeepSeek',

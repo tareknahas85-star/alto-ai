@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, CheckCircle2, Plus, Trash2, X, XCircle } from 'lucide-react'
+import { ArrowDown, ArrowUp, CheckCircle2, ListFilter, Plus, Trash2, X, XCircle } from 'lucide-react'
 import { useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import {
@@ -20,7 +20,24 @@ interface SettingsModalProps {
   onClose: () => void
 }
 
-const PRESET_LIST: ProviderPreset[] = ['openrouter', 'deepseek', 'openai', 'anthropic', 'gemini', 'ollama', 'custom']
+const PRESET_LIST: ProviderPreset[] = [
+  'openrouter',
+  'apinex',
+  'nvidia',
+  'gemini',
+  'deepseek',
+  'openai',
+  'anthropic',
+  'ollama',
+  'custom'
+]
+
+interface FetchedModelState {
+  loading: boolean
+  models: string[]
+  filter: string
+  error?: string
+}
 
 export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps): ReactElement {
   const [profiles, setProfiles] = useState<DraftProfile[]>(() =>
@@ -42,6 +59,7 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
   const [activeId, setActiveId] = useState<string | undefined>(initial.activeId ?? initial.profiles[0]?.id)
   const [testing, setTesting] = useState<Record<string, boolean>>({})
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({})
+  const [fetchedModels, setFetchedModels] = useState<Record<string, FetchedModelState>>({})
   const [saving, setSaving] = useState(false)
   const [saveMsg, setSaveMsg] = useState('')
 
@@ -112,6 +130,50 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
       }))
     } finally {
       setTesting((t) => ({ ...t, [p.id]: false }))
+    }
+  }
+
+  const fetchModels = async (p: DraftProfile): Promise<void> => {
+    setFetchedModels((prev) => ({
+      ...prev,
+      [p.id]: { loading: true, models: prev[p.id]?.models ?? [], filter: '' }
+    }))
+    try {
+      const res = await harnessClient.listProviderModels({
+        id: p.id,
+        label: p.label,
+        preset: p.preset,
+        baseURL: p.baseURL,
+        apiKey: p.apiKey ?? '',
+        model: p.model,
+        enabled: p.enabled
+      })
+      if (res.ok && res.models.length > 0) {
+        setFetchedModels((prev) => ({
+          ...prev,
+          [p.id]: { loading: false, models: res.models, filter: '' }
+        }))
+      } else {
+        setFetchedModels((prev) => ({
+          ...prev,
+          [p.id]: {
+            loading: false,
+            models: [],
+            filter: '',
+            error: res.error ?? 'لم يتم العثور على موديلات.'
+          }
+        }))
+      }
+    } catch (err) {
+      setFetchedModels((prev) => ({
+        ...prev,
+        [p.id]: {
+          loading: false,
+          models: [],
+          filter: '',
+          error: err instanceof Error ? err.message : String(err)
+        }
+      }))
     }
   }
 
@@ -213,6 +275,50 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                         placeholder={meta.defaultModel}
                         onChange={(e) => update(p.id, { model: e.target.value })}
                       />
+                      {fetchedModels[p.id] && fetchedModels[p.id].models.length > 0 && (() => {
+                        const fm = fetchedModels[p.id]
+                        const needle = fm.filter.trim().toLowerCase()
+                        const visible = needle
+                          ? fm.models.filter((m) => m.toLowerCase().includes(needle))
+                          : fm.models
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
+                            {fm.models.length > 15 && (
+                              <input
+                                className="ltr"
+                                style={{ fontSize: 11, padding: '4px 8px' }}
+                                value={fm.filter}
+                                placeholder={`بحث ضمن ${fm.models.length} موديل...`}
+                                onChange={(e) =>
+                                  setFetchedModels((prev) => ({
+                                    ...prev,
+                                    [p.id]: { ...prev[p.id], filter: e.target.value }
+                                  }))
+                                }
+                              />
+                            )}
+                            <select
+                              className="model-select ltr"
+                              value={fm.models.includes(p.model) ? p.model : ''}
+                              onChange={(e) => {
+                                if (e.target.value) update(p.id, { model: e.target.value })
+                              }}
+                            >
+                              <option value="">اختر من {visible.length} موديل متاح...</option>
+                              {visible.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )
+                      })()}
+                      {fetchedModels[p.id]?.error && (
+                        <span className="test-err" style={{ marginTop: 4, minWidth: 0 }}>
+                          {fetchedModels[p.id].error}
+                        </span>
+                      )}
                     </div>
                     <div className="field">
                       <label>Base URL</label>
@@ -236,9 +342,17 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                    <div style={{ display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10, width: '100%' }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8, width: '100%' }}>
                       <button className="btn btn-sm" disabled={testing[p.id]} onClick={() => void runTest(p)}>
                         {testing[p.id] ? 'جاري الفحص...' : 'فحص الاتصال'}
+                      </button>
+                      <button
+                        className="btn btn-sm"
+                        disabled={fetchedModels[p.id]?.loading}
+                        onClick={() => void fetchModels(p)}
+                      >
+                        <ListFilter size={13} />
+                        {fetchedModels[p.id]?.loading ? 'جاري الجلب...' : 'جلب الموديلات'}
                       </button>
                       {tr &&
                         (tr.ok ? (

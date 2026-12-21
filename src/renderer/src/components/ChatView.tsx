@@ -1,6 +1,7 @@
-import { ChevronDown, ChevronLeft, Play, Send, Square, Wrench } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
-import type { HarnessEvent, SessionEvent } from '../types'
+import { ChevronDown, ChevronLeft, FileText, Paperclip, Play, Send, Square, Wrench, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
+import type { AttachmentInput, HarnessEvent, SessionEvent } from '../types'
+import { MarkdownView } from './MarkdownView'
 
 interface LiveToolCard {
   callId: string
@@ -13,27 +14,75 @@ interface LiveToolCard {
   spilledPath?: string
 }
 
+interface TurnStats {
+  model?: string
+  steps?: number
+  durationMs?: number
+  promptTokens: number
+  completionTokens: number
+}
+
 type TimelineItem =
-  | { kind: 'user'; key: string; text: string; source?: string }
-  | { kind: 'assistant'; key: string; text: string; meta?: string }
+  | { kind: 'user'; key: string; text: string; source?: string; attachments?: AttachmentInput[] }
+  | { kind: 'assistant'; key: string; text: string; meta?: string; stats?: TurnStats }
   | { kind: 'tool'; key: string; tool: LiveToolCard }
   | { kind: 'error'; key: string; text: string }
+
+function formatStats(s: TurnStats): string {
+  const parts: string[] = []
+  if (s.model) parts.push(s.model)
+  if (s.steps !== undefined) parts.push(`${s.steps} ${s.steps === 1 ? 'خطوة' : 'خطوات'}`)
+  if (s.durationMs !== undefined) parts.push(`${(s.durationMs / 1000).toFixed(1)}s`)
+  if (s.promptTokens > 0 || s.completionTokens > 0) {
+    parts.push(`${s.promptTokens} in / ${s.completionTokens} out`)
+  }
+  return parts.join(' · ')
+}
 
 function buildTimeline(events: SessionEvent[]): TimelineItem[] {
   const items: TimelineItem[] = []
   const toolMap = new Map<string, LiveToolCard>()
+  const usageByTurn = new Map<string, { promptTokens: number; completionTokens: number }>()
+  const lastAssistantByTurn = new Map<string, Extract<TimelineItem, { kind: 'assistant' }>>()
 
   for (const ev of events) {
-    if (ev.type === 'user/message' && ev.text) {
-      items.push({ kind: 'user', key: `u-${ev.seq}`, text: ev.text, source: ev.source })
+    if (ev.type === 'user/message' && (ev.text || ev.attachments?.length)) {
+      items.push({
+        kind: 'user',
+        key: `u-${ev.seq}`,
+        text: ev.text ?? '',
+        source: ev.source,
+        attachments: ev.attachments
+      })
     } else if (ev.type === 'assistant/message') {
+      if (ev.turnId && ev.usage) {
+        const prev = usageByTurn.get(ev.turnId) ?? { promptTokens: 0, completionTokens: 0 }
+        usageByTurn.set(ev.turnId, {
+          promptTokens: prev.promptTokens + (ev.usage.promptTokens ?? 0),
+          completionTokens: prev.completionTokens + (ev.usage.completionTokens ?? 0)
+        })
+      }
       if (ev.text && ev.text.trim()) {
-        items.push({
+        const item: Extract<TimelineItem, { kind: 'assistant' }> = {
           kind: 'assistant',
           key: `a-${ev.seq}`,
           text: ev.text,
-          meta: ev.model ? `${ev.provider ?? ''}:${ev.model}` : undefined
-        })
+          meta: ev.model ? `${ev.provider ? `${ev.provider}:` : ''}${ev.model}` : undefined
+        }
+        items.push(item)
+        if (ev.turnId) lastAssistantByTurn.set(ev.turnId, item)
+      }
+    } else if (ev.type === 'turn/completed' && ev.turnId) {
+      const target = lastAssistantByTurn.get(ev.turnId)
+      if (target) {
+        const usage = usageByTurn.get(ev.turnId) ?? { promptTokens: 0, completionTokens: 0 }
+        target.stats = {
+          model: ev.model ?? target.meta,
+          steps: ev.steps,
+          durationMs: ev.durationMs,
+          promptTokens: usage.promptTokens,
+          completionTokens: usage.completionTokens
+        }
       }
     } else if (ev.type === 'tool/call' && ev.callId && ev.name) {
       const card: LiveToolCard = {
@@ -129,13 +178,49 @@ interface ChatViewProps {
   liveTools: LiveToolCard[]
   statusNote: string
   hasProvider: boolean
-  onSend: (text: string) => void
+  onSend: (text: string, attachments?: AttachmentInput[]) => void
   onInbox: (text: string) => void
   onAbort: () => void
   onOpenSettings: () => void
 }
 
 export type { LiveToolCard }
+
+function readFileAsAttachment(file: File): Promise<AttachmentInput | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader()
+    if (file.type.startsWith('image/')) {
+      if (file.size > 4 * 1024 * 1024) {
+        resolve(null)
+        return
+      }
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          resolve({ name: file.name || 'image.png', mimeType: file.type, kind: 'image', data: reader.result })
+        } else resolve(null)
+      }
+      reader.onerror = () => resolve(null)
+      reader.readAsDataURL(file)
+      return
+    }
+    if (file.size > 250 * 1024) {
+      resolve(null)
+      return
+    }
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve({
+          name: file.name || 'file.txt',
+          mimeType: file.type || 'text/plain',
+          kind: 'text',
+          data: reader.result.slice(0, 50_000)
+        })
+      } else resolve(null)
+    }
+    reader.onerror = () => resolve(null)
+    reader.readAsText(file)
+  })
+}
 
 export function ChatView({
   events,
@@ -150,6 +235,8 @@ export function ChatView({
   onOpenSettings
 }: ChatViewProps): ReactElement {
   const [input, setInput] = useState('')
+  const [attachments, setAttachments] = useState<AttachmentInput[]>([])
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => buildTimeline(events), [events])
   const canContinue = useMemo(() => {
@@ -166,12 +253,45 @@ export function ChatView({
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [timeline.length, streamText, liveTools.length, statusNote])
 
+  const addFiles = async (files: File[]): Promise<void> => {
+    const remaining = Math.max(0, 6 - attachments.length)
+    const added: AttachmentInput[] = []
+    for (const f of files.slice(0, remaining)) {
+      const att = await readFileAsAttachment(f)
+      if (att) added.push(att)
+    }
+    if (added.length > 0) setAttachments((prev) => [...prev, ...added].slice(0, 6))
+  }
+
+  const onFilePick = (e: ChangeEvent<HTMLInputElement>): void => {
+    const list = e.target.files ? Array.from(e.target.files) : []
+    e.target.value = ''
+    if (list.length > 0) void addFiles(list)
+  }
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
+    const items = e.clipboardData?.items ? Array.from(e.clipboardData.items) : []
+    const imgs = items
+      .filter((it) => it.type.startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter((f): f is File => f !== null)
+    if (imgs.length > 0) {
+      e.preventDefault()
+      void addFiles(imgs)
+    }
+  }
+
   const submit = (): void => {
     const text = input.trim()
-    if (!text) return
+    if (!text && (running || attachments.length === 0)) return
     setInput('')
-    if (running) onInbox(text)
-    else onSend(text)
+    if (running) {
+      onInbox(text)
+    } else {
+      const toSend = attachments.length > 0 ? attachments : undefined
+      setAttachments([])
+      onSend(text, toSend)
+    }
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -188,7 +308,7 @@ export function ChatView({
           {!hasProvider && timeline.length === 0 ? (
             <div className="empty-state">
               <h2>أهلاً في Alto Clean</h2>
-              <p>نواة نظيفة ومعزولة (Harness v0.1) بـ 9 أدوات أساسية فقط بدون أي تعقيد قديم.</p>
+              <p>نواة نظيفة ومعزولة (Harness v0.2) بـ 9 أدوات أساسية، Markdown، مرفقات، ومزوّدي APInex وNVIDIA وGemini.</p>
               <button className="btn btn-primary" onClick={onOpenSettings}>
                 أضف مزوّد الذكاء الاصطناعي للبدء
               </button>
@@ -203,6 +323,19 @@ export function ChatView({
               if (item.kind === 'user') {
                 return (
                   <div key={item.key} className="msg msg-user">
+                    {item.attachments && item.attachments.length > 0 && (
+                      <div className="msg-attachments">
+                        {item.attachments.map((att, idx) =>
+                          att.kind === 'image' ? (
+                            <img key={idx} src={att.data} alt={att.name} className="msg-img-thumb" title={att.name} />
+                          ) : (
+                            <span key={idx} className="attach-chip">
+                              <FileText size={12} /> {att.name}
+                            </span>
+                          )
+                        )}
+                      </div>
+                    )}
                     {item.text}
                     {item.source === 'inbox' && (
                       <div className="msg-meta">↪ رسالة وسط التشغيل (Inbox)</div>
@@ -213,8 +346,12 @@ export function ChatView({
               if (item.kind === 'assistant') {
                 return (
                   <div key={item.key} className="msg msg-assistant">
-                    {item.text}
-                    {item.meta && <div className="msg-meta">{item.meta}</div>}
+                    <MarkdownView text={item.text} />
+                    {(item.stats || item.meta) && (
+                      <div className="msg-stats">
+                        {item.stats ? formatStats(item.stats) : item.meta}
+                      </div>
+                    )}
                   </div>
                 )
               }
@@ -230,7 +367,11 @@ export function ChatView({
           )}
 
           {running && liveTools.map((t) => <ToolCard key={`live-${t.callId}`} tool={t} />)}
-          {running && streamText && <div className="msg msg-assistant">{streamText}</div>}
+          {running && streamText && (
+            <div className="msg msg-assistant">
+              <MarkdownView text={streamText} />
+            </div>
+          )}
           {running && statusNote && <div className="status-banner">{statusNote}</div>}
           {canContinue && (
             <div style={{ display: 'flex', justifyContent: 'flex-start', paddingTop: 4 }}>
@@ -249,15 +390,59 @@ export function ChatView({
 
       <div className="composer-wrap">
         <div className="composer">
+          {attachments.length > 0 && !running && (
+            <div className="attach-bar">
+              {attachments.map((att, idx) => (
+                <span key={idx} className="attach-chip">
+                  {att.kind === 'image' ? (
+                    <img src={att.data} alt={att.name} className="attach-thumb-sm" />
+                  ) : (
+                    <FileText size={12} />
+                  )}
+                  <span style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {att.name}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    style={{ padding: 1 }}
+                    onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== idx))}
+                    title="إزالة المرفق"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <div className="composer-row">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              accept="image/*,.txt,.md,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.css,.yml,.yaml,.xml,.csv,.log,.sh,.ps1,.sql"
+              onChange={onFilePick}
+            />
+            {!running && (
+              <button
+                type="button"
+                className="btn"
+                title="إرفاق صورة أو ملف نصي/كود"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip size={16} />
+              </button>
+            )}
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
+              onPaste={onPaste}
               placeholder={
                 running
                   ? 'المهمة شغّالة — اكتب تعليمات إضافية لإرسالها وسط التشغيل (Inbox)...'
-                  : 'اكتب طلبك هنا... (Enter للإرسال، Shift+Enter لسطر جديد)'
+                  : 'اكتب طلبك هنا... أو الصق صورة بـ Ctrl+V (Enter للإرسال، Shift+Enter لسطر جديد)'
               }
             />
             {running && (
@@ -268,7 +453,7 @@ export function ChatView({
             )}
             <button
               className="btn btn-primary"
-              disabled={!input.trim() || (!hasProvider && !running)}
+              disabled={(!input.trim() && (running || attachments.length === 0)) || (!hasProvider && !running)}
               onClick={submit}
             >
               <Send size={15} />

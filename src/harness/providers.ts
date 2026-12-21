@@ -4,13 +4,34 @@ import { HarnessError, classifyError, type LlmErrorCode } from './errors'
 import { sleepAbortable, withRetry, type RetryPolicy } from './retry'
 import type { ToolDefinition } from './tools'
 
-export type ProviderPreset = 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'openrouter' | 'ollama' | 'custom'
+export type ProviderPreset =
+  | 'openai'
+  | 'anthropic'
+  | 'gemini'
+  | 'deepseek'
+  | 'openrouter'
+  | 'apinex'
+  | 'nvidia'
+  | 'ollama'
+  | 'custom'
 
 export const PROVIDER_PRESETS: Record<ProviderPreset, { label: string; baseURL: string; defaultModel: string; needsKey: boolean }> = {
   openrouter: {
     label: 'OpenRouter',
     baseURL: 'https://openrouter.ai/api/v1',
     defaultModel: 'anthropic/claude-sonnet-4',
+    needsKey: true
+  },
+  apinex: {
+    label: 'APInex',
+    baseURL: 'https://api.apinex.bond/v1',
+    defaultModel: 'free/deepseek-v4.1-flash',
+    needsKey: true
+  },
+  nvidia: {
+    label: 'NVIDIA NIM',
+    baseURL: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'qwen/qwen3-coder-480b-a35b-instruct',
     needsKey: true
   },
   deepseek: {
@@ -153,7 +174,12 @@ function toOpenAIMessages(
       const prefix = `${sysParts.join('\n\n')}\n\n`
       const firstUserIdx = rest.findIndex((m) => m.role === 'user')
       if (firstUserIdx >= 0 && rest[firstUserIdx].role === 'user') {
-        rest[firstUserIdx] = { role: 'user', content: `${prefix}${rest[firstUserIdx].content}` }
+        const firstUser = rest[firstUserIdx]
+        rest[firstUserIdx] = {
+          role: 'user',
+          content: `${prefix}${firstUser.content}`,
+          ...(firstUser.attachments?.length ? { attachments: firstUser.attachments } : {})
+        }
       } else {
         rest.unshift({ role: 'user', content: prefix.trim() })
       }
@@ -167,7 +193,31 @@ function toOpenAIMessages(
 
   return working.map((m): OpenAI.Chat.ChatCompletionMessageParam => {
     if (m.role === 'system') return { role: 'system', content: m.content }
-    if (m.role === 'user') return { role: 'user', content: m.content }
+    if (m.role === 'user') {
+      if (m.attachments?.length) {
+        let fullText = m.content
+        const images = m.attachments.filter((a) => a.kind === 'image' && a.data.startsWith('data:image/'))
+        for (const att of m.attachments) {
+          if (att.kind === 'text') {
+            fullText += `\n\n[Attached file: ${att.name}]\n\`\`\`\n${att.data}\n\`\`\``
+          }
+        }
+        if (images.length > 0) {
+          return {
+            role: 'user',
+            content: [
+              { type: 'text', text: fullText },
+              ...images.map((img) => ({
+                type: 'image_url' as const,
+                image_url: { url: img.data }
+              }))
+            ]
+          } as OpenAI.Chat.ChatCompletionMessageParam
+        }
+        return { role: 'user', content: fullText }
+      }
+      return { role: 'user', content: m.content }
+    }
     if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId, content: m.content }
     if (m.toolCalls?.length) {
       const hasAnyExtra = m.toolCalls.some((tc) => Boolean(tc.extraContent))
@@ -712,6 +762,173 @@ export async function testProviderProfile(
       code: classified.code,
       status: classified.status,
       error: classified.message.slice(0, 420)
+    }
+  }
+}
+
+const NVIDIA_NOT_CHAT =
+  /starcoder|detector|calibration|ising|-e4b|embed|rerank|retriev|guard|safety|reward|-vl\b|vl-|clip|parse|whisper|tts|riva|canary|parakeet|image|diffusion|flux|sdxl|stable|cosmos|gliner|nemoguard|content-safety|topic-control|jailbreak|segment|ocr|paddle|bge|e5-|arctic-embed|nv-embed|nvclip|fuyu|neva|kosmos|deplot|audio|speech|translate|sana|trellis|usdcode|molmim|genmol|diffdock|esm|alphafold|boltz|evo2|proteinmpnn|rfdiffusion/i
+
+const NVIDIA_PREFERRED = [
+  'qwen/qwen3-coder-480b-a35b-instruct',
+  'deepseek-ai/deepseek-v3.1',
+  'moonshotai/kimi-k2-instruct',
+  'meta/llama-3.3-70b-instruct',
+  'nvidia/llama-3.3-nemotron-super-49b-v1.5',
+  'openai/gpt-oss-120b',
+  'nvidia/nemotron-3-ultra-550b-a55b'
+]
+
+export function filterNvidiaChatModels(ids: string[]): string[] {
+  const unique = [...new Set(ids.map((s) => s.trim()).filter(Boolean))]
+  const pref = NVIDIA_PREFERRED.filter((m) => unique.includes(m))
+  const rest = unique
+    .filter((m) => !NVIDIA_PREFERRED.includes(m) && !NVIDIA_NOT_CHAT.test(m))
+    .sort((a, b) => a.localeCompare(b))
+  return [...pref, ...rest]
+}
+
+function dedupeCap(ids: string[], cap: number = 150): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of ids) {
+    const id = raw.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+    if (out.length >= cap) break
+  }
+  return out
+}
+
+function extractModelIds(payload: unknown): string[] {
+  const items = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object'
+      ? Array.isArray((payload as { data?: unknown }).data)
+        ? (payload as { data: unknown[] }).data
+        : Array.isArray((payload as { models?: unknown }).models)
+          ? (payload as { models: unknown[] }).models
+          : []
+      : []
+  const ids: string[] = []
+  for (const item of items) {
+    if (typeof item === 'string') ids.push(item)
+    else if (item && typeof item === 'object') {
+      const id = (item as { id?: unknown }).id
+      const name = (item as { name?: unknown }).name
+      if (typeof id === 'string' && id.trim()) ids.push(id)
+      else if (typeof name === 'string' && name.trim()) ids.push(name)
+    }
+  }
+  return ids
+}
+
+export async function listProviderModels(
+  profile: ConfiguredProviderProfile,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; models: string[]; latencyMs: number; error?: string }> {
+  const started = Date.now()
+  const baseURL = (profile.baseURL.trim() || PROVIDER_PRESETS[profile.preset]?.baseURL || '').replace(/\/+$/, '')
+  const apiKey = profile.apiKey.trim()
+
+  if (!baseURL) {
+    return { ok: false, models: [], latencyMs: 0, error: 'Base URL is required.' }
+  }
+  if (PROVIDER_PRESETS[profile.preset]?.needsKey && !apiKey && profile.preset !== 'apinex') {
+    return { ok: false, models: [], latencyMs: 0, error: 'API key is required to list models.' }
+  }
+
+  const timeoutSignal = AbortSignal.timeout(15_000)
+  const fetchSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+
+  const headers: Record<string, string> = { accept: 'application/json' }
+  if (apiKey) {
+    headers.authorization = `Bearer ${apiKey}`
+    if (profile.preset === 'anthropic') {
+      headers['x-api-key'] = apiKey
+      headers['anthropic-version'] = '2023-06-01'
+    }
+  }
+
+  try {
+    if (profile.preset === 'apinex') {
+      try {
+        const pubRes = await fetch('https://apinex.bond/api/public/models', { signal: fetchSignal })
+        if (pubRes.ok) {
+          const pubJson = (await pubRes.json()) as unknown
+          const entries = Array.isArray(pubJson)
+            ? pubJson
+            : pubJson && typeof pubJson === 'object' && Array.isArray((pubJson as { data?: unknown }).data)
+              ? (pubJson as { data: unknown[] }).data
+              : pubJson && typeof pubJson === 'object' && Array.isArray((pubJson as { models?: unknown }).models)
+                ? (pubJson as { models: unknown[] }).models
+                : []
+          const typed = entries.filter((e): e is { id?: string; allowFree?: boolean; supportsTools?: boolean } =>
+            Boolean(e && typeof e === 'object' && typeof (e as { id?: unknown }).id === 'string')
+          )
+          const sorted = [...typed].sort((a, b) => {
+            const sa = (a.allowFree ? 2 : 0) + (a.supportsTools ? 1 : 0)
+            const sb = (b.allowFree ? 2 : 0) + (b.supportsTools ? 1 : 0)
+            if (sb !== sa) return sb - sa
+            return String(a.id).localeCompare(String(b.id))
+          })
+          const models = dedupeCap(sorted.map((e) => String(e.id)))
+          if (models.length > 0) {
+            return { ok: true, models, latencyMs: Date.now() - started }
+          }
+        }
+      } catch {
+        /* fallback to authenticated /models */
+      }
+    }
+
+    if (profile.preset === 'ollama') {
+      try {
+        const r1 = await fetch(`${baseURL}/models`, { headers, signal: fetchSignal })
+        if (r1.ok) {
+          const models = dedupeCap(extractModelIds(await r1.json()))
+          if (models.length > 0) return { ok: true, models, latencyMs: Date.now() - started }
+        }
+      } catch {
+        /* try /api/tags */
+      }
+      const tagsUrl = `${baseURL.replace(/\/v1$/, '')}/api/tags`
+      const r2 = await fetch(tagsUrl, { signal: fetchSignal })
+      if (!r2.ok) {
+        return { ok: false, models: [], latencyMs: Date.now() - started, error: `HTTP ${r2.status}` }
+      }
+      const models = dedupeCap(extractModelIds(await r2.json()))
+      return { ok: true, models, latencyMs: Date.now() - started }
+    }
+
+    const res = await fetch(`${baseURL}/models`, { headers, signal: fetchSignal })
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      return {
+        ok: false,
+        models: [],
+        latencyMs: Date.now() - started,
+        error: `HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`
+      }
+    }
+    let ids = extractModelIds(await res.json())
+    if (profile.preset === 'gemini') {
+      const normalized = ids.map((id) => id.replace(/^models\//, ''))
+      const onlyGemini = normalized.filter((id) => id.toLowerCase().startsWith('gemini-'))
+      ids = onlyGemini.length > 0 ? onlyGemini : normalized
+    } else if (profile.preset === 'nvidia') {
+      ids = filterNvidiaChatModels(ids)
+    } else {
+      ids = ids.sort((a, b) => a.localeCompare(b))
+    }
+    return { ok: true, models: dedupeCap(ids), latencyMs: Date.now() - started }
+  } catch (err) {
+    return {
+      ok: false,
+      models: [],
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : String(err)
     }
   }
 }

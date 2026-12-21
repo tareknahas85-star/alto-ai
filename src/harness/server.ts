@@ -3,9 +3,11 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { AgentLoop, type HarnessEvent } from './agent-loop'
+import type { LoopAttachment } from './compaction'
 import { HarnessError } from './errors'
 import {
   buildCandidatesFromProfiles,
+  listProviderModels,
   ProviderRouter,
   testProviderProfile,
   type ConfiguredProviderProfile,
@@ -65,7 +67,7 @@ function sendJson(req: IncomingMessage, res: ServerResponse, status: number, bod
   res.end(payload)
 }
 
-function readJsonBody(req: IncomingMessage, maxBytes: number = 1_000_000): Promise<Record<string, unknown>> {
+function readJsonBody(req: IncomingMessage, maxBytes: number = 12 * 1024 * 1024): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let total = 0
@@ -172,7 +174,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.1.2' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '0.2.0' })
       return
     }
 
@@ -255,9 +257,35 @@ export class HarnessServer {
       if (method === 'POST' && turnsMatch) {
         const sessionId = decodeURIComponent(turnsMatch[1])
         const body = await readJsonBody(req)
-        const userText = typeof body.text === 'string' ? body.text : ''
+        const rawText = typeof body.text === 'string' ? body.text : ''
+        const attachments: LoopAttachment[] = []
+        if (Array.isArray(body.attachments)) {
+          if (body.attachments.length > 6) {
+            sendJson(req, res, 400, { error: 'Maximum 6 attachments per message' })
+            return
+          }
+          for (const item of body.attachments) {
+            if (!item || typeof item !== 'object') continue
+            const rec = item as Record<string, unknown>
+            const kind = rec.kind
+            const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 160) : ''
+            const mimeType = typeof rec.mimeType === 'string' ? rec.mimeType.trim().slice(0, 120) : ''
+            const data = typeof rec.data === 'string' ? rec.data : ''
+            if (!name || !data || (kind !== 'image' && kind !== 'text')) continue
+            if (kind === 'text' && data.length > 50_000) {
+              sendJson(req, res, 400, { error: `Text attachment "${name}" exceeds 50,000 characters` })
+              return
+            }
+            if (kind === 'image' && (!data.startsWith('data:image/') || data.length > 6_000_000)) {
+              sendJson(req, res, 400, { error: `Image attachment "${name}" is invalid or too large` })
+              return
+            }
+            attachments.push({ name, mimeType: mimeType || (kind === 'image' ? 'image/png' : 'text/plain'), kind, data })
+          }
+        }
+        const userText = rawText.trim() ? rawText : attachments.length > 0 ? 'انظر إلى المرفقات.' : ''
         if (!userText.trim()) {
-          sendJson(req, res, 400, { error: 'text is required' })
+          sendJson(req, res, 400, { error: 'text or attachments is required' })
           return
         }
         const preferredId = typeof body.providerId === 'string' ? body.providerId : this.activeProfileId
@@ -275,6 +303,7 @@ export class HarnessServer {
           sessionId,
           userText,
           candidates,
+          attachments: attachments.length > 0 ? attachments : undefined,
           systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
           maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
           cwd: typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
@@ -310,6 +339,23 @@ export class HarnessServer {
           apiKey: raw.apiKey && raw.apiKey.trim() ? raw.apiKey.trim() : saved?.apiKey ?? ''
         }
         const result = await testProviderProfile(merged)
+        sendJson(req, res, 200, result)
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/providers/models') {
+        const body = await readJsonBody(req)
+        const raw = body.profile as ConfiguredProviderProfile | undefined
+        if (!raw || typeof raw !== 'object') {
+          sendJson(req, res, 400, { error: 'profile is required' })
+          return
+        }
+        const saved = this.profiles.find((p) => p.id === raw.id)
+        const merged: ConfiguredProviderProfile = {
+          ...raw,
+          apiKey: raw.apiKey && raw.apiKey.trim() ? raw.apiKey.trim() : saved?.apiKey ?? ''
+        }
+        const result = await listProviderModels(merged)
         sendJson(req, res, 200, result)
         return
       }

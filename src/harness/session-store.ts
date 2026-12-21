@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { LoopAttachment } from './compaction'
 
 export interface SessionUsage {
   promptTokens: number
@@ -16,7 +17,7 @@ export interface SessionToolCallRef {
 
 export type SessionEventPayload =
   | { type: 'session/created'; title?: string; cwd?: string }
-  | { type: 'user/message'; id: string; text: string; source?: 'user' | 'inbox' }
+  | { type: 'user/message'; id: string; text: string; source?: 'user' | 'inbox'; attachments?: LoopAttachment[] }
   | { type: 'turn/started'; turnId: string }
   | {
       type: 'assistant/message'
