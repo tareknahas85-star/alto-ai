@@ -26,7 +26,7 @@ import {
   type ProviderCandidate
 } from './providers'
 import { SessionStore } from './session-store'
-import { registerSkillTools, sanitizeSkillSlug, SkillStore } from './skills'
+import { parseGeneratedSkillDraft, registerSkillTools, SkillStore } from './skills'
 import { ToolRegistry } from './tools'
 import { transcribeWithGoogleOrFallback } from './voice'
 
@@ -279,7 +279,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.2.1' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.2.2' })
       return
     }
 
@@ -807,24 +807,14 @@ export class HarnessServer {
             { role: 'user', content: idea }
           ],
           temperature: 0.3,
-          maxTokens: 1200
+          maxTokens: 4096
         })
-        const cleaned = gen.text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim()
-        let parsed: { slug?: string; name?: string; description?: string; body?: string }
-        try {
-          parsed = JSON.parse(cleaned) as { slug?: string; name?: string; description?: string; body?: string }
-        } catch {
+        const draft = parseGeneratedSkillDraft(gen.text, idea)
+        if (!draft) {
           sendJson(req, res, 502, { error: 'تعذّر قراءة مسودة السكيل المولّدة — حاول مرة أخرى.' })
           return
         }
-        sendJson(req, res, 200, {
-          draft: {
-            slug: sanitizeSkillSlug(parsed.slug || idea),
-            name: String(parsed.name || idea).slice(0, 80),
-            description: String(parsed.description || idea).slice(0, 200),
-            body: String(parsed.body || '').trim()
-          }
-        })
+        sendJson(req, res, 200, { draft })
         return
       }
 

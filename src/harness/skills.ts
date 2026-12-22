@@ -242,6 +242,124 @@ export function parseSkillMarkdown(
   }
 }
 
+export interface GeneratedSkillDraft {
+  slug: string
+  name: string
+  description: string
+  body: string
+}
+
+function escapeRawNewlinesInJsonStrings(raw: string): string {
+  let out = ''
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (inString) {
+      if (escaped) {
+        out += ch
+        escaped = false
+      } else if (ch === '\\') {
+        out += ch
+        escaped = true
+      } else if (ch === '"') {
+        out += ch
+        inString = false
+      } else if (ch === '\n') {
+        out += '\\n'
+      } else if (ch === '\r') {
+        // skip raw CR inside JSON string
+      } else if (ch === '\t') {
+        out += '\\t'
+      } else {
+        out += ch
+      }
+      continue
+    }
+    if (ch === '"') inString = true
+    out += ch
+  }
+  return out
+}
+
+/**
+ * Robustly extracts a skill draft from LLM output that may be strict JSON,
+ * prose-wrapped JSON, JSON with raw newlines/trailing commas, or raw SKILL.md.
+ */
+export function parseGeneratedSkillDraft(
+  rawText: string,
+  fallbackIdea: string
+): GeneratedSkillDraft | null {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json|markdown|md|yaml)?\s*/i, '')
+    .replace(/\s*```\s*$/, '')
+    .trim()
+  if (!cleaned) return null
+
+  const toDraft = (obj: { slug?: unknown; name?: unknown; description?: unknown; body?: unknown }): GeneratedSkillDraft | null => {
+    const body = typeof obj.body === 'string' ? obj.body.trim() : ''
+    if (!body) return null
+    const slugSrc = typeof obj.slug === 'string' && obj.slug.trim() ? obj.slug : fallbackIdea
+    const nameSrc = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : fallbackIdea.trim()
+    const descSrc =
+      typeof obj.description === 'string' && obj.description.trim()
+        ? obj.description.trim()
+        : fallbackIdea.trim()
+    return {
+      slug: sanitizeSkillSlug(slugSrc),
+      name: nameSrc.slice(0, 80),
+      description: descSrc.slice(0, 200),
+      body
+    }
+  }
+
+  const tryJson = (candidate: string): GeneratedSkillDraft | null => {
+    try {
+      const parsed = JSON.parse(candidate) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return toDraft(parsed as Record<string, unknown>)
+      }
+    } catch {
+      // continue to fallback
+    }
+    return null
+  }
+
+  // Pass 1: direct JSON parse
+  const p1 = tryJson(cleaned)
+  if (p1) return p1
+
+  // Pass 2: outermost JSON object (with prose stripped, raw newlines escaped, trailing commas removed)
+  const firstBrace = cleaned.indexOf('{')
+  const lastBrace = cleaned.lastIndexOf('}')
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const slice = cleaned.slice(firstBrace, lastBrace + 1)
+    const p2 = tryJson(slice)
+    if (p2) return p2
+
+    const repaired = escapeRawNewlinesInJsonStrings(slice).replace(/,\s*([}\]])/g, '$1')
+    const p2r = tryJson(repaired)
+    if (p2r) return p2r
+  }
+
+  // Pass 3: fallback to raw SKILL.md (frontmatter or Markdown instructions)
+  if (cleaned.startsWith('---') || cleaned.length >= 20) {
+    const parsedMd = parseSkillMarkdown(cleaned, sanitizeSkillSlug(fallbackIdea))
+    const body = parsedMd.body.trim()
+    if (body) {
+      return {
+        slug: sanitizeSkillSlug(parsedMd.name || fallbackIdea),
+        name: parsedMd.name.slice(0, 80),
+        description: parsedMd.description.slice(0, 200),
+        body
+      }
+    }
+  }
+
+  return null
+}
+
 export function formatSkillMarkdown(input: {
   name: string
   description: string
@@ -740,7 +858,9 @@ export class SkillStore {
         detail.referenceFiles.length > 0
           ? `\nAvailable reference files (read via skill_read): ${detail.referenceFiles.join(', ')}`
           : ''
-      parts.push(`[ACTIVE SKILL: ${detail.name} (${detail.slug})]\n${trimmedBody}${refHint}`)
+      parts.push(
+        `[ACTIVE SKILL: ${detail.name} (${detail.slug}) — Already loaded in full; do NOT call fs_list/fs_read/skill_read to re-read SKILL.md]\n${trimmedBody}${refHint}`
+      )
     }
 
     const enabled = this.listForContext(cwd).filter(

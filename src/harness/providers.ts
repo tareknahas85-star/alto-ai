@@ -194,6 +194,115 @@ function mergeExtraContent(
   return merged
 }
 
+export interface StreamToolCallDelta {
+  index?: number
+  id?: string
+  function?: { name?: string; arguments?: string }
+  extra_content?: Record<string, unknown>
+}
+
+interface StreamToolCallSlot {
+  orderKey: number
+  seq: number
+  id: string
+  hasExplicitId: boolean
+  name: string
+  arguments: string
+  extraContent?: Record<string, unknown>
+}
+
+function isBalancedJsonObject(raw: string): boolean {
+  const s = raw.trim()
+  if (!s.startsWith('{') || !s.endsWith('}')) return false
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0 && i < s.length - 1) return false
+    }
+  }
+  return depth === 0 && !inString
+}
+
+/**
+ * Accumulates OpenAI-compatible SSE `delta.tool_calls` chunks.
+ * Handles both standard chunked streaming (distinct `index` per call) AND
+ * Gemini OpenAI-compat parallel calls that reuse `index: 0` (or omit `index`)
+ * while emitting distinct `id`s or consecutive complete `{name, arguments}` objects.
+ */
+export class StreamToolCallAccumulator {
+  private readonly slots: StreamToolCallSlot[] = []
+  private readonly activeByIndex = new Map<number, number>()
+
+  push(tc: StreamToolCallDelta): void {
+    const idx = tc.index ?? 0
+    const existingSlotPos = this.activeByIndex.get(idx)
+    const current = existingSlotPos !== undefined ? this.slots[existingSlotPos] : undefined
+
+    const incomingId = typeof tc.id === 'string' && tc.id.trim() ? tc.id.trim() : undefined
+    const incomingName = tc.function?.name ?? ''
+    const incomingArgs = tc.function?.arguments ?? ''
+
+    const startsNewCall =
+      !current ||
+      (incomingId !== undefined && current.hasExplicitId && incomingId !== current.id) ||
+      (incomingName.length > 0 && current.name.length > 0 && current.arguments.trim().length > 0) ||
+      (incomingArgs.length > 0 &&
+        incomingArgs.trimStart().startsWith('{') &&
+        isBalancedJsonObject(current.arguments))
+
+    if (startsNewCall) {
+      const seq = this.slots.length
+      const slot: StreamToolCallSlot = {
+        orderKey: idx,
+        seq,
+        id: incomingId ?? `call_${idx}_${seq}`,
+        hasExplicitId: Boolean(incomingId),
+        name: incomingName,
+        arguments: incomingArgs,
+        ...(tc.extra_content && typeof tc.extra_content === 'object'
+          ? { extraContent: mergeExtraContent(undefined, tc.extra_content) }
+          : {})
+      }
+      this.slots.push(slot)
+      this.activeByIndex.set(idx, seq)
+      return
+    }
+
+    if (incomingId && !current.hasExplicitId) {
+      current.id = incomingId
+      current.hasExplicitId = true
+    }
+    if (incomingName) current.name += incomingName
+    if (incomingArgs) current.arguments += incomingArgs
+    if (tc.extra_content && typeof tc.extra_content === 'object') {
+      current.extraContent = mergeExtraContent(current.extraContent, tc.extra_content)
+    }
+  }
+
+  toLoopToolCalls(): LoopToolCall[] {
+    return [...this.slots]
+      .sort((a, b) => a.orderKey - b.orderKey || a.seq - b.seq)
+      .map((v) => ({
+        id: v.id,
+        name: v.name,
+        arguments: v.arguments,
+        ...(v.extraContent ? { extraContent: v.extraContent } : {})
+      }))
+  }
+}
+
 function toOpenAIMessages(
   messages: LoopMessage[],
   systemRole: boolean,
@@ -358,10 +467,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
         let deltaExtraContent: Record<string, unknown> | undefined
         let finishReason: string | undefined
         let usage: { promptTokens: number; completionTokens: number } | undefined
-        const toolAccum = new Map<
-          number,
-          { id: string; name: string; arguments: string; extraContent?: Record<string, unknown> }
-        >()
+        const toolAccum = new StreamToolCallAccumulator()
 
         for await (const chunk of stream) {
           const choice = chunk.choices?.[0]
@@ -372,12 +478,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
                 reasoning_content?: string | null
                 reasoning?: string | null
                 extra_content?: Record<string, unknown>
-                tool_calls?: Array<{
-                  index?: number
-                  id?: string
-                  function?: { name?: string; arguments?: string }
-                  extra_content?: Record<string, unknown>
-                }>
+                tool_calls?: StreamToolCallDelta[]
               }
             | undefined
 
@@ -392,15 +493,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
           }
           if (delta?.tool_calls?.length) {
             for (const tc of delta.tool_calls) {
-              const idx = tc.index ?? 0
-              const prev = toolAccum.get(idx) ?? { id: tc.id ?? `call_${idx}`, name: '', arguments: '' }
-              if (tc.id) prev.id = tc.id
-              if (tc.function?.name) prev.name += tc.function.name
-              if (tc.function?.arguments) prev.arguments += tc.function.arguments
-              if (tc.extra_content && typeof tc.extra_content === 'object') {
-                prev.extraContent = mergeExtraContent(prev.extraContent, tc.extra_content)
-              }
-              toolAccum.set(idx, prev)
+              toolAccum.push(tc)
             }
           }
           if (chunk.usage) {
@@ -411,14 +504,7 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
           }
         }
 
-        const toolCalls: LoopToolCall[] = [...toolAccum.entries()]
-          .sort(([a], [b]) => a - b)
-          .map(([, v]) => ({
-            id: v.id,
-            name: v.name,
-            arguments: v.arguments,
-            ...(v.extraContent ? { extraContent: v.extraContent } : {})
-          }))
+        const toolCalls = toolAccum.toLoopToolCalls()
         if (deltaExtraContent && toolCalls.length > 0 && !toolCalls[0].extraContent) {
           toolCalls[0].extraContent = deltaExtraContent
         }

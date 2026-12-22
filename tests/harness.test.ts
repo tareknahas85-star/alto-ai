@@ -40,6 +40,7 @@ import {
   OpenAICompatAdapter,
   PROVIDER_PRESETS,
   ProviderRouter,
+  StreamToolCallAccumulator,
   type LlmCompletionRequest,
   type LlmCompletionResponse,
   type LlmProviderAdapter
@@ -48,6 +49,7 @@ import { computeLocalDelay, decideRetry, DEFAULT_RETRY_POLICY, withRetry } from 
 import { HarnessServer } from '../src/harness/server'
 import { SessionStore } from '../src/harness/session-store'
 import {
+  parseGeneratedSkillDraft,
   parseSkillMarkdown,
   registerSkillTools,
   SkillStore
@@ -2222,7 +2224,7 @@ test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELET
   try {
     const hRes = await fetch(`${info.url}/health`)
     const hJson = (await hRes.json()) as { version: string }
-    assert.equal(hJson.version, '1.2.1')
+    assert.equal(hJson.version, '1.2.2')
 
     const listRes = await fetch(`${info.url}/v1/connectors`, { headers })
     assert.equal(listRes.status, 200)
@@ -2473,7 +2475,8 @@ test('v1.1.0: Progressive Disclosure prompt index, explicit /slug injection, and
     const explicit = store.extractExplicitSkillSlugs('/rtl-copy اكتب صفحة هبوط')
     assert.deepEqual(explicit, ['rtl-copy'])
     const explicitBlock = store.buildPromptBlock(undefined, explicit)
-    assert.ok(explicitBlock.includes('[ACTIVE SKILL: RTL Copywriter (rtl-copy)]'))
+    assert.ok(explicitBlock.includes('[ACTIVE SKILL: RTL Copywriter (rtl-copy)'))
+    assert.ok(explicitBlock.includes('Already loaded in full'))
     assert.ok(explicitBlock.includes('Use direct Arabic verbs and short cards.'))
 
     // skill_read tool works cleanly
@@ -3004,4 +3007,112 @@ test('v1.2.1: media_generate_audio sends explicit TTS directive and falls back t
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('v1.2.2: StreamToolCallAccumulator separates parallel Gemini tool_calls sharing index=0', () => {
+  // Case 1: 4 parallel doc_write calls sharing index=0 with distinct ids
+  const acc1 = new StreamToolCallAccumulator()
+  acc1.push({ index: 0, id: 'call_1', function: { name: 'doc_write', arguments: '{"path":"a.xlsx"}' } })
+  acc1.push({ index: 0, id: 'call_2', function: { name: 'doc_write', arguments: '{"path":"b.docx"}' } })
+  acc1.push({ index: 0, id: 'call_3', function: { name: 'doc_write', arguments: '{"path":"c.pptx"}' } })
+  acc1.push({ index: 0, id: 'call_4', function: { name: 'doc_write', arguments: '{"path":"d.pdf"}' } })
+  const out1 = acc1.toLoopToolCalls()
+  assert.equal(out1.length, 4)
+  assert.deepEqual(out1.map((c) => c.name), ['doc_write', 'doc_write', 'doc_write', 'doc_write'])
+  assert.deepEqual(out1.map((c) => c.id), ['call_1', 'call_2', 'call_3', 'call_4'])
+  assert.equal(JSON.parse(out1[3].arguments).path, 'd.pdf')
+
+  // Case 2: 2 parallel calls sharing index=0 with NO ids
+  const acc2 = new StreamToolCallAccumulator()
+  acc2.push({ index: 0, function: { name: 'fs_read', arguments: '{"path":"C:\\\\Windows\\\\System32\\\\drivers\\\\etc\\\\hosts"}' } })
+  acc2.push({ index: 0, function: { name: 'web_fetch', arguments: '{"url":"http://127.0.0.1/"}' } })
+  const out2 = acc2.toLoopToolCalls()
+  assert.equal(out2.length, 2)
+  assert.deepEqual(out2.map((c) => c.name), ['fs_read', 'web_fetch'])
+
+  // Case 3: Standard OpenAI chunked streaming (split name & split args across chunks)
+  const acc3 = new StreamToolCallAccumulator()
+  acc3.push({ index: 0, id: 'call_std_0', function: { name: 'doc_', arguments: '' } })
+  acc3.push({ index: 0, function: { name: 'write', arguments: '{"pa' } })
+  acc3.push({ index: 0, function: { arguments: 'th":"ok.docx"}' } })
+  acc3.push({ index: 1, id: 'call_std_1', function: { name: 'doc_read', arguments: '{"path":"ok.docx"}' } })
+  const out3 = acc3.toLoopToolCalls()
+  assert.equal(out3.length, 2)
+  assert.equal(out3[0].name, 'doc_write')
+  assert.equal(out3[0].id, 'call_std_0')
+  assert.equal(out3[0].arguments, '{"path":"ok.docx"}')
+  assert.equal(out3[1].name, 'doc_read')
+  assert.equal(out3[1].id, 'call_std_1')
+})
+
+test('v1.2.2: resolveOrchestratedRoute manual mode excludes unrequested cli_* profiles', async () => {
+  const cache = new ModelPoolCache({
+    fetcher: async () => ({ ok: true, models: [] })
+  })
+  const router = new ProviderRouter()
+  const apiProfile = {
+    id: 'gem_1',
+    label: 'Gemini API',
+    preset: 'gemini' as const,
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: 'fake-key',
+    model: 'gemini-2.5-flash',
+    enabled: true,
+    autoPool: false
+  }
+  const cliProfile = {
+    id: '__cli_claude__',
+    label: 'Claude CLI',
+    preset: 'cli_claude' as const,
+    baseURL: 'local-cli',
+    apiKey: '',
+    model: 'sonnet',
+    enabled: true,
+    autoPool: false
+  }
+
+  const decApi = await resolveOrchestratedRoute({
+    profiles: [cliProfile, apiProfile],
+    preferredProviderId: 'gem_1',
+    preferredModelId: 'gemini-2.5-flash',
+    mode: 'manual',
+    userText: 'hello',
+    poolCache: cache,
+    router
+  })
+  assert.equal(decApi.provider, 'gem_1')
+  assert.ok(!decApi.candidates.some((c) => c.providerId === '__cli_claude__'))
+
+  const decCli = await resolveOrchestratedRoute({
+    profiles: [apiProfile, cliProfile],
+    preferredProviderId: '__cli_claude__',
+    preferredModelId: 'sonnet',
+    mode: 'manual',
+    userText: 'hello',
+    poolCache: cache,
+    router
+  })
+  assert.equal(decCli.provider, '__cli_claude__')
+  assert.equal(decCli.model, 'sonnet')
+})
+
+test('v1.2.2: parseGeneratedSkillDraft handles prose-wrapped JSON and raw SKILL.md fallback', () => {
+  // Prose + fenced JSON + trailing comma
+  const proseJson = `إليك مسودة السكيل:\n\`\`\`json\n{"slug":"contract-review","name":"مراجعة العقود","description":"مراجعة عقود العمل","body":"1. اقرأ العقد\n2. استخرج البنود الخطرة",}\n\`\`\`\nبالتوفيق!`
+  const d1 = parseGeneratedSkillDraft(proseJson, 'contract review')
+  assert.ok(d1)
+  assert.equal(d1.slug, 'contract-review')
+  assert.equal(d1.name, 'مراجعة العقود')
+  assert.ok(d1.body.includes('استخرج البنود الخطرة'))
+
+  // Raw SKILL.md fallback
+  const rawMd = `---\nname: "Labor Contract Reviewer"\ndescription: "Flags risky clauses"\n---\n\n# Workflow\n1. Inspect termination clause.\n2. Highlight penalties.`
+  const d2 = parseGeneratedSkillDraft(rawMd, 'fallback')
+  assert.ok(d2)
+  assert.equal(d2.slug, 'labor-contract-reviewer')
+  assert.ok(d2.body.includes('Inspect termination clause'))
+
+  // Garbage / empty returns null
+  assert.equal(parseGeneratedSkillDraft('hi', 'fallback'), null)
+  assert.equal(parseGeneratedSkillDraft('   ', 'fallback'), null)
 })

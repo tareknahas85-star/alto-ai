@@ -237,9 +237,13 @@ export async function resolveOrchestratedRoute(opts: {
 
   if (opts.mode === 'manual') {
     const targetId = opts.preferredProviderId ?? opts.activeId
+    const manualUsable = usable.filter((p) => p.id === targetId || !p.preset.startsWith('cli_'))
     const sortedProfiles = targetId
-      ? [...usable.filter((p) => p.id === targetId), ...usable.filter((p) => p.id !== targetId)]
-      : usable
+      ? [
+          ...manualUsable.filter((p) => p.id === targetId),
+          ...manualUsable.filter((p) => p.id !== targetId)
+        ]
+      : manualUsable
     const candidates: ProviderCandidate[] = []
     const seen = new Set<string>()
 
