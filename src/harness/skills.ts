@@ -142,6 +142,20 @@ const STARTER_SKILLS: readonly BuiltinSkillDef[] = [
 2. Keep Issue and PR descriptions structured: Context, Changes/Findings, Verification, Next Steps.
 3. Verify branch names, target repository owner/name, and file paths before any create/update action.
 4. Never push secrets, tokens, or unrelated files.`
+  },
+  {
+    slug: 'ui-app-designer',
+    name: 'تصميم واجهات البرامج والويب',
+    description: 'Design cohesive desktop, mobile, and web application interfaces with design tokens, RTL/LTR polish, generated assets, and live visual review.',
+    tags: ['ui', 'ux', 'design', 'app'],
+    body: `# UI & App Designer
+
+## Workflow
+1. Define a concise design system first: color palette (primary, accent, surface, border, contrast), typography scale, spacing rhythm, and dark/light tokens.
+2. Structure clear layout zones (navigation, primary workspace, contextual actions) with balanced whitespace and responsive breakpoints.
+3. Support full RTL for Arabic UIs (\`dir="rtl"\`) while keeping code, URLs, and numbers cleanly LTR (\`dir="ltr"\`).
+4. Use \`media_generate_image\` for original illustrations/icons or \`web_image_search\` for real photos (with \`referrerpolicy="no-referrer"\`).
+5. When building interactive web UIs, verify rendering and layout visually using the Browser/Playwright connector if enabled.`
   }
 ]
 

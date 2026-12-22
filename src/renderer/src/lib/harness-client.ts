@@ -241,6 +241,33 @@ class HarnessClient {
     return status === 200 && (data.queued ?? 0) > 0
   }
 
+  async uploadSessionFile(
+    sessionId: string,
+    input: { name: string; mimeType: string; dataBase64: string; cwd?: string }
+  ): Promise<{ path: string; relPath: string; sizeBytes: number; name: string; mimeType: string }> {
+    const { status, data } = await this.req<{
+      path?: string
+      relPath?: string
+      sizeBytes?: number
+      name?: string
+      mimeType?: string
+      error?: string
+    }>(`/v1/sessions/${encodeURIComponent(sessionId)}/uploads`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+    if (status !== 201 || !data.path) {
+      throw new Error(data.error ?? `فشل رفع الملف (${status})`)
+    }
+    return {
+      path: data.path,
+      relPath: data.relPath ?? data.name ?? input.name,
+      sizeBytes: data.sizeBytes ?? 0,
+      name: data.name ?? input.name,
+      mimeType: data.mimeType ?? input.mimeType
+    }
+  }
+
   async testProvider(profile: {
     id: string
     label: string

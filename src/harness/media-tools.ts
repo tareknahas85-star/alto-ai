@@ -1,0 +1,673 @@
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { resolveSafePath } from './builtin-tools'
+import type { ConfiguredProviderProfile } from './providers'
+import type { ToolRegistry } from './tools'
+import { transcribeWithGoogleOrFallback } from './voice'
+
+const MAX_INLINE_MEDIA_BYTES = 18 * 1024 * 1024
+const MAX_UPLOAD_MEDIA_BYTES = 200 * 1024 * 1024
+
+export function mimeFromPath(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase()
+  switch (ext) {
+    case '.png': return 'image/png'
+    case '.jpg':
+    case '.jpeg': return 'image/jpeg'
+    case '.webp': return 'image/webp'
+    case '.gif': return 'image/gif'
+    case '.bmp': return 'image/bmp'
+    case '.mp3': return 'audio/mpeg'
+    case '.wav': return 'audio/wav'
+    case '.ogg': return 'audio/ogg'
+    case '.m4a': return 'audio/mp4'
+    case '.aac': return 'audio/aac'
+    case '.flac': return 'audio/flac'
+    case '.weba': return 'audio/webm'
+    case '.mp4': return 'video/mp4'
+    case '.mov': return 'video/quicktime'
+    case '.webm': return 'video/webm'
+    case '.mkv': return 'video/x-matroska'
+    case '.avi': return 'video/x-msvideo'
+    case '.pdf': return 'application/pdf'
+    default: return 'application/octet-stream'
+  }
+}
+
+export function createWavBufferFromPcm16(
+  pcm: Buffer,
+  sampleRate: number = 24_000,
+  channels: number = 1
+): Buffer {
+  const bitsPerSample = 16
+  const byteRate = (sampleRate * channels * bitsPerSample) / 8
+  const blockAlign = (channels * bitsPerSample) / 8
+  const header = Buffer.alloc(44)
+  header.write('RIFF', 0)
+  header.writeUInt32LE(36 + pcm.length, 4)
+  header.write('WAVE', 8)
+  header.write('fmt ', 12)
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(channels, 22)
+  header.writeUInt32LE(sampleRate, 24)
+  header.writeUInt32LE(byteRate, 28)
+  header.writeUInt16LE(blockAlign, 32)
+  header.writeUInt16LE(bitsPerSample, 34)
+  header.write('data', 36)
+  header.writeUInt32LE(pcm.length, 40)
+  return Buffer.concat([header, pcm])
+}
+
+function writeAtomicBinary(targetPath: string, data: Buffer): void {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+  const tmp = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
+  fs.writeFileSync(tmp, data)
+  try {
+    fs.renameSync(tmp, targetPath)
+  } catch (err) {
+    fs.rmSync(tmp, { force: true })
+    throw err
+  }
+}
+
+function getGeminiKey(profiles: ConfiguredProviderProfile[]): string {
+  const prof = profiles.find((p) => p.preset === 'gemini' && p.enabled !== false && p.apiKey.trim())
+  return prof?.apiKey.trim() || process.env.GEMINI_API_KEY?.trim() || ''
+}
+
+function getOpenAiProfile(profiles: ConfiguredProviderProfile[]): ConfiguredProviderProfile | undefined {
+  return profiles.find((p) => p.preset === 'openai' && p.enabled !== false && p.apiKey.trim())
+}
+
+function getVisionFallbackProfile(profiles: ConfiguredProviderProfile[]): ConfiguredProviderProfile | undefined {
+  return profiles.find(
+    (p) =>
+      p.enabled !== false &&
+      p.apiKey.trim() &&
+      (p.preset === 'openai' || p.preset === 'openrouter' || p.preset === 'custom')
+  )
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Aborted'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(new Error('Aborted'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function uploadToGeminiFilesApi(
+  apiKey: string,
+  filePath: string,
+  mimeType: string,
+  doFetch: typeof fetch,
+  signal?: AbortSignal
+): Promise<{ name: string; uri: string }> {
+  const buf = fs.readFileSync(filePath)
+  const startRes = await doFetch(
+    `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: {
+        'X-Goog-Upload-Protocol': 'resumable',
+        'X-Goog-Upload-Command': 'start',
+        'X-Goog-Upload-Header-Content-Length': String(buf.length),
+        'X-Goog-Upload-Header-Content-Type': mimeType,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ file: { display_name: path.basename(filePath) } }),
+      signal
+    }
+  )
+  if (!startRes.ok) {
+    throw new Error(`Gemini Files upload init failed (${startRes.status})`)
+  }
+  const uploadUrl = startRes.headers.get('x-goog-upload-url')
+  if (!uploadUrl) throw new Error('Gemini Files API did not return upload URL.')
+
+  const putRes = await doFetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Length': String(buf.length),
+      'X-Goog-Upload-Offset': '0',
+      'X-Goog-Upload-Command': 'upload, finalize'
+    },
+    body: new Uint8Array(buf),
+    signal
+  })
+  if (!putRes.ok) {
+    throw new Error(`Gemini Files upload failed (${putRes.status})`)
+  }
+  const meta = (await putRes.json()) as { file?: { name?: string; uri?: string; state?: string } }
+  const name = meta.file?.name ?? ''
+  const uri = meta.file?.uri ?? ''
+  if (!name || !uri) throw new Error('Invalid Gemini Files API response.')
+
+  let state = meta.file?.state ?? 'ACTIVE'
+  for (let i = 0; i < 30 && state === 'PROCESSING'; i++) {
+    await sleepAbortable(2000, signal)
+    const poll = await doFetch(
+      `https://generativelanguage.googleapis.com/v1beta/${name}?key=${encodeURIComponent(apiKey)}`,
+      { signal }
+    )
+    if (!poll.ok) break
+    const pJson = (await poll.json()) as { state?: string }
+    state = pJson.state ?? 'ACTIVE'
+  }
+  if (state === 'FAILED') throw new Error('Gemini failed to process the uploaded media file.')
+  return { name, uri }
+}
+
+function synthesizeWindowsWav(text: string, outPath: string): Promise<void> {
+  if (process.platform !== 'win32') {
+    return Promise.reject(new Error('Windows Speech fallback is only available on Windows.'))
+  }
+  const textB64 = Buffer.from(text, 'utf8').toString('base64')
+  const outB64 = Buffer.from(outPath, 'utf8').toString('base64')
+  const script = [
+    'Add-Type -AssemblyName System.Speech',
+    `$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${textB64}'))`,
+    `$o = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${outB64}'))`,
+    '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+    '$s.SetOutputToWaveFile($o)',
+    '$s.Speak($t)',
+    '$s.Dispose()'
+  ].join('; ')
+  return new Promise((resolve, reject) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { timeout: 60_000, windowsHide: true },
+      (err) => {
+        if (err) reject(err)
+        else resolve()
+      }
+    )
+  })
+}
+
+export function registerMediaTools(
+  registry: ToolRegistry,
+  getProfiles: () => ConfiguredProviderProfile[],
+  deps: { fetchImpl?: typeof fetch } = {}
+): void {
+  const doFetch = deps.fetchImpl ?? fetch
+
+  registry.register({
+    name: 'media_analyze',
+    description:
+      'Analyze an image, video (visual + audio), or audio file (transcription + understanding) on disk using Gemini or configured vision/audio providers.',
+    category: 'core',
+    timeoutMs: 120_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path to image, audio, or video file.' },
+        prompt: {
+          type: 'string',
+          description: 'What to analyze, describe, or transcribe from the file.'
+        }
+      },
+      required: ['path']
+    },
+    execute: async (args, ctx) => {
+      const target = resolveSafePath(String(args.path ?? ''), ctx.cwd)
+      if (!fs.existsSync(target)) throw new Error(`Media file not found: ${target}`)
+      const stat = fs.statSync(target)
+      if (stat.size > MAX_UPLOAD_MEDIA_BYTES) {
+        throw new Error(`Media file exceeds 200 MB limit (${(stat.size / 1048576).toFixed(1)} MB).`)
+      }
+      const mimeType = mimeFromPath(target)
+      const isAudio = mimeType.startsWith('audio/')
+      const isVideo = mimeType.startsWith('video/')
+      const isImage = mimeType.startsWith('image/')
+      const userPrompt =
+        typeof args.prompt === 'string' && args.prompt.trim()
+          ? args.prompt.trim()
+          : isAudio
+            ? 'فرّغ هذا الملف الصوتي بدقة ثم قدّم ملخصاً واضحاً للنقاط الأساسية.'
+            : isVideo
+              ? 'حلّل محتوى هذا الفيديو (الصورة والصوت)، مع ذكر المشاهد الرئيسية وتفريغ أي كلام مسموع.'
+              : 'صف وحلّل هذه الصورة بدقة واستخرج أي نص واضح فيها.'
+
+      const profiles = getProfiles()
+      const geminiKey = getGeminiKey(profiles)
+
+      if (geminiKey) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`
+        let uploadedName: string | undefined
+        try {
+          let mediaPart: Record<string, unknown>
+          if (stat.size <= MAX_INLINE_MEDIA_BYTES) {
+            const b64 = fs.readFileSync(target).toString('base64')
+            mediaPart = { inline_data: { mime_type: mimeType, data: b64 } }
+          } else {
+            const uploaded = await uploadToGeminiFilesApi(geminiKey, target, mimeType, doFetch, ctx.signal)
+            uploadedName = uploaded.name
+            mediaPart = { file_data: { mime_type: mimeType, file_uri: uploaded.uri } }
+          }
+          const res = await doFetch(endpoint, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: userPrompt }, mediaPart] }],
+              generationConfig: { temperature: 0.2 }
+            }),
+            signal: ctx.signal
+          })
+          if (!res.ok) {
+            const errBody = await res.text().catch(() => '')
+            throw new Error(`Gemini media_analyze failed (${res.status}): ${errBody.slice(0, 260)}`)
+          }
+          const json = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+          }
+          const text = (json.candidates?.[0]?.content?.parts ?? [])
+            .map((p) => p.text ?? '')
+            .join('\n')
+            .trim()
+          return text || 'No analysis returned.'
+        } finally {
+          if (uploadedName) {
+            void doFetch(
+              `https://generativelanguage.googleapis.com/v1beta/${uploadedName}?key=${encodeURIComponent(geminiKey)}`,
+              { method: 'DELETE' }
+            ).catch(() => {})
+          }
+        }
+      }
+
+      if (isAudio) {
+        const b64 = fs.readFileSync(target).toString('base64')
+        const out = await transcribeWithGoogleOrFallback({
+          audioBase64: b64,
+          mimeType,
+          profiles,
+          fetchImpl: doFetch
+        })
+        return `[${out.engine} · ${out.model}]\n${out.text}`
+      }
+
+      if (isImage) {
+        const vision = getVisionFallbackProfile(profiles)
+        if (vision) {
+          const base = vision.baseURL.trim().replace(/\/+$/, '') || 'https://api.openai.com/v1'
+          const b64 = fs.readFileSync(target).toString('base64')
+          const res = await doFetch(`${base}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${vision.apiKey.trim()}`
+            },
+            body: JSON.stringify({
+              model: vision.model.trim() || 'gpt-4o-mini',
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: userPrompt },
+                    { type: 'image_url', image_url: { url: `data:${mimeType};base64,${b64}` } }
+                  ]
+                }
+              ]
+            }),
+            signal: ctx.signal
+          })
+          if (!res.ok) {
+            const errBody = await res.text().catch(() => '')
+            throw new Error(`Vision API failed (${res.status}): ${errBody.slice(0, 240)}`)
+          }
+          const json = (await res.json()) as {
+            choices?: Array<{ message?: { content?: string } }>
+          }
+          return json.choices?.[0]?.message?.content?.trim() || 'No image description returned.'
+        }
+      }
+
+      if (isVideo) {
+        return 'لتحليل ملفات الفيديو (الصورة والصوت)، أضف مفتاح Gemini API المجاني من Google AI Studio داخل الإعدادات.'
+      }
+      return 'لتحليل الصور أو الصوت، أضف مفتاح Gemini API (مجاني) أو OpenAI API داخل الإعدادات.'
+    }
+  })
+
+  registry.register({
+    name: 'media_generate_image',
+    description:
+      'Generate an image from a text prompt and save it to disk using Gemini Imagen / Flash Image, OpenAI, or OpenRouter.',
+    category: 'core',
+    timeoutMs: 90_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Detailed description of the image to generate.' },
+        outputPath: { type: 'string', description: 'Optional output PNG/JPG path inside workspace.' },
+        aspectRatio: { type: 'string', description: 'Optional aspect ratio like 1:1, 16:9, 9:16.' }
+      },
+      required: ['prompt']
+    },
+    execute: async (args, ctx) => {
+      const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
+      if (!prompt) throw new Error('prompt is required')
+      const relOut =
+        typeof args.outputPath === 'string' && args.outputPath.trim()
+          ? args.outputPath.trim()
+          : path.join('generated-images', `img-${Date.now()}.png`)
+      const outPath = resolveSafePath(relOut, ctx.cwd)
+      const aspectRatio = typeof args.aspectRatio === 'string' ? args.aspectRatio.trim() : '1:1'
+      const profiles = getProfiles()
+      const geminiKey = getGeminiKey(profiles)
+
+      if (geminiKey) {
+        // Primary: Gemini 2.5 Flash Image
+        const flashRes = await doFetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+            }),
+            signal: ctx.signal
+          }
+        )
+        if (flashRes.ok) {
+          const json = (await flashRes.json()) as {
+            candidates?: Array<{
+              content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string }; inline_data?: { data?: string; mime_type?: string } }> }
+            }>
+          }
+          const parts = json.candidates?.[0]?.content?.parts ?? []
+          for (const part of parts) {
+            const b64 = part.inlineData?.data ?? part.inline_data?.data
+            if (b64) {
+              const buf = Buffer.from(b64, 'base64')
+              writeAtomicBinary(outPath, buf)
+              return `Generated image saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: gemini-2.5-flash-image)`
+            }
+          }
+        }
+
+        // Secondary Gemini: Imagen 3
+        const imgRes = await doFetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              instances: [{ prompt }],
+              parameters: { sampleCount: 1, aspectRatio }
+            }),
+            signal: ctx.signal
+          }
+        )
+        if (imgRes.ok) {
+          const json = (await imgRes.json()) as {
+            predictions?: Array<{ bytesBase64Encoded?: string }>
+          }
+          const b64 = json.predictions?.[0]?.bytesBase64Encoded
+          if (b64) {
+            const buf = Buffer.from(b64, 'base64')
+            writeAtomicBinary(outPath, buf)
+            return `Generated image saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: imagen-3.0)`
+          }
+        }
+      }
+
+      const openai = getOpenAiProfile(profiles)
+      if (openai) {
+        const base = (openai.baseURL.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '')
+        const res = await doFetch(`${base}/images/generations`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${openai.apiKey.trim()}`
+          },
+          body: JSON.stringify({
+            model: 'gpt-image-1',
+            prompt,
+            size: aspectRatio === '16:9' ? '1536x1024' : aspectRatio === '9:16' ? '1024x1536' : '1024x1024',
+            response_format: 'b64_json'
+          }),
+          signal: ctx.signal
+        })
+        if (res.ok) {
+          const json = (await res.json()) as { data?: Array<{ b64_json?: string }> }
+          const b64 = json.data?.[0]?.b64_json
+          if (b64) {
+            const buf = Buffer.from(b64, 'base64')
+            writeAtomicBinary(outPath, buf)
+            return `Generated image saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: openai)`
+          }
+        }
+      }
+
+      throw new Error(
+        'تعذّر توليد الصورة. تأكد من وجود مفتاح Gemini API (يدعم توليد الصور) أو OpenAI API فعّال في الإعدادات.'
+      )
+    }
+  })
+
+  registry.register({
+    name: 'media_generate_audio',
+    description:
+      'Generate spoken audio (TTS) from text and save as WAV/MP3 using Gemini TTS, OpenAI TTS, or local Windows Speech fallback.',
+    category: 'core',
+    timeoutMs: 90_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Text to synthesize into speech.' },
+        outputPath: { type: 'string', description: 'Optional output WAV/MP3 path inside workspace.' },
+        voice: { type: 'string', description: 'Optional voice name (e.g. Kore, Puck, alloy).' }
+      },
+      required: ['text']
+    },
+    execute: async (args, ctx) => {
+      const text = typeof args.text === 'string' ? args.text.trim() : ''
+      if (!text) throw new Error('text is required')
+      const voice = typeof args.voice === 'string' && args.voice.trim() ? args.voice.trim() : 'Kore'
+      const profiles = getProfiles()
+      const geminiKey = getGeminiKey(profiles)
+
+      if (geminiKey) {
+        const relOut =
+          typeof args.outputPath === 'string' && args.outputPath.trim()
+            ? args.outputPath.trim()
+            : path.join('generated-audio', `audio-${Date.now()}.wav`)
+        const outPath = resolveSafePath(relOut, ctx.cwd)
+        const res = await doFetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text }] }],
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } }
+                }
+              }
+            }),
+            signal: ctx.signal
+          }
+        )
+        if (res.ok) {
+          const json = (await res.json()) as {
+            candidates?: Array<{
+              content?: {
+                parts?: Array<{
+                  inlineData?: { data?: string; mimeType?: string }
+                  inline_data?: { data?: string; mime_type?: string }
+                }>
+              }
+            }>
+          }
+          const part = json.candidates?.[0]?.content?.parts?.find(
+            (p) => p.inlineData?.data || p.inline_data?.data
+          )
+          const b64 = part?.inlineData?.data ?? part?.inline_data?.data
+          const mime = (part?.inlineData?.mimeType ?? part?.inline_data?.mime_type ?? '').toLowerCase()
+          if (b64) {
+            const rawBuf = Buffer.from(b64, 'base64')
+            const rateMatch = mime.match(/rate=(\d+)/)
+            const sampleRate = rateMatch ? Number(rateMatch[1]) : 24_000
+            const finalBuf =
+              mime.includes('l16') || mime.includes('pcm') || !mime.includes('wav') && !mime.includes('mpeg')
+                ? createWavBufferFromPcm16(rawBuf, sampleRate, 1)
+                : rawBuf
+            writeAtomicBinary(outPath, finalBuf)
+            return `Generated audio saved: ${outPath} (${(finalBuf.length / 1024).toFixed(1)} KB, engine: gemini-tts)`
+          }
+        }
+      }
+
+      const openai = getOpenAiProfile(profiles)
+      if (openai) {
+        const relOut =
+          typeof args.outputPath === 'string' && args.outputPath.trim()
+            ? args.outputPath.trim()
+            : path.join('generated-audio', `audio-${Date.now()}.mp3`)
+        const outPath = resolveSafePath(relOut, ctx.cwd)
+        const base = (openai.baseURL.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '')
+        const res = await doFetch(`${base}/audio/speech`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${openai.apiKey.trim()}`
+          },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini-tts',
+            input: text,
+            voice: voice === 'Kore' ? 'alloy' : voice
+          }),
+          signal: ctx.signal
+        })
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer())
+          writeAtomicBinary(outPath, buf)
+          return `Generated audio saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: openai-tts)`
+        }
+      }
+
+      // Zero-key local fallback on Windows
+      if (process.platform === 'win32') {
+        const relOut =
+          typeof args.outputPath === 'string' && args.outputPath.trim()
+            ? args.outputPath.trim()
+            : path.join('generated-audio', `audio-${Date.now()}.wav`)
+        const outPath = resolveSafePath(relOut, ctx.cwd)
+        fs.mkdirSync(path.dirname(outPath), { recursive: true })
+        await synthesizeWindowsWav(text, outPath)
+        const size = fs.statSync(outPath).size
+        return `Generated audio saved: ${outPath} (${(size / 1024).toFixed(1)} KB, engine: windows-speech)`
+      }
+
+      throw new Error('لا يوجد محرك توليد صوت متاح. أضف مفتاح Gemini API أو OpenAI API داخل الإعدادات.')
+    }
+  })
+
+  registry.register({
+    name: 'media_generate_video',
+    description:
+      'Generate a short MP4 video from a text prompt using Google Veo API (requires Gemini API key with Veo access).',
+    category: 'core',
+    timeoutMs: 180_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Detailed description of the video scene.' },
+        outputPath: { type: 'string', description: 'Optional output MP4 path inside workspace.' },
+        aspectRatio: { type: 'string', description: 'Optional aspect ratio (16:9 or 9:16).' }
+      },
+      required: ['prompt']
+    },
+    execute: async (args, ctx) => {
+      const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
+      if (!prompt) throw new Error('prompt is required')
+      const relOut =
+        typeof args.outputPath === 'string' && args.outputPath.trim()
+          ? args.outputPath.trim()
+          : path.join('generated-videos', `video-${Date.now()}.mp4`)
+      const outPath = resolveSafePath(relOut, ctx.cwd)
+      const aspectRatio = typeof args.aspectRatio === 'string' && args.aspectRatio.trim() ? args.aspectRatio.trim() : '16:9'
+      const geminiKey = getGeminiKey(getProfiles())
+
+      if (!geminiKey) {
+        return 'لتوليد الفيديو (MP4)، أضف مفتاح Gemini API يدعم Google Veo داخل الإعدادات.'
+      }
+
+      const startRes = await doFetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/veo-2.0-generate-001:predictLongRunning?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            instances: [{ prompt }],
+            parameters: { aspectRatio, sampleCount: 1 }
+          }),
+          signal: ctx.signal
+        }
+      )
+
+      if (!startRes.ok) {
+        const errText = await startRes.text().catch(() => '')
+        return `تعذّر بدء توليد الفيديو عبر Google Veo (${startRes.status}): تأكد أن باقة مفتاح Gemini لديك تفعّل نموذج Veo. التفاصيل: ${errText.slice(0, 220)}`
+      }
+
+      const startJson = (await startRes.json()) as { name?: string }
+      const opName = startJson.name
+      if (!opName) throw new Error('Veo API did not return an operation name.')
+
+      for (let i = 0; i < 30; i++) {
+        await sleepAbortable(5000, ctx.signal)
+        const pollRes = await doFetch(
+          `https://generativelanguage.googleapis.com/v1beta/${opName}?key=${encodeURIComponent(geminiKey)}`,
+          { signal: ctx.signal }
+        )
+        if (!pollRes.ok) continue
+        const pollJson = (await pollRes.json()) as {
+          done?: boolean
+          error?: { message?: string }
+          response?: {
+            generateVideoResponse?: {
+              generatedSamples?: Array<{ video?: { uri?: string } }>
+            }
+          }
+        }
+        if (pollJson.error) {
+          throw new Error(`Veo generation error: ${pollJson.error.message ?? 'unknown'}`)
+        }
+        if (pollJson.done) {
+          const uri = pollJson.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri
+          if (!uri) throw new Error('Veo completed without returning a video URI.')
+          const dlRes = await doFetch(uri, {
+            headers: { 'x-goog-api-key': geminiKey },
+            signal: ctx.signal
+          })
+          if (!dlRes.ok) throw new Error(`Failed to download generated video (${dlRes.status})`)
+          const buf = Buffer.from(await dlRes.arrayBuffer())
+          writeAtomicBinary(outPath, buf)
+          return `Generated video saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: veo-2.0)`
+        }
+      }
+
+      throw new Error('انتهت مهلة انتظار توليد الفيديو من Google Veo.')
+    }
+  })
+}

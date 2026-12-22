@@ -468,11 +468,11 @@ export const PRESET_META: Record<
     placeholder: 'غير مطلوب للمحلي'
   },
   custom: {
-    label: 'Custom (OpenAI-compatible)',
+    label: 'مزوّد خارجي (Custom API)',
     baseURL: '',
     defaultModel: '',
     needsKey: false,
-    placeholder: 'اختياري'
+    placeholder: 'sk-...'
   },
   cli_claude: {
     label: 'Claude (حساب شخصي)',

@@ -68,15 +68,43 @@ function highlightCodeLine(line: string, lineKey: string): ReactNode[] {
   return out
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    /* fallback below for Electron file:// origins */
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.top = '-9999px'
+    ta.style.left = '-9999px'
+    document.body.appendChild(ta)
+    ta.select()
+    ta.setSelectionRange(0, text.length)
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
+}
+
 function CodeBlock({ lang, code }: { lang: string; code: string }): ReactElement {
   const [copied, setCopied] = useState(false)
   const lines = useMemo(() => code.replace(/\n$/, '').split('\n'), [code])
 
   const handleCopy = (): void => {
-    void navigator.clipboard.writeText(code).then(() => {
+    void copyTextToClipboard(code).then((ok) => {
+      if (!ok) return
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    }).catch(() => {})
+    })
   }
 
   return (

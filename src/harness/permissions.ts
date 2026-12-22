@@ -32,7 +32,9 @@ const READ_ONLY_TOOLS = new Set([
   'memory_list',
   'memory_save',
   'memory_delete',
-  'skill_read'
+  'skill_read',
+  'media_analyze',
+  'doc_read'
 ])
 
 const SAFE_SHELL_PREFIXES = [
@@ -115,15 +117,28 @@ export class PermissionGate {
       }
     }
 
-    if (toolName === 'fs_write' || toolName === 'fs_edit' || toolName === 'fs_mkdir') {
+    if (
+      toolName === 'fs_write' ||
+      toolName === 'fs_edit' ||
+      toolName === 'fs_mkdir' ||
+      toolName === 'doc_write' ||
+      toolName === 'media_generate_image' ||
+      toolName === 'media_generate_audio' ||
+      toolName === 'media_generate_video'
+    ) {
       if (mode === 'smart') {
         return { needed: false, risk: 'medium', summary: '', details: '' }
       }
-      const targetPath = typeof parsedArgs.path === 'string' ? parsedArgs.path : JSON.stringify(parsedArgs)
+      const targetPath =
+        typeof parsedArgs.path === 'string'
+          ? parsedArgs.path
+          : typeof parsedArgs.outputPath === 'string'
+            ? parsedArgs.outputPath
+            : JSON.stringify(parsedArgs)
       return {
         needed: true,
         risk: 'medium',
-        summary: `تعديل ملفات (${toolName})`,
+        summary: `إنشاء/تعديل ملف (${toolName})`,
         details: targetPath
       }
     }

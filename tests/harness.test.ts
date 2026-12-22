@@ -6,13 +6,15 @@ import test from 'node:test'
 import { WebSocket } from 'ws'
 import { AgentLoop, sanitizeModelText, type HarnessEvent } from '../src/harness/agent-loop'
 import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../src/harness/builtin-tools'
-import { buildSimpleDiff, CheckpointManager } from '../src/harness/checkpoints'
+import { buildSimpleDiff, CheckpointManager, isBinaryFile } from '../src/harness/checkpoints'
 import { detectCliStatuses } from '../src/harness/cli-providers'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { configureConnector, detectGoogleWorkspaceEmails, listConnectorStatuses, removeConnector } from '../src/harness/connectors'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import { McpManager, prioritizeTools, type McpDiscoveredTool } from '../src/harness/mcp'
+import { createWavBufferFromPcm16, registerMediaTools } from '../src/harness/media-tools'
 import { MemoryStore, projectKeyOf, registerMemoryTools } from '../src/harness/memory'
+import { registerOfficeTools } from '../src/harness/office-tools'
 import { ProjectStore } from '../src/harness/projects'
 import { transcribeWithGoogleOrFallback } from '../src/harness/voice'
 import {
@@ -2218,7 +2220,7 @@ test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELET
   try {
     const hRes = await fetch(`${info.url}/health`)
     const hJson = (await hRes.json()) as { version: string }
-    assert.equal(hJson.version, '1.1.0')
+    assert.equal(hJson.version, '1.2.0')
 
     const listRes = await fetch(`${info.url}/v1/connectors`, { headers })
     assert.equal(listRes.status, 200)
@@ -2369,7 +2371,7 @@ test('v1.1.0: parseSkillMarkdown & SkillStore CRUD, atomic state persistence, an
     const store = new SkillStore(skillsRoot, statePath)
     // Starter skills exist & are disabled by default
     const listNoCwd = store.listForContext()
-    assert.equal(listNoCwd.filter((s) => s.scope === 'builtin').length, 6)
+    assert.equal(listNoCwd.filter((s) => s.scope === 'builtin').length, 7)
     assert.equal(listNoCwd.every((s) => !s.enabled), true)
 
     // Strict project isolation
@@ -2536,6 +2538,349 @@ test('v1.1.0: HarnessServer /v1/skills routes (CRUD, toggle, import, external) +
     const gate = new PermissionGate()
     assert.equal(gate.requiresApproval('strict', 's1', 'skill_read', { slug: 'deploy-check' }).needed, false)
     assert.equal(gate.requiresApproval('smart', 's1', 'skill_read', { slug: 'deploy-check' }).needed, false)
+  } finally {
+    await srv.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.2.0: classifyError prioritizes APIConnectionTimeoutError over cause AbortError & ProviderRouter fails over on non-user AbortError', async () => {
+  const sdkTimeout = Object.assign(new Error('Request timed out.'), {
+    name: 'APIConnectionTimeoutError',
+    cause: Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
+  })
+  assert.equal(classifyError(sdkTimeout).code, 'TIMEOUT')
+  assert.equal(classifyError(sdkTimeout).retryable, true)
+
+  const router = new ProviderRouter()
+  let firstCalls = 0
+  const r = await router.complete(
+    [
+      {
+        providerId: 'p1',
+        model: 'm1',
+        adapter: mockAdapter('p1', async () => {
+          firstCalls += 1
+          throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
+        })
+      },
+      {
+        providerId: 'p2',
+        model: 'm2',
+        adapter: mockAdapter('p2', async () => ({
+          text: 'fallback-survived',
+          toolCalls: [],
+          model: 'm2',
+          provider: 'p2'
+        }))
+      }
+    ],
+    { messages: [] }
+    // User did NOT pass an aborted signal!
+  )
+  assert.equal(firstCalls, 1)
+  assert.equal(r.text, 'fallback-survived')
+})
+
+test('v1.2.0: CheckpointManager detects binary files (.exe), avoids garbled diff, and restores binary byte-for-byte on Undo', () => {
+  const root = tmp('alto-bin-cp-')
+  try {
+    const cwd = path.join(root, 'work')
+    const binPath = path.join(cwd, 'tools', 'App.exe')
+    const fsMod = require('node:fs') as typeof import('node:fs')
+    fsMod.mkdirSync(path.dirname(binPath), { recursive: true })
+    const origBytes = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0xff, 0xfe])
+    const newBytes = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x04, 0x00, 0xaa, 0xbb, 0xcc])
+    writeFileSync(binPath, origBytes)
+
+    assert.equal(isBinaryFile(binPath, origBytes), true)
+    assert.equal(isBinaryFile(path.join(cwd, 'notes.md'), Buffer.from('hello world', 'utf8')), false)
+
+    const cm = new CheckpointManager(path.join(root, 'sessions'))
+    cm.captureBeforeWrite('s1', 't1', binPath, cwd)
+    writeFileSync(binPath, newBytes)
+    cm.recordAfterWrite('s1', 't1', binPath)
+
+    const diff = cm.getTurnDiff('s1', 't1')
+    assert.ok(diff)
+    assert.equal(diff.totalAdded, 0)
+    assert.equal(diff.totalRemoved, 0)
+    assert.ok(diff.files[0].diff.includes('ملف ثنائي (Binary)'))
+
+    const undone = cm.undoTurn('s1', 't1')
+    assert.equal(undone.ok, true)
+    assert.deepEqual(readFileSync(binPath), origBytes)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.2.0: listProviderModels auto-retries /v1/models for custom external providers', async () => {
+  const origFetch = globalThis.fetch
+  const seenUrls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    seenUrls.push(url)
+    if (url === 'https://my-ext.example.com/models') {
+      return new Response('Not Found', { status: 404 })
+    }
+    return new Response(JSON.stringify({ data: [{ id: 'ext/coder-1' }, { id: 'ext/chat-2' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  }) as typeof fetch
+
+  try {
+    const res = await listProviderModels({
+      id: 'ext1',
+      label: 'External',
+      preset: 'custom',
+      baseURL: 'https://my-ext.example.com',
+      apiKey: 'sk-ext',
+      model: '',
+      enabled: true
+    })
+    assert.equal(res.ok, true)
+    assert.deepEqual(seenUrls, [
+      'https://my-ext.example.com/models',
+      'https://my-ext.example.com/v1/models'
+    ])
+    assert.ok(res.models.includes('ext/coder-1'))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('v1.2.0: media_analyze, media_generate_image, media_generate_audio (with WAV PCM header) work cleanly via mocked Gemini API', async () => {
+  const root = tmp('alto-media-120-')
+  try {
+    const samplePng = path.join(root, 'pic.png')
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    )
+    writeFileSync(samplePng, pngBytes)
+
+    const wav = createWavBufferFromPcm16(Buffer.alloc(4800), 24000, 1)
+    assert.equal(wav.subarray(0, 4).toString('ascii'), 'RIFF')
+    assert.equal(wav.subarray(8, 12).toString('ascii'), 'WAVE')
+    assert.equal(wav.length, 4844)
+
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('gemini-2.5-flash-image')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ inlineData: { mimeType: 'image/png', data: pngBytes.toString('base64') } }] } }
+            ]
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (url.includes('gemini-2.5-flash-preview-tts')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: Buffer.alloc(1600).toString('base64') } }]
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'ANALYSIS_OK: 1px test image' }] } }]
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    }) as typeof fetch
+
+    const reg = new ToolRegistry()
+    registerMediaTools(
+      reg,
+      () => [
+        {
+          id: 'g1',
+          label: 'Gemini',
+          preset: 'gemini',
+          baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          apiKey: 'fake-gem-key',
+          model: 'gemini-2.5-flash',
+          enabled: true
+        }
+      ],
+      { fetchImpl: mockFetch }
+    )
+
+    const analyzeRes = await reg.execute('media_analyze', JSON.stringify({ path: 'pic.png' }), {
+      sessionId: 's1',
+      callId: 'c1',
+      cwd: root
+    })
+    assert.equal(analyzeRes.isError, false)
+    assert.ok(analyzeRes.content.includes('ANALYSIS_OK'))
+
+    const imgRes = await reg.execute('media_generate_image', JSON.stringify({ prompt: 'a blue cube', outputPath: 'out.png' }), {
+      sessionId: 's1',
+      callId: 'c2',
+      cwd: root
+    })
+    assert.equal(imgRes.isError, false)
+    assert.ok(existsSync(path.join(root, 'out.png')))
+
+    const audRes = await reg.execute('media_generate_audio', JSON.stringify({ text: 'مرحبا بك', outputPath: 'out.wav' }), {
+      sessionId: 's1',
+      callId: 'c3',
+      cwd: root
+    })
+    assert.equal(audRes.isError, false)
+    const outWav = readFileSync(path.join(root, 'out.wav'))
+    assert.equal(outWav.subarray(0, 4).toString('ascii'), 'RIFF')
+    assert.equal(outWav.subarray(8, 12).toString('ascii'), 'WAVE')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.2.0: doc_write & doc_read round-trip PDF, DOCX, XLSX, PPTX (create + edit) + /v1/sessions/:id/uploads route', async () => {
+  const root = tmp('alto-office-120-')
+  const sessionsRoot = path.join(root, 'sessions')
+  const srv = new HarnessServer({ sessionsRoot, token: 'test-token-120' })
+  const info = await srv.start()
+  const headers = { authorization: `Bearer ${info.token}`, 'content-type': 'application/json' }
+  try {
+    const reg = new ToolRegistry()
+    registerOfficeTools(reg)
+    const workDir = path.join(root, 'docs')
+
+    // PDF create -> read -> edit
+    const pdfCreate = await reg.execute(
+      'doc_write',
+      JSON.stringify({
+        path: 'report.pdf',
+        title: 'Quarterly Report',
+        sections: [{ heading: 'Summary', paragraphs: ['Revenue grew by 25 percent in Q4.'] }]
+      }),
+      { sessionId: 's1', callId: 'c1', cwd: workDir }
+    )
+    assert.equal(pdfCreate.isError, false)
+    const pdfRead = await reg.execute('doc_read', JSON.stringify({ path: 'report.pdf' }), {
+      sessionId: 's1',
+      callId: 'c2',
+      cwd: workDir
+    })
+    assert.equal(pdfRead.isError, false)
+    assert.ok(pdfRead.content.includes('Revenue grew by 25'))
+    const pdfEdit = await reg.execute(
+      'doc_write',
+      JSON.stringify({ path: 'report.pdf', mode: 'edit', appendText: 'Appendix note added.' }),
+      { sessionId: 's1', callId: 'c3', cwd: workDir }
+    )
+    assert.equal(pdfEdit.isError, false)
+
+    // DOCX create -> edit -> read
+    await reg.execute(
+      'doc_write',
+      JSON.stringify({
+        path: 'memo.docx',
+        title: 'Team Memo',
+        rtl: false,
+        sections: [{ paragraphs: ['Hello ALPHA team.'] }]
+      }),
+      { sessionId: 's1', callId: 'c4', cwd: workDir }
+    )
+    await reg.execute(
+      'doc_write',
+      JSON.stringify({
+        path: 'memo.docx',
+        mode: 'edit',
+        replacements: [{ find: 'ALPHA', replace: 'OMEGA' }]
+      }),
+      { sessionId: 's1', callId: 'c5', cwd: workDir }
+    )
+    const docxRead = await reg.execute('doc_read', JSON.stringify({ path: 'memo.docx' }), {
+      sessionId: 's1',
+      callId: 'c6',
+      cwd: workDir
+    })
+    assert.equal(docxRead.isError, false)
+    assert.ok(docxRead.content.includes('OMEGA'))
+
+    // XLSX create -> read
+    await reg.execute(
+      'doc_write',
+      JSON.stringify({
+        path: 'budget.xlsx',
+        rtl: false,
+        sheets: [{ name: 'Q4', headers: ['Item', 'Amount'], rows: [['Hosting', 120], ['Domain', 15]] }]
+      }),
+      { sessionId: 's1', callId: 'c7', cwd: workDir }
+    )
+    const xlsxRead = await reg.execute('doc_read', JSON.stringify({ path: 'budget.xlsx' }), {
+      sessionId: 's1',
+      callId: 'c8',
+      cwd: workDir
+    })
+    assert.equal(xlsxRead.isError, false)
+    assert.ok(xlsxRead.content.includes('Hosting'))
+    assert.ok(xlsxRead.content.includes('120'))
+
+    // PPTX create -> edit -> read
+    await reg.execute(
+      'doc_write',
+      JSON.stringify({
+        path: 'deck.pptx',
+        rtl: false,
+        slides: [
+          { title: 'Kickoff Deck', subtitle: 'Version OLD' },
+          { title: 'Goals', bullets: ['Ship clean desktop app'] }
+        ]
+      }),
+      { sessionId: 's1', callId: 'c9', cwd: workDir }
+    )
+    await reg.execute(
+      'doc_write',
+      JSON.stringify({
+        path: 'deck.pptx',
+        mode: 'edit',
+        replacements: [{ find: 'OLD', replace: 'NEW_V2' }]
+      }),
+      { sessionId: 's1', callId: 'c10', cwd: workDir }
+    )
+    const pptxRead = await reg.execute('doc_read', JSON.stringify({ path: 'deck.pptx' }), {
+      sessionId: 's1',
+      callId: 'c11',
+      cwd: workDir
+    })
+    assert.equal(pptxRead.isError, false)
+    assert.ok(pptxRead.content.includes('NEW_V2'))
+    assert.ok(pptxRead.content.includes('Ship clean desktop app'))
+
+    // Test POST /v1/sessions/:id/uploads
+    const sRes = await fetch(`${info.url}/v1/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'upload test' })
+    })
+    const sJson = (await sRes.json()) as { session: { id: string } }
+    const upRes = await fetch(`${info.url}/v1/sessions/${sJson.session.id}/uploads`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'sample.pdf',
+        mimeType: 'application/pdf',
+        dataBase64: Buffer.from('%PDF-1.4').toString('base64')
+      })
+    })
+    assert.equal(upRes.status, 201)
+    const upJson = (await upRes.json()) as { path: string; sizeBytes: number }
+    assert.ok(existsSync(upJson.path))
+    assert.equal(upJson.sizeBytes, 8)
   } finally {
     await srv.stop()
     rmSync(root, { recursive: true, force: true })

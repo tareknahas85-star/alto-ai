@@ -5,10 +5,30 @@ import path from 'node:path'
 const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 const MAX_DIFF_LINES = 400
 
+const BINARY_EXTENSIONS = new Set([
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico',
+  '.pdf', '.zip', '.gz', '.7z', '.rar', '.docx', '.xlsx', '.pptx', '.mp3', '.wav', '.ogg',
+  '.m4a', '.mp4', '.mov', '.webm', '.woff', '.woff2', '.ttf', '.otf'
+])
+
+export function isBinaryFile(filePath: string, buf?: Buffer): boolean {
+  const ext = path.extname(filePath).toLowerCase()
+  if (BINARY_EXTENSIONS.has(ext)) return true
+  if (buf) {
+    const sampleLen = Math.min(buf.length, 8192)
+    for (let i = 0; i < sampleLen; i++) {
+      if (buf[i] === 0) return true
+    }
+  }
+  return false
+}
+
 export interface FileCheckpointRecord {
   path: string
   relPath: string
   existed: boolean
+  isBinary?: boolean
+  beforeBase64?: string
   beforeContent: string
   addedLines: number
   removedLines: number
@@ -185,13 +205,21 @@ export class CheckpointManager {
       return
     }
     let existed = false
+    let isBinary = isBinaryFile(resolved)
+    let beforeBase64: string | undefined
     let beforeContent = ''
     try {
       if (fs.existsSync(resolved)) {
         const stat = fs.statSync(resolved)
         if (stat.isFile() && stat.size <= MAX_SNAPSHOT_BYTES) {
           existed = true
-          beforeContent = fs.readFileSync(resolved, 'utf8')
+          const buf = fs.readFileSync(resolved)
+          isBinary = isBinaryFile(resolved, buf)
+          if (isBinary) {
+            beforeBase64 = buf.toString('base64')
+          } else {
+            beforeContent = buf.toString('utf8')
+          }
         } else {
           return
         }
@@ -204,6 +232,8 @@ export class CheckpointManager {
       path: resolved,
       relPath,
       existed,
+      ...(isBinary ? { isBinary: true } : {}),
+      ...(beforeBase64 !== undefined ? { beforeBase64 } : {}),
       beforeContent,
       addedLines: 0,
       removedLines: 0,
@@ -219,23 +249,39 @@ export class CheckpointManager {
     const resolved = path.resolve(targetPath)
     const entry = data.files.find((f) => path.resolve(f.path).toLowerCase() === resolved.toLowerCase())
     if (!entry) return
-    let afterContent = ''
     try {
       if (fs.existsSync(resolved)) {
         const stat = fs.statSync(resolved)
-        if (stat.size <= MAX_SNAPSHOT_BYTES) {
-          afterContent = fs.readFileSync(resolved, 'utf8')
+        if (stat.size > MAX_SNAPSHOT_BYTES) return
+        const buf = fs.readFileSync(resolved)
+        if (entry.isBinary || isBinaryFile(resolved, buf)) {
+          entry.isBinary = true
+          entry.addedLines = 0
+          entry.removedLines = 0
+          entry.diff = `[ملف ثنائي (Binary) — حجم ${(buf.length / 1024).toFixed(1)} KB — لا يُعرض كفروقات نصية]`
+          entry.reverted = false
+          writeJsonAtomic(this.filePath(sessionId, turnId), data)
+          return
         }
+        const d = buildSimpleDiff(entry.beforeContent, buf.toString('utf8'))
+        entry.addedLines = d.addedLines
+        entry.removedLines = d.removedLines
+        entry.diff = d.diff
+      } else if (entry.isBinary) {
+        entry.addedLines = 0
+        entry.removedLines = 0
+        entry.diff = '[ملف ثنائي (Binary) محذوف]'
+      } else {
+        const d = buildSimpleDiff(entry.beforeContent, '')
+        entry.addedLines = d.addedLines
+        entry.removedLines = d.removedLines
+        entry.diff = d.diff
       }
+      entry.reverted = false
+      writeJsonAtomic(this.filePath(sessionId, turnId), data)
     } catch {
       return
     }
-    const d = buildSimpleDiff(entry.beforeContent, afterContent)
-    entry.addedLines = d.addedLines
-    entry.removedLines = d.removedLines
-    entry.diff = d.diff
-    entry.reverted = false
-    writeJsonAtomic(this.filePath(sessionId, turnId), data)
   }
 
   getSummary(sessionId: string, turnId: string): TurnChangesSummary | undefined {
@@ -287,7 +333,11 @@ export class CheckpointManager {
       if (f.existed) {
         fs.mkdirSync(path.dirname(f.path), { recursive: true })
         const tmp = `${f.path}.${process.pid}.${randomUUID()}.tmp`
-        fs.writeFileSync(tmp, f.beforeContent, 'utf8')
+        if (f.isBinary && f.beforeBase64 !== undefined) {
+          fs.writeFileSync(tmp, Buffer.from(f.beforeBase64, 'base64'))
+        } else {
+          fs.writeFileSync(tmp, f.beforeContent, 'utf8')
+        }
         fs.renameSync(tmp, f.path)
         restoredCount++
         files.push(f.relPath)

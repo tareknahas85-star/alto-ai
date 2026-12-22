@@ -270,6 +270,7 @@ interface ChatViewProps {
   onChangeEffort: (effort: EffortLevel) => void
   onRefreshCatalog: () => void
   onSend: (text: string, attachments?: AttachmentInput[]) => void
+  onUploadFile?: (file: { name: string; mimeType: string; dataBase64: string }) => Promise<{ path: string; sizeBytes: number; name: string; mimeType: string }>
   onInbox: (text: string) => void
   onAbort: () => void
   onApprovalDecision: (approvalId: string, decision: ApprovalDecision) => void
@@ -341,6 +342,7 @@ export function ChatView({
   onChangeEffort,
   onRefreshCatalog,
   onSend,
+  onUploadFile,
   onInbox,
   onAbort,
   onApprovalDecision,
@@ -351,6 +353,8 @@ export function ChatView({
 }: ChatViewProps): ReactElement {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState<AttachmentInput[]>([])
+  const [uploadedRefs, setUploadedRefs] = useState<Array<{ path: string; sizeBytes: number; name: string; mimeType: string }>>([])
+  const [uploadingFile, setUploadingFile] = useState(false)
   const [recording, setRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
   const [transcribing, setTranscribing] = useState(false)
@@ -466,9 +470,48 @@ export function ChatView({
   }
 
   const addFiles = async (files: File[]): Promise<void> => {
-    const remaining = Math.max(0, 6 - attachments.length)
+    const remaining = Math.max(0, 6 - attachments.length - uploadedRefs.length)
     const added: AttachmentInput[] = []
     for (const f of files.slice(0, remaining)) {
+      const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
+      const isHeavyOrBinary =
+        f.type.startsWith('audio/') ||
+        f.type.startsWith('video/') ||
+        f.type === 'application/pdf' ||
+        /^(mp3|wav|ogg|m4a|flac|aac|mp4|mov|webm|mkv|avi|pdf|docx|xlsx|pptx)$/.test(ext) ||
+        (f.type.startsWith('image/') && f.size > 4 * 1024 * 1024)
+
+      if (isHeavyOrBinary) {
+        if (!onUploadFile) continue
+        if (f.size > 45 * 1024 * 1024) {
+          setVoiceNote(`الملف "${f.name}" يتجاوز الحد الأقصى (45MB).`)
+          continue
+        }
+        setUploadingFile(true)
+        setVoiceNote(`جاري رفع "${f.name}"...`)
+        try {
+          const dataBase64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => (typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('read failed')))
+            reader.onerror = () => reject(new Error('read failed'))
+            reader.readAsDataURL(f)
+          })
+          const res = await onUploadFile({
+            name: f.name,
+            mimeType: f.type || 'application/octet-stream',
+            dataBase64
+          })
+          setUploadedRefs((prev) => [...prev, res].slice(0, 6))
+          setVoiceNote(`تم إرفاق "${res.name}" (${(res.sizeBytes / 1024).toFixed(0)} KB)`)
+          setTimeout(() => setVoiceNote(''), 2500)
+        } catch (err) {
+          setVoiceNote('فشل رفع الملف: ' + (err instanceof Error ? err.message : String(err)))
+        } finally {
+          setUploadingFile(false)
+        }
+        continue
+      }
+
       const att = await readFileAsAttachment(f)
       if (att) added.push(att)
     }
@@ -494,15 +537,23 @@ export function ChatView({
   }
 
   const submit = (): void => {
-    const text = input.trim()
-    if (!text && (running || attachments.length === 0)) return
+    const raw = input.trim()
+    const hasUploaded = uploadedRefs.length > 0
+    if (!raw && (running || (attachments.length === 0 && !hasUploaded))) return
     setInput('')
     if (running) {
-      onInbox(text)
+      onInbox(raw)
     } else {
+      const refsBlock = hasUploaded
+        ? uploadedRefs
+            .map((r) => `[مرفق محفوظ على القرص: ${r.path} (${r.mimeType}, ${(r.sizeBytes / 1024).toFixed(1)} KB)]`)
+            .join('\n')
+        : ''
+      const combined = [raw, refsBlock].filter(Boolean).join('\n\n')
       const toSend = attachments.length > 0 ? attachments : undefined
       setAttachments([])
-      onSend(text, toSend)
+      setUploadedRefs([])
+      onSend(combined, toSend)
     }
   }
 
@@ -799,10 +850,10 @@ export function ChatView({
             </div>
           )}
           <div className="composer-box">
-            {attachments.length > 0 && !running && (
+            {(attachments.length > 0 || uploadedRefs.length > 0) && !running && (
               <div className="attach-bar">
                 {attachments.map((att, idx) => (
-                  <span key={idx} className="attach-chip">
+                  <span key={`att-${idx}`} className="attach-chip">
                     {att.kind === 'image' ? (
                       <img src={att.data} alt={att.name} className="attach-thumb-sm" />
                     ) : (
@@ -816,6 +867,23 @@ export function ChatView({
                       className="btn-icon"
                       style={{ padding: 1 }}
                       onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== idx))}
+                      title="إزالة المرفق"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
+                {uploadedRefs.map((ref, idx) => (
+                  <span key={`up-${idx}`} className="attach-chip" title={ref.path}>
+                    <FileText size={12} style={{ color: 'var(--teal)' }} />
+                    <span style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {ref.name} ({(ref.sizeBytes / 1024).toFixed(0)} KB)
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      style={{ padding: 1 }}
+                      onClick={() => setUploadedRefs((prev) => prev.filter((_, j) => j !== idx))}
                       title="إزالة المرفق"
                     >
                       <X size={12} />
@@ -844,14 +912,15 @@ export function ChatView({
                   type="file"
                   multiple
                   hidden
-                  accept="image/*,.txt,.md,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.css,.yml,.yaml,.xml,.csv,.log,.sh,.ps1,.sql"
+                  accept="image/*,audio/*,video/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.css,.yml,.yaml,.xml,.csv,.log,.sh,.ps1,.sql"
                   onChange={onFilePick}
                 />
                 {!running && (
                   <button
                     type="button"
                     className="btn btn-sm"
-                    title="إرفاق صورة أو ملف نصي/كود"
+                    disabled={uploadingFile}
+                    title="إرفاق صورة، فيديو، صوت، PDF، Word/Excel/PowerPoint، أو كود"
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <Paperclip size={14} />
@@ -897,7 +966,11 @@ export function ChatView({
                 )}
                 <button
                   className="btn btn-primary btn-sm"
-                  disabled={(!input.trim() && (running || attachments.length === 0)) || (!hasProvider && !running)}
+                  disabled={
+                    uploadingFile ||
+                    (!input.trim() && (running || (attachments.length === 0 && uploadedRefs.length === 0))) ||
+                    (!hasProvider && !running)
+                  }
                   onClick={submit}
                 >
                   <Send size={13} />
@@ -910,7 +983,7 @@ export function ChatView({
           <div className="composer-hint">
             <span>{voiceNote || 'التخزين: Append-Only JSONL + ذاكرة معزولة لكل مشروع'}</span>
             <span>
-              الأدوات: 16 أساسية
+              الأدوات: 22 أساسية
               {activeSkillsCount > 0 ? ` + سكيلز (${activeSkillsCount})` : ''}
               {activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}
             </span>

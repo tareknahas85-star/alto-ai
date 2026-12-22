@@ -240,7 +240,7 @@ export class AgentLoop {
     this.checkpoints = opts.checkpoints
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
-      'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language. Write pure Arabic when replying in Arabic (never mix Korean, Russian, or Chinese words; use English only for code, filenames, and technical terms). Prefer fs_list/fs_read/fs_search over shell commands when inspecting files. When building HTML pages that need real photos/images, ALWAYS call web_image_search first and use ONLY exact image URLs returned by tools (NEVER invent or guess upload.wikimedia.org or other image URLs from memory), and add referrerpolicy="no-referrer" on external <img> tags. If the user sends a mid-run inbox correction, you MUST apply it to the actual file using fs_write/fs_edit before reporting it as updated. Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
+      'You are Alto Clean, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language. Write pure Arabic when replying in Arabic (never mix Korean, Russian, or Chinese words; use English only for code, filenames, and technical terms). Prefer fs_list/fs_read/fs_search over shell commands when inspecting files. When building HTML pages that need real photos/images, ALWAYS call web_image_search first and use ONLY exact image URLs returned by tools (NEVER invent or guess upload.wikimedia.org or other image URLs from memory), and add referrerpolicy="no-referrer" on external <img> tags. For multimedia and documents you have media_analyze (images, audio transcription/analysis, video visual+audio), media_generate_image, media_generate_audio, media_generate_video, doc_read (PDF/DOCX/XLSX/PPTX), and doc_write (create/edit PDF/DOCX/XLSX/PPTX). If the user sends a mid-run inbox correction, you MUST apply it to the actual file using fs_write/fs_edit before reporting it as updated. Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
     this.maxSteps = opts.maxSteps ?? 40
     this.maxContextChars = opts.maxContextChars ?? 160_000
     this.keepRecentChars = opts.keepRecentChars ?? 48_000
@@ -345,7 +345,7 @@ export class AgentLoop {
       const skillsBlock = this.skills?.buildPromptBlock(effectiveCwd, explicitSkillSlugs) ?? ''
       const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
       let messages = rebuildMessagesFromEvents(events, systemPrompt)
-      const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 18), ...(opts.extraTools ?? [])]
+      const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 26), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)
       const workingCandidates = [...opts.candidates]
 

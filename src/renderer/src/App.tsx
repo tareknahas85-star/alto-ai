@@ -477,6 +477,27 @@ export function App(): ReactElement {
       )
   )
 
+  const uploadFileToSession = async (file: {
+    name: string
+    mimeType: string
+    dataBase64: string
+  }): Promise<{ path: string; sizeBytes: number; name: string; mimeType: string }> => {
+    let sid = activeSessionId
+    const targetCwd = sid
+      ? sessions.find((s) => s.id === sid)?.cwd ?? undefined
+      : activeProject
+        ? activeProject.path
+        : undefined
+    if (!sid) {
+      const created = await harnessClient.createSession({ title: file.name.slice(0, 60), cwd: targetCwd })
+      sid = created.id
+      setActiveSessionId(sid)
+      setWorkspace(targetCwd ?? null)
+      setSessions((prev) => [created, ...prev])
+    }
+    return harnessClient.uploadSessionFile(sid, { ...file, cwd: targetCwd })
+  }
+
   const sendMessage = async (text: string, attachments?: AttachmentInput[]): Promise<void> => {
     let sid = activeSessionId
     const targetCwd = sid
@@ -796,7 +817,7 @@ export function App(): ReactElement {
         activeProjectId={activeProjectId}
         searchQuery={searchQuery}
         theme={theme}
-        version={health.version ?? '1.1.0'}
+        version={health.version ?? '1.2.0'}
         skillsCount={enabledSkillsCount}
         mcpCount={enabledMcpServers.length}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -939,6 +960,7 @@ export function App(): ReactElement {
           onChangeEffort={changeEffort}
           onRefreshCatalog={() => void refreshCatalog()}
           onSend={(t, atts) => void sendMessage(t, atts)}
+          onUploadFile={uploadFileToSession}
           onInbox={sendInbox}
           onAbort={abortTurn}
           onApprovalDecision={decideApproval}

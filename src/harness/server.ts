@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import fs from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import path from 'node:path'
 import { URL } from 'node:url'
@@ -10,7 +11,9 @@ import type { LoopAttachment } from './compaction'
 import { configureConnector, listConnectorStatuses, removeConnector, type ConnectorConfigureInput } from './connectors'
 import { HarnessError } from './errors'
 import { McpManager, type McpServerSaveInput } from './mcp'
+import { registerMediaTools } from './media-tools'
 import { MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
+import { registerOfficeTools } from './office-tools'
 import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ProjectStore } from './projects'
@@ -154,6 +157,8 @@ export class HarnessServer {
     this.checkpoints = new CheckpointManager(opts.sessionsRoot)
     registerMemoryTools(this.registry, this.memory)
     registerSkillTools(this.registry, this.skills)
+    registerMediaTools(this.registry, () => this.profiles)
+    registerOfficeTools(this.registry)
     this.loop = new AgentLoop({
       sessions: this.sessions,
       tools: this.registry,
@@ -274,7 +279,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.1.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.2.0' })
       return
     }
 
@@ -352,6 +357,43 @@ export class HarnessServer {
           return
         }
         sendJson(req, res, 200, { queued: this.loop.enqueueInbox(decodeURIComponent(inboxMatch[1]), text) })
+        return
+      }
+
+      const uploadsMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/uploads$/)
+      if (method === 'POST' && uploadsMatch) {
+        const sessionId = decodeURIComponent(uploadsMatch[1])
+        const session = this.sessions.getSession(sessionId)
+        if (!session) {
+          sendJson(req, res, 404, { error: 'Session not found' })
+          return
+        }
+        const body = await readJsonBody(req, 64 * 1024 * 1024)
+        const rawName = typeof body.name === 'string' ? body.name.trim() : 'upload.bin'
+        const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'application/octet-stream'
+        const rawB64 = typeof body.dataBase64 === 'string' ? body.dataBase64.trim() : ''
+        if (!rawB64) {
+          sendJson(req, res, 400, { error: 'dataBase64 is required' })
+          return
+        }
+        const stripped = rawB64.replace(/^data:[^;]+(?:;[^,]*)?;base64,/i, '').replace(/\s+/g, '')
+        const buf = Buffer.from(stripped, 'base64')
+        const baseCwd =
+          typeof body.cwd === 'string' && body.cwd.trim()
+            ? body.cwd.trim()
+            : session.cwd ?? this.sessions.workspaceDir(sessionId)
+        const safeName = `${Date.now().toString(36)}-${rawName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 100) || 'file.bin'}`
+        const uploadsDir = path.join(baseCwd, '.alto-uploads')
+        fs.mkdirSync(uploadsDir, { recursive: true })
+        const outPath = path.join(uploadsDir, safeName)
+        fs.writeFileSync(outPath, buf)
+        sendJson(req, res, 201, {
+          path: outPath,
+          relPath: path.join('.alto-uploads', safeName).replace(/\\/g, '/'),
+          sizeBytes: buf.length,
+          name: rawName,
+          mimeType
+        })
         return
       }
 

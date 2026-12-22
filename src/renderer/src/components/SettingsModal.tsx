@@ -128,7 +128,7 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
       baseURL: meta.baseURL,
       model: meta.defaultModel,
       enabled: true,
-      autoPool: preset === 'apinex' || preset === 'nvidia' || preset === 'openrouter',
+      autoPool: preset === 'apinex' || preset === 'nvidia' || preset === 'openrouter' || preset === 'custom',
       role: 'auto',
       apiKey: '',
       hasKey: false,
@@ -215,6 +215,9 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
           ? res.entries
           : res.models.map((id) => ({ id, isFree: /:free$|^free\//i.test(id) || id === 'openrouter/free' }))
       if (res.ok && entries.length > 0) {
+        if (!p.model.trim()) {
+          update(p.id, { model: entries[0].id })
+        }
         const hasFree = entries.some((e) => e.isFree)
         const hasPaid = entries.some((e) => !e.isFree)
         setFetchedModels((prev) => ({
@@ -534,7 +537,11 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                         <input
                           className="ltr"
                           value={p.baseURL}
-                          placeholder={meta.baseURL}
+                          placeholder={
+                            p.preset === 'custom'
+                              ? 'https://api.groq.com/openai/v1 (أي مزوّد OpenAI-compatible)'
+                              : meta.baseURL
+                          }
                           onChange={(e) => update(p.id, { baseURL: e.target.value })}
                         />
                       </div>

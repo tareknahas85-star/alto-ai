@@ -133,6 +133,17 @@ export function classifyError(err: unknown, provider?: string): HarnessError {
   const errCode =
     typeof obj.code === 'string' ? obj.code : typeof obj.cause?.code === 'string' ? obj.cause.code : undefined
 
+  if (
+    obj.name === 'APIConnectionTimeoutError' ||
+    /request timed out|\btimed?\s*out\b/i.test(message)
+  ) {
+    return new HarnessError('TIMEOUT', message || 'Request timed out', {
+      retryable: true,
+      provider,
+      cause: err
+    })
+  }
+
   if (obj.name === 'AbortError' || errCode === 'ABORT_ERR' || obj.cause?.name === 'AbortError') {
     return new HarnessError('ABORTED', message || 'Request aborted', {
       retryable: false,
@@ -167,17 +178,6 @@ export function classifyError(err: unknown, provider?: string): HarnessError {
   }
   if (status !== undefined && status >= 500 && status < 600) {
     return new HarnessError('SERVER', message, { retryable: true, status, retryAfterMs, provider, cause: err })
-  }
-
-  if (
-    obj.name === 'APIConnectionTimeoutError' ||
-    /request timed out|\btimed?\s*out\b/i.test(message)
-  ) {
-    return new HarnessError('TIMEOUT', message || 'Request timed out', {
-      retryable: true,
-      provider,
-      cause: err
-    })
   }
 
   if (

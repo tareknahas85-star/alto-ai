@@ -674,8 +674,15 @@ export class ProviderRouter {
         this.recordOk(key, Math.max(0, this.now() - callStart))
         return res
       } catch (err) {
-        const classified = classifyError(err, candidate.providerId)
-        if (classified.code === 'ABORTED') throw classified
+        let classified = classifyError(err, candidate.providerId)
+        if (classified.code === 'ABORTED') {
+          if (opts.signal?.aborted) throw classified
+          classified = new HarnessError('TIMEOUT', classified.message || 'Provider request timed out', {
+            retryable: true,
+            provider: candidate.providerId,
+            cause: err
+          })
+        }
         this.recordFailure(key, classified)
         lastError = classified
         reasons.push(`${key}: [${classified.code}] ${classified.message.slice(0, 180)}`)
@@ -734,8 +741,15 @@ export class ProviderRouter {
         this.recordOk(key)
         return res
       } catch (err) {
-        const classified = classifyError(err, candidate.providerId)
-        if (classified.code === 'ABORTED') throw classified
+        let classified = classifyError(err, candidate.providerId)
+        if (classified.code === 'ABORTED') {
+          if (opts.signal?.aborted) throw classified
+          classified = new HarnessError('TIMEOUT', classified.message || 'Provider request timed out', {
+            retryable: true,
+            provider: candidate.providerId,
+            cause: err
+          })
+        }
         this.recordFailure(key, classified)
         lastError = classified
         reasons.push(`${key} (after wait): [${classified.code}] ${classified.message.slice(0, 180)}`)
@@ -1068,7 +1082,10 @@ export async function listProviderModels(
       return { ok: true, models: entries.map((e) => e.id), entries, latencyMs: Date.now() - started }
     }
 
-    const res = await fetch(`${baseURL}/models`, { headers, signal: fetchSignal })
+    let res = await fetch(`${baseURL}/models`, { headers, signal: fetchSignal })
+    if (!res.ok && res.status === 404 && !/\/v1$/i.test(baseURL)) {
+      res = await fetch(`${baseURL}/v1/models`, { headers, signal: fetchSignal })
+    }
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       return {
