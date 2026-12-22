@@ -279,7 +279,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.2.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.2.1' })
       return
     }
 
@@ -992,6 +992,7 @@ export class HarnessServer {
     const server = http.createServer((req, res) => {
       void this.handleRequest(req, res)
     })
+    server.requestTimeout = 0
 
     server.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url ?? '/', `http://${this.host}`)

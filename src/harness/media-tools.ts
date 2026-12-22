@@ -483,6 +483,7 @@ export function registerMediaTools(
       const voice = typeof args.voice === 'string' && args.voice.trim() ? args.voice.trim() : 'Kore'
       const profiles = getProfiles()
       const geminiKey = getGeminiKey(profiles)
+      let cloudError: string | undefined
 
       if (geminiKey) {
         const relOut =
@@ -490,24 +491,31 @@ export function registerMediaTools(
             ? args.outputPath.trim()
             : path.join('generated-audio', `audio-${Date.now()}.wav`)
         const outPath = resolveSafePath(relOut, ctx.cwd)
-        const res = await doFetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(geminiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text }] }],
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } }
+        const ttsPrompt = `Read the following text aloud verbatim without adding any commentary:\n\n${text}`
+        const ttsModels = ['gemini-2.5-flash-preview-tts', 'gemini-3.8-flash-tts']
+        for (const ttsModel of ttsModels) {
+          const res = await doFetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: ttsPrompt }] }],
+                generationConfig: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: {
+                    voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } }
+                  }
                 }
-              }
-            }),
-            signal: ctx.signal
+              }),
+              signal: ctx.signal
+            }
+          )
+          if (!res.ok) {
+            const errBody = await res.text().catch(() => '')
+            cloudError = `Gemini TTS (${ttsModel}, HTTP ${res.status}): ${errBody.slice(0, 220)}`
+            continue
           }
-        )
-        if (res.ok) {
           const json = (await res.json()) as {
             candidates?: Array<{
               content?: {
@@ -528,12 +536,13 @@ export function registerMediaTools(
             const rateMatch = mime.match(/rate=(\d+)/)
             const sampleRate = rateMatch ? Number(rateMatch[1]) : 24_000
             const finalBuf =
-              mime.includes('l16') || mime.includes('pcm') || !mime.includes('wav') && !mime.includes('mpeg')
+              mime.includes('l16') || mime.includes('pcm') || (!mime.includes('wav') && !mime.includes('mpeg'))
                 ? createWavBufferFromPcm16(rawBuf, sampleRate, 1)
                 : rawBuf
             writeAtomicBinary(outPath, finalBuf)
-            return `Generated audio saved: ${outPath} (${(finalBuf.length / 1024).toFixed(1)} KB, engine: gemini-tts)`
+            return `Generated audio saved: ${outPath} (${(finalBuf.length / 1024).toFixed(1)} KB, engine: gemini-tts/${ttsModel})`
           }
+          cloudError = `Gemini TTS (${ttsModel}) returned no audio data.`
         }
       }
 
@@ -563,6 +572,13 @@ export function registerMediaTools(
           writeAtomicBinary(outPath, buf)
           return `Generated audio saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: openai-tts)`
         }
+        const errBody = await res.text().catch(() => '')
+        cloudError = `OpenAI TTS (HTTP ${res.status}): ${errBody.slice(0, 220)}`
+      }
+
+      // If a cloud key was configured and failed, surface the exact error instead of silent English Windows fallback
+      if (geminiKey || openai) {
+        throw new Error(cloudError ?? 'فشل توليد الصوت عبر مزوّد السحابة.')
       }
 
       // Zero-key local fallback on Windows

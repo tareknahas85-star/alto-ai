@@ -11,13 +11,14 @@ import { detectCliStatuses } from '../src/harness/cli-providers'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { configureConnector, detectGoogleWorkspaceEmails, listConnectorStatuses, removeConnector } from '../src/harness/connectors'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
-import { McpManager, prioritizeTools, type McpDiscoveredTool } from '../src/harness/mcp'
+import { McpManager, prioritizeTools, relocateMcpScreenshotLinks, type McpDiscoveredTool } from '../src/harness/mcp'
 import { createWavBufferFromPcm16, registerMediaTools } from '../src/harness/media-tools'
 import { MemoryStore, projectKeyOf, registerMemoryTools } from '../src/harness/memory'
 import { registerOfficeTools } from '../src/harness/office-tools'
 import { ProjectStore } from '../src/harness/projects'
 import { transcribeWithGoogleOrFallback } from '../src/harness/voice'
 import {
+  BAD_MODEL_RE,
   classifyTask,
   ModelPoolCache,
   resolveOrchestratedRoute,
@@ -34,6 +35,7 @@ import {
 } from '../src/harness/web-tools'
 import {
   filterNvidiaChatModels,
+  GEMINI_NOT_CHAT_RE,
   listProviderModels,
   OpenAICompatAdapter,
   PROVIDER_PRESETS,
@@ -2220,7 +2222,7 @@ test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELET
   try {
     const hRes = await fetch(`${info.url}/health`)
     const hJson = (await hRes.json()) as { version: string }
-    assert.equal(hJson.version, '1.2.0')
+    assert.equal(hJson.version, '1.2.1')
 
     const listRes = await fetch(`${info.url}/v1/connectors`, { headers })
     assert.equal(listRes.status, 200)
@@ -2883,6 +2885,123 @@ test('v1.2.0: doc_write & doc_read round-trip PDF, DOCX, XLSX, PPTX (create + ed
     assert.equal(upJson.sizeBytes, 8)
   } finally {
     await srv.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.2.1: relocateMcpScreenshotLinks copies .playwright-mcp PNG into workspace .alto-screenshots and rewrites path', () => {
+  const root = tmp('alto-pw-reloc-')
+  const baseDir = path.join(root, 'harness-cwd')
+  const workDir = path.join(root, 'workspace')
+  const fsMod = require('node:fs') as typeof import('node:fs')
+  try {
+    const pwDir = path.join(baseDir, '.playwright-mcp')
+    fsMod.mkdirSync(pwDir, { recursive: true })
+    const pngPath = path.join(pwDir, 'page-test.png')
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    writeFileSync(pngPath, pngBytes)
+
+    const raw = '### Result\n- [Screenshot of viewport](.playwright-mcp\\page-test.png)\n'
+    const out = relocateMcpScreenshotLinks(raw, baseDir, workDir)
+    const dest = path.join(workDir, '.alto-screenshots', 'page-test.png')
+    assert.ok(existsSync(dest), 'Expected screenshot copied to workspace .alto-screenshots')
+    assert.deepEqual(readFileSync(dest), pngBytes)
+    assert.ok(out.includes('.alto-screenshots/page-test.png'))
+    assert.ok(out.includes(`[Screenshot saved to workspace: ${dest}]`))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.2.1: GEMINI_NOT_CHAT_RE & BAD_MODEL_RE exclude retired gemini-2.5-flash-lite', () => {
+  assert.equal(GEMINI_NOT_CHAT_RE.test('gemini-2.5-flash-lite'), true)
+  assert.equal(BAD_MODEL_RE.test('gemini-2.5-flash-lite'), true)
+  assert.equal(GEMINI_NOT_CHAT_RE.test('gemini-2.5-flash'), false)
+  assert.equal(GEMINI_NOT_CHAT_RE.test('gemini-3.5-flash-lite'), false)
+  assert.equal(BAD_MODEL_RE.test('gemini-3.5-flash-lite'), false)
+})
+
+test('v1.2.1: media_generate_audio sends explicit TTS directive and falls back to gemini-3.8-flash-tts; Arabic PDF preserves 16800 & compact size', async () => {
+  const root = tmp('alto-v121-fix-')
+  try {
+    const seenUrls: string[] = []
+    let seenPrompt = ''
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      seenUrls.push(url)
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        contents?: Array<{ parts?: Array<{ text?: string }> }>
+      }
+      seenPrompt = body.contents?.[0]?.parts?.[0]?.text ?? ''
+      if (url.includes('gemini-2.5-flash-preview-tts')) {
+        return new Response('temporary tts error', { status: 400 })
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: Buffer.alloc(1600).toString('base64') } }]
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    }) as typeof fetch
+
+    const reg = new ToolRegistry()
+    registerMediaTools(
+      reg,
+      () => [
+        {
+          id: 'g1',
+          label: 'Gemini',
+          preset: 'gemini',
+          baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          apiKey: 'fake-gem-key',
+          model: 'gemini-2.5-flash',
+          enabled: true
+        }
+      ],
+      { fetchImpl: mockFetch }
+    )
+    registerOfficeTools(reg)
+
+    const aud = await reg.execute('media_generate_audio', JSON.stringify({ text: 'مرحبا', outputPath: 'hi.wav' }), {
+      sessionId: 's1',
+      callId: 'c1',
+      cwd: root
+    })
+    assert.equal(aud.isError, false)
+    assert.ok(seenPrompt.includes('Read the following text aloud verbatim'))
+    assert.ok(seenUrls.some((u) => u.includes('gemini-2.5-flash-preview-tts')))
+    assert.ok(seenUrls.some((u) => u.includes('gemini-3.8-flash-tts')))
+    assert.ok(aud.content.includes('gemini-tts/gemini-3.8-flash-tts'))
+
+    // Arabic PDF create + read back verifying 16800 is NOT reversed & size < 150 KB
+    const pdfCreate = await reg.execute(
+      'doc_write',
+      JSON.stringify({
+        path: 'ar-brief.pdf',
+        title: 'تقرير Q4',
+        rtl: true,
+        sections: [{ paragraphs: ['إجمالي المبيعات 16800 دولار'] }]
+      }),
+      { sessionId: 's1', callId: 'c2', cwd: root }
+    )
+    assert.equal(pdfCreate.isError, false)
+    const pdfBytes = readFileSync(path.join(root, 'ar-brief.pdf')).length
+    assert.ok(pdfBytes < 150 * 1024, `Expected compact PDF < 150 KB, got ${(pdfBytes / 1024).toFixed(1)} KB`)
+    const pdfRead = await reg.execute('doc_read', JSON.stringify({ path: 'ar-brief.pdf' }), {
+      sessionId: 's1',
+      callId: 'c3',
+      cwd: root
+    })
+    assert.equal(pdfRead.isError, false)
+    assert.ok(pdfRead.content.includes('16800'), `Expected intact 16800 in PDF text, got: ${pdfRead.content}`)
+    assert.ok(!pdfRead.content.includes('00861'), `Found reversed number 00861 in PDF text: ${pdfRead.content}`)
+  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })

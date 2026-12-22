@@ -1,6 +1,9 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import fontkit from '@pdf-lib/fontkit'
 import {
   Document,
@@ -201,6 +204,166 @@ async function readPptxText(filePath: string): Promise<string> {
   return out.join('\n\n')
 }
 
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function findHeadlessBrowser(): string | null {
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'
+        ]
+      : [
+          '/usr/bin/google-chrome',
+          '/usr/bin/chromium',
+          '/usr/bin/chromium-browser'
+        ]
+  for (const fp of candidates) {
+    try {
+      if (fs.existsSync(fp)) return fp
+    } catch {
+      /* ignore */
+    }
+  }
+  return null
+}
+
+function buildPdfHtml(opts: {
+  title?: string
+  sections: DocSection[]
+  appendText?: string
+  rtl: boolean
+}): string {
+  const parts: string[] = []
+  if (opts.title?.trim()) {
+    parts.push(`<h1 class="doc-title">${escapeHtml(opts.title.trim())}</h1>`)
+  }
+  for (const sec of opts.sections) {
+    if (sec.heading?.trim()) {
+      parts.push(`<h2 class="sec-title">${escapeHtml(sec.heading.trim())}</h2>`)
+    }
+    for (const p of sec.paragraphs ?? []) {
+      parts.push(`<p>${escapeHtml(p)}</p>`)
+    }
+    if (sec.bullets && sec.bullets.length > 0) {
+      parts.push(`<ul>${sec.bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join('')}</ul>`)
+    }
+    if (sec.table) {
+      const thead = `<thead><tr>${sec.table.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>`
+      const tbody = `<tbody>${sec.table.rows
+        .map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(String(c ?? ''))}</td>`).join('')}</tr>`)
+        .join('')}</tbody>`
+      parts.push(`<table>${thead}${tbody}</table>`)
+    }
+  }
+  if (opts.appendText?.trim()) {
+    for (const para of opts.appendText.trim().split(/\r?\n\r?\n/)) {
+      parts.push(`<p>${escapeHtml(para).replace(/\r?\n/g, '<br>')}</p>`)
+    }
+  }
+  const dir = opts.rtl ? 'rtl' : 'ltr'
+  return `<!doctype html>
+<html lang="${opts.rtl ? 'ar' : 'en'}" dir="${dir}">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+    font-size: 11.5pt;
+    line-height: 1.65;
+    color: #1e293b;
+    margin: 0;
+    padding: 0;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .doc-title {
+    font-size: 20pt;
+    font-weight: 700;
+    color: #0b192c;
+    margin: 0 0 12pt;
+    padding-bottom: 6pt;
+    border-bottom: 2px solid #f15a24;
+  }
+  .sec-title {
+    font-size: 14pt;
+    font-weight: 700;
+    color: #0b192c;
+    margin: 14pt 0 6pt;
+  }
+  p { margin: 0 0 8pt; unicode-bidi: plaintext; }
+  ul { margin: 4pt 0 10pt; padding-inline-start: 20pt; }
+  li { margin-bottom: 4pt; unicode-bidi: plaintext; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 10pt 0 14pt;
+    font-size: 10pt;
+  }
+  th {
+    background: #0b192c;
+    color: #ffffff;
+    font-weight: 700;
+    padding: 6pt 8pt;
+    border: 1px solid #0b192c;
+    text-align: start;
+  }
+  td {
+    padding: 6pt 8pt;
+    border: 1px solid #cbd5e1;
+    text-align: start;
+  }
+  tbody tr:nth-child(even) td { background: #f8fafc; }
+</style>
+</head>
+<body>${parts.join('\n')}</body>
+</html>`
+}
+
+async function renderHtmlToPdfBuffer(html: string): Promise<Buffer | null> {
+  const browser = findHeadlessBrowser()
+  if (!browser) return null
+  const id = `${process.pid}-${randomUUID()}`
+  const tmpHtml = path.join(os.tmpdir(), `alto-pdf-${id}.html`)
+  const tmpPdf = path.join(os.tmpdir(), `alto-pdf-${id}.pdf`)
+  try {
+    fs.writeFileSync(tmpHtml, html, 'utf8')
+    await new Promise<void>((resolve, reject) => {
+      execFile(
+        browser,
+        [
+          '--headless',
+          '--disable-gpu',
+          '--no-first-run',
+          '--no-pdf-header-footer',
+          `--print-to-pdf=${tmpPdf}`,
+          pathToFileURL(tmpHtml).href
+        ],
+        { timeout: 20_000, windowsHide: true },
+        (err) => (err ? reject(err) : resolve())
+      )
+    })
+    if (!fs.existsSync(tmpPdf)) return null
+    const buf = fs.readFileSync(tmpPdf)
+    return buf.length > 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-' ? buf : null
+  } catch {
+    return null
+  } finally {
+    fs.rmSync(tmpHtml, { force: true })
+    fs.rmSync(tmpPdf, { force: true })
+  }
+}
+
 async function drawPdfSections(
   pdfDoc: PDFDocument,
   title: string | undefined,
@@ -214,7 +377,7 @@ async function drawPdfSections(
   )
   const font =
     fontBytes && (hasArabic || true)
-      ? await pdfDoc.embedFont(fontBytes, { subset: false }).catch(() => pdfDoc.embedFont(StandardFonts.Helvetica))
+      ? await pdfDoc.embedFont(fontBytes, { subset: true }).catch(() => pdfDoc.embedFont(StandardFonts.Helvetica))
       : await pdfDoc.embedFont(StandardFonts.Helvetica)
 
   const pageWidth = 595.28
@@ -422,14 +585,44 @@ export function registerOfficeTools(registry: ToolRegistry): void {
       const appendText = typeof args.appendText === 'string' ? args.appendText : undefined
 
       if (rawFmt === 'pdf') {
-        const pdfDoc =
-          mode === 'edit' && fs.existsSync(target)
-            ? await PDFDocument.load(fs.readFileSync(target))
-            : await PDFDocument.create()
-        await drawPdfSections(pdfDoc, mode === 'create' ? title : undefined, sections, appendText)
+        if (mode === 'create') {
+          const html = buildPdfHtml({ title, sections, appendText, rtl })
+          const rendered = await renderHtmlToPdfBuffer(html)
+          if (rendered) {
+            writeAtomicBuffer(target, rendered)
+            let pages = 1
+            try {
+              const parsed = await PDFDocument.load(rendered)
+              pages = parsed.getPageCount()
+            } catch {
+              /* ignore */
+            }
+            return `PDF created: ${target} (${pages} pages, ${(rendered.length / 1024).toFixed(1)} KB, engine: html-print)`
+          }
+          const pdfDoc = await PDFDocument.create()
+          await drawPdfSections(pdfDoc, title, sections, appendText)
+          const bytes = await pdfDoc.save()
+          writeAtomicBuffer(target, bytes)
+          return `PDF created: ${target} (${pdfDoc.getPageCount()} pages, ${(bytes.length / 1024).toFixed(1)} KB, engine: pdf-lib)`
+        }
+
+        const pdfDoc = fs.existsSync(target)
+          ? await PDFDocument.load(fs.readFileSync(target))
+          : await PDFDocument.create()
+        const html = buildPdfHtml({ title: undefined, sections, appendText, rtl })
+        const appended = await renderHtmlToPdfBuffer(html)
+        if (appended) {
+          const appendedDoc = await PDFDocument.load(appended)
+          const copied = await pdfDoc.copyPages(appendedDoc, appendedDoc.getPageIndices())
+          for (const p of copied) pdfDoc.addPage(p)
+          const bytes = await pdfDoc.save()
+          writeAtomicBuffer(target, bytes)
+          return `PDF updated: ${target} (${pdfDoc.getPageCount()} pages, ${(bytes.length / 1024).toFixed(1)} KB, engine: html-print)`
+        }
+        await drawPdfSections(pdfDoc, undefined, sections, appendText)
         const bytes = await pdfDoc.save()
         writeAtomicBuffer(target, bytes)
-        return `PDF ${mode === 'edit' ? 'updated' : 'created'}: ${target} (${pdfDoc.getPageCount()} pages, ${(bytes.length / 1024).toFixed(1)} KB)`
+        return `PDF updated: ${target} (${pdfDoc.getPageCount()} pages, ${(bytes.length / 1024).toFixed(1)} KB, engine: pdf-lib)`
       }
 
       if (rawFmt === 'docx') {

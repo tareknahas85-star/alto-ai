@@ -68,6 +68,57 @@ export function prioritizeTools(tools: McpDiscoveredTool[], preferred?: string[]
   return out
 }
 
+export function relocateMcpScreenshotLinks(text: string, baseDir: string, saveDir?: string): string {
+  if (!saveDir?.trim() || !text) return text
+  const copied: string[] = []
+  const copiedSet = new Set<string>()
+
+  const relocatePath = (rawPath: string): string | null => {
+    const clean = rawPath.trim()
+    if (!clean || /^https?:\/\//i.test(clean)) return null
+    const srcPath = path.isAbsolute(clean) ? clean : path.resolve(baseDir, clean)
+    if (!fs.existsSync(srcPath)) return null
+    try {
+      if (!fs.statSync(srcPath).isFile()) return null
+    } catch {
+      return null
+    }
+    const destDir = path.join(saveDir, '.alto-screenshots')
+    const destName = path.basename(srcPath)
+    const destPath = path.join(destDir, destName)
+    if (path.resolve(srcPath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
+      fs.mkdirSync(destDir, { recursive: true })
+      fs.copyFileSync(srcPath, destPath)
+    }
+    if (!copiedSet.has(destPath)) {
+      copiedSet.add(destPath)
+      copied.push(destPath)
+    }
+    return `.alto-screenshots/${destName}`
+  }
+
+  let out = text.replace(
+    /\[([^\]]+)\]\(([^)]+\.(?:png|jpe?g|webp))\)/gi,
+    (full, label: string, rawPath: string) => {
+      const nextRel = relocatePath(rawPath)
+      return nextRel ? `[${label}](${nextRel})` : full
+    }
+  )
+
+  if (copied.length === 0) {
+    out = out.replace(
+      /(\.playwright-mcp[\\/][^\s)"']+\.(?:png|jpe?g|webp))/gi,
+      (full) => relocatePath(full) ?? full
+    )
+  }
+
+  if (copied.length > 0) {
+    const lines = copied.map((p) => `[Screenshot saved to workspace: ${p}]`)
+    out = `${out}\n${lines.join('\n')}`
+  }
+  return out
+}
+
 export function normalizeInputSchema(raw: unknown): ToolParameterSchema {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { type: 'object', properties: {} }
@@ -246,7 +297,7 @@ class McpStdioConnection {
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'alto-clean', version: '1.2.0' }
+        clientInfo: { name: 'alto-clean', version: '1.2.1' }
       },
       60_000
     )
@@ -284,10 +335,12 @@ class McpStdioConnection {
     }
     const parts: string[] = []
     if (Array.isArray(res?.content)) {
+      const baseDir = this.cfg.cwd?.trim() || process.cwd()
       for (const item of res.content) {
         if (!item || typeof item !== 'object') continue
-        if (item.type === 'text' && typeof item.text === 'string') parts.push(item.text)
-        else if (item.type === 'resource' && item.resource?.text) parts.push(item.resource.text)
+        if (item.type === 'text' && typeof item.text === 'string') {
+          parts.push(relocateMcpScreenshotLinks(item.text, baseDir, saveDir))
+        } else if (item.type === 'resource' && item.resource?.text) parts.push(item.resource.text)
         else if (item.type === 'image') {
           if (typeof item.data === 'string' && item.data.trim()) {
             try {
