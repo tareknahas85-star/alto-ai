@@ -297,7 +297,7 @@ class McpStdioConnection {
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'alto-clean', version: '1.2.2' }
+        clientInfo: { name: 'alto-clean', version: '1.3.0' }
       },
       60_000
     )

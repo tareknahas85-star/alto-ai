@@ -12,12 +12,13 @@ import { configureConnector, listConnectorStatuses, removeConnector, type Connec
 import { HarnessError } from './errors'
 import { McpManager, type McpServerSaveInput } from './mcp'
 import { registerMediaTools } from './media-tools'
-import { MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
+import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
 import { registerOfficeTools } from './office-tools'
 import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ProjectStore } from './projects'
 import {
+  formatModelDisplayName,
   listProviderModels,
   ProviderRouter,
   testProviderProfile,
@@ -195,26 +196,39 @@ export class HarnessServer {
       preset: string
       isCli: boolean
       freeOnly: boolean
-      models: Array<{ id: string; isFree: boolean; supportsTools?: boolean }>
+      models: Array<{ id: string; displayName: string; isFree: boolean; tier?: string; supportsTools?: boolean }>
     }>
   }> {
     const effective = this.getEffectiveProfiles().filter((p) => p.enabled)
+    const cliStatusList = detectCliStatuses()
     const groups = await Promise.all(
       effective.map(async (p) => {
         const isCli = p.preset.startsWith('cli_')
-        const freeOnly = p.preset === 'apinex' || p.preset === 'openrouter' || p.preset === 'gemini' || p.preset === 'nvidia'
+        const freeOnly = p.preset === 'apinex' || p.preset === 'openrouter' || p.preset === 'nvidia'
         const entries = await this.poolCache.getEntries(p, forceRefresh)
         let filtered = entries.filter((e) => !BAD_MODEL_RE.test(e.id))
         if (p.preset === 'apinex' || p.preset === 'openrouter') {
           filtered = filtered.filter((e) => e.isFree)
         }
-        const modelMap = new Map<string, { id: string; isFree: boolean; supportsTools?: boolean }>()
+        const cliStatus = isCli ? cliStatusList.find((s) => s.preset === p.preset) : undefined
+        const cliDisplayMap = new Map(
+          (cliStatus?.modelEntries ?? []).map((m) => [m.id, m.displayName])
+        )
+        const modelMap = new Map<
+          string,
+          { id: string; displayName: string; isFree: boolean; tier?: string; supportsTools?: boolean }
+        >()
         const configured = p.model.trim()
         if (configured && !BAD_MODEL_RE.test(configured)) {
           const match = filtered.find((e) => e.id === configured)
           modelMap.set(configured, {
             id: configured,
-            isFree: match?.isFree ?? freeOnly,
+            displayName:
+              cliDisplayMap.get(configured) ??
+              match?.displayName ??
+              formatModelDisplayName(configured, p.preset),
+            isFree: match?.isFree ?? (p.preset === 'gemini' ? true : freeOnly),
+            tier: isCli ? 'account' : p.preset === 'gemini' ? 'key' : (match?.tier ?? (freeOnly ? 'free' : 'paid')),
             ...(match?.supportsTools !== undefined ? { supportsTools: match.supportsTools } : {})
           })
         }
@@ -224,7 +238,12 @@ export class HarnessServer {
           if (!modelMap.has(e.id)) {
             modelMap.set(e.id, {
               id: e.id,
+              displayName:
+                cliDisplayMap.get(e.id) ??
+                e.displayName ??
+                formatModelDisplayName(e.id, p.preset),
               isFree: e.isFree,
+              tier: isCli ? 'account' : p.preset === 'gemini' ? 'key' : e.tier,
               ...(e.supportsTools !== undefined ? { supportsTools: e.supportsTools } : {})
             })
           }
@@ -279,7 +298,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.2.2' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.3.0' })
       return
     }
 
@@ -526,6 +545,7 @@ export class HarnessServer {
           : []
         const extraTools = mcpServerIds.length > 0 ? await this.mcp.getToolsForSession(mcpServerIds) : undefined
 
+        const effectiveCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
         const result = await this.loop.runTurn({
           sessionId,
           userText,
@@ -539,8 +559,23 @@ export class HarnessServer {
           extraTools,
           systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
           maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
-          cwd: typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+          cwd: effectiveCwd
         })
+        // Non-blocking interactive self-learning memory extraction
+        if (this.memory.getAutoLearnEnabled() && result.text.trim() && userText.trim().length >= 18) {
+          const sessionObj = this.sessions.getSession(sessionId)
+          const hasProjectWorkspace = Boolean(effectiveCwd || sessionObj?.cwd)
+          const memCwd = effectiveCwd ?? sessionObj?.cwd
+          void extractAndSaveAutoMemories({
+            store: this.memory,
+            router: this.router,
+            candidates,
+            userText,
+            assistantText: result.text,
+            cwd: memCwd,
+            hasProjectWorkspace
+          }).catch(() => {})
+        }
         sendJson(req, res, 200, { result })
         return
       }
@@ -697,9 +732,24 @@ export class HarnessServer {
         return
       }
 
+      if (method === 'GET' && pathname === '/v1/memory/settings') {
+        sendJson(req, res, 200, { autoLearnEnabled: this.memory.getAutoLearnEnabled() })
+        return
+      }
+
+      if (method === 'PATCH' && pathname === '/v1/memory/settings') {
+        const body = await readJsonBody(req)
+        const next = this.memory.setAutoLearnEnabled(Boolean(body.autoLearnEnabled))
+        sendJson(req, res, 200, { autoLearnEnabled: next })
+        return
+      }
+
       if (method === 'GET' && pathname === '/v1/memory') {
         const cwd = url.searchParams.get('cwd') ?? undefined
-        sendJson(req, res, 200, this.memory.listForContext(cwd))
+        sendJson(req, res, 200, {
+          ...this.memory.listForContext(cwd),
+          autoLearnEnabled: this.memory.getAutoLearnEnabled()
+        })
         return
       }
 
@@ -772,6 +822,24 @@ export class HarnessServer {
           sendJson(req, res, 200, { ...out, skills: this.skills.listForContext(cwd) })
         } catch (err) {
           sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Import failed' })
+        }
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/skills/import-github') {
+        const body = await readJsonBody(req)
+        const repoUrl = typeof body.url === 'string' ? body.url.trim() : ''
+        if (!repoUrl) {
+          sendJson(req, res, 400, { error: 'GitHub URL is required' })
+          return
+        }
+        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+        const enable = body.enable !== false
+        try {
+          const out = await this.skills.importFromGitHub(repoUrl, { enable })
+          sendJson(req, res, 200, { ...out, skills: this.skills.listForContext(cwd) })
+        } catch (err) {
+          sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'GitHub import failed' })
         }
         return
       }

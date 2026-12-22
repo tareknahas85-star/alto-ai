@@ -516,6 +516,49 @@ class HarnessClient {
     }
   }
 
+  async importSkillsFromGitHub(
+    url: string,
+    enable: boolean = true,
+    cwd?: string
+  ): Promise<{ imported: SkillSummary[]; skipped: number; repo: string; branch: string; skills: SkillSummary[] }> {
+    const { status, data } = await this.req<{
+      imported?: SkillSummary[]
+      skipped?: number
+      repo?: string
+      branch?: string
+      skills?: SkillSummary[]
+      error?: string
+    }>('/v1/skills/import-github', {
+      method: 'POST',
+      body: JSON.stringify({ url, enable, cwd })
+    })
+    if (status !== 200) {
+      throw new Error(data.error ?? `فشل تحميل السكيلز من GitHub (${status})`)
+    }
+    return {
+      imported: Array.isArray(data.imported) ? data.imported : [],
+      skipped: typeof data.skipped === 'number' ? data.skipped : 0,
+      repo: data.repo ?? '',
+      branch: data.branch ?? 'main',
+      skills: Array.isArray(data.skills) ? data.skills : []
+    }
+  }
+
+  async getMemorySettings(): Promise<{ autoLearnEnabled: boolean }> {
+    const { status, data } = await this.req<{ autoLearnEnabled?: boolean }>('/v1/memory/settings')
+    return { autoLearnEnabled: status === 200 && typeof data.autoLearnEnabled === 'boolean' ? data.autoLearnEnabled : true }
+  }
+
+  async setMemoryAutoLearn(autoLearnEnabled: boolean): Promise<{ autoLearnEnabled: boolean }> {
+    const { status, data } = await this.req<{ autoLearnEnabled?: boolean }>('/v1/memory/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ autoLearnEnabled })
+    })
+    return {
+      autoLearnEnabled: status === 200 && typeof data.autoLearnEnabled === 'boolean' ? data.autoLearnEnabled : autoLearnEnabled
+    }
+  }
+
   async generateSkillDraft(
     idea: string
   ): Promise<{ slug: string; name: string; description: string; body: string }> {

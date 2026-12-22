@@ -7,6 +7,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { SkillsModal } from './components/SkillsModal'
 import { harnessClient } from './lib/harness-client'
+import { applyDocumentLang, getUiStrings, loadSavedLang, saveLang, type UiLang } from './lib/i18n'
 import type {
   ApprovalDecision,
   AttachmentInput,
@@ -151,6 +152,9 @@ export function App(): ReactElement {
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([])
   const [selectedMcpIds, setSelectedMcpIds] = useState<string[]>(loadSavedMcpIds)
   const [theme, setTheme] = useState<ThemeMode>(loadSavedTheme)
+  const [savedLangState] = useState<UiLang | null>(() => loadSavedLang())
+  const [lang, setLang] = useState<UiLang>(() => savedLangState ?? 'ar')
+  const [langPickerOpen, setLangPickerOpen] = useState<boolean>(() => savedLangState === null)
   const [routingMode, setRoutingMode] = useState<RoutingMode>(loadSavedMode)
   const [selectedModel, setSelectedModel] = useState<ModelTarget | null>(() => loadSavedTarget(SELECTED_MODEL_KEY))
   const [orchestratorTarget, setOrchestratorTarget] = useState<ModelTarget | null>(() => loadSavedTarget(ORCH_TARGET_KEY))
@@ -171,6 +175,19 @@ export function App(): ReactElement {
       /* ignore */
     }
   }, [theme])
+
+  useEffect(() => {
+    applyDocumentLang(lang)
+  }, [lang])
+
+  const changeLang = useCallback((next: UiLang): void => {
+    setLang(next)
+    saveLang(next)
+    applyDocumentLang(next)
+    setLangPickerOpen(false)
+  }, [])
+
+  const ui = getUiStrings(lang)
 
   const patchRunState = useCallback(
     (sid: string, updater: (prev: SessionRunState) => SessionRunState): void => {
@@ -817,10 +834,12 @@ export function App(): ReactElement {
         activeProjectId={activeProjectId}
         searchQuery={searchQuery}
         theme={theme}
-        version={health.version ?? '1.2.2'}
+        lang={lang}
+        version={health.version ?? '1.3.0'}
         skillsCount={enabledSkillsCount}
         mcpCount={enabledMcpServers.length}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleLang={() => changeLang(lang === 'ar' ? 'en' : 'ar')}
         onSelectProject={(id) => void selectProject(id)}
         onAddProject={() => void addProject()}
         onRemoveProject={(id) => void removeProject(id)}
@@ -974,6 +993,8 @@ export function App(): ReactElement {
       {settingsOpen && (
         <SettingsModal
           initial={providers}
+          lang={lang}
+          onChangeLang={changeLang}
           onSaved={(next) => {
             setProviders(next)
             void loadCatalog(true)
@@ -988,6 +1009,7 @@ export function App(): ReactElement {
       {memoryOpen && (
         <MemoryModal
           workspace={displayWorkspace}
+          lang={lang}
           onClose={() => setMemoryOpen(false)}
         />
       )}
@@ -995,6 +1017,7 @@ export function App(): ReactElement {
       {skillsOpen && (
         <SkillsModal
           workspace={displayWorkspace}
+          lang={lang}
           initialSkills={skills}
           onUpdated={(next) => setSkills(next)}
           onClose={() => {
@@ -1005,6 +1028,33 @@ export function App(): ReactElement {
               .catch(() => {})
           }}
         />
+      )}
+
+      {langPickerOpen && (
+        <div className="modal-backdrop">
+          <div className="modal" style={{ width: 'min(480px, 100%)' }}>
+            <div className="modal-head">
+              <h3>{ui.welcomeTitle}</h3>
+            </div>
+            <div className="modal-body">
+              <div style={{ fontSize: 12.5, color: 'var(--muted)', textAlign: 'center' }}>
+                {ui.welcomeSub}
+              </div>
+              <div className="welcome-lang-grid">
+                <button type="button" className="welcome-lang-card" onClick={() => changeLang('ar')}>
+                  <span style={{ fontSize: 22 }}>🇸🇦</span>
+                  <span>العربية</span>
+                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>يمين إلى يسار (RTL)</span>
+                </button>
+                <button type="button" className="welcome-lang-card" onClick={() => changeLang('en')}>
+                  <span style={{ fontSize: 22 }}>🇬🇧</span>
+                  <span>English</span>
+                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>Left to right (LTR)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {mcpOpen && (

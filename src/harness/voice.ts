@@ -45,56 +45,85 @@ export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput
   const geminiProfile = input.profiles.find((p) => p.preset === 'gemini' && p.apiKey.trim())
   const geminiKey = geminiProfile?.apiKey.trim() || process.env.GEMINI_API_KEY?.trim() || ''
 
+  let geminiError: string | undefined
   if (geminiKey) {
     const candidateModel = geminiProfile?.model.trim() || ''
-    const model =
-      candidateModel.startsWith('gemini-') && !/embed|tts|imagen/i.test(candidateModel)
-        ? candidateModel
-        : 'gemini-2.5-flash'
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`
+    const chain: string[] = []
+    const pushModel = (m: string): void => {
+      const clean = m.replace(/^models\//, '').trim()
+      if (clean && !chain.includes(clean)) chain.push(clean)
+    }
+    if (
+      candidateModel.startsWith('gemini-') &&
+      !/embed|tts|imagen|veo|live|decision|nano-banana|gemini-2\.5-flash-lite/i.test(candidateModel)
+    ) {
+      pushModel(candidateModel)
+    }
+    for (const fallback of [
+      'gemini-flash-latest',
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-2.5-flash'
+    ]) {
+      pushModel(fallback)
+    }
+
     const prompt =
       input.languageHint === 'en'
         ? 'Transcribe this audio verbatim. Preserve exact technical terms. Return ONLY the transcript text with no commentary.'
         : 'حوّل هذا الصوت إلى نص دقيق كما نُطق تماماً (بالعربية أو الإنجليزية). احتفظ بالمصطلحات التقنية بالإنجليزية. أعد النص المفرّغ فقط بدون أي شرح أو مقدمات.'
 
-    const res = await doFetch(endpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: mimeType, data: base64 } }
-            ]
-          }
-        ],
-        generationConfig: { temperature: 0 }
-      }),
-      signal: AbortSignal.timeout(45_000)
-    })
+    for (const model of chain) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+      const res = await doFetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': geminiKey
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: mimeType, data: base64 } }
+              ]
+            }
+          ],
+          generationConfig: { temperature: 0 }
+        }),
+        signal: AbortSignal.timeout(45_000)
+      })
 
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '')
-      throw new HarnessError(
-        res.status === 401 || res.status === 403 ? 'AUTH' : 'SERVER',
-        `فشل تحويل الصوت عبر Google Gemini (${res.status}): ${errBody.slice(0, 220)}`,
-        { retryable: false, status: res.status }
-      )
-    }
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '')
+        geminiError = `فشل تحويل الصوت عبر Google Gemini (${model}, ${res.status}): ${errBody.slice(0, 220)}`
+        if (
+          res.status === 401 ||
+          res.status === 403 ||
+          (res.status === 429 && /spending cap|billing|monthly/i.test(errBody))
+        ) {
+          break
+        }
+        if (res.status === 404 || res.status === 400 || res.status === 429 || res.status >= 500) {
+          continue
+        }
+        break
+      }
 
-    const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
-    }
-    const text = (json.candidates?.[0]?.content?.parts ?? [])
-      .map((p) => p.text ?? '')
-      .join(' ')
-      .trim()
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+      }
+      const text = (json.candidates?.[0]?.content?.parts ?? [])
+        .map((p) => p.text ?? '')
+        .join(' ')
+        .trim()
 
-    if (!text) {
-      throw new HarnessError('EMPTY_RESPONSE', 'لم يتم التقاط كلام واضح في التسجيل الصوتي.', { retryable: false, status: 422 })
+      if (text) {
+        return { ok: true, text, engine: 'google-gemini', model }
+      }
+      geminiError = 'لم يتم التقاط كلام واضح في التسجيل الصوتي.'
     }
-    return { ok: true, text, engine: 'google-gemini', model }
   }
 
   // Secondary fallback: OpenAI Whisper-compatible endpoint if user has OpenAI key
@@ -125,6 +154,14 @@ export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput
       throw new HarnessError('EMPTY_RESPONSE', 'لم يتم التقاط كلام واضح في التسجيل الصوتي.', { retryable: false, status: 422 })
     }
     return { ok: true, text, engine: 'openai-whisper', model: 'whisper-1' }
+  }
+
+  if (geminiError) {
+    throw new HarnessError(
+      geminiError.includes('401') || geminiError.includes('403') ? 'AUTH' : 'SERVER',
+      geminiError,
+      { retryable: false, status: geminiError.includes('لم يتم التقاط') ? 422 : 502 }
+    )
   }
 
   throw new HarnessError(

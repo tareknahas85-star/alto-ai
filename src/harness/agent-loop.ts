@@ -341,9 +341,12 @@ export class AgentLoop {
       const basePrompt = opts.systemPrompt ?? this.defaultSystemPrompt
       const osLabel = process.platform === 'win32' ? 'Windows (PowerShell)' : process.platform
       const memoryBlock = this.memory?.buildPromptBlock(effectiveCwd) ?? ''
+      const autoLearnHint = this.memory?.getAutoLearnEnabled()
+        ? '\n\n[INTERACTIVE MEMORY]\nIf the user states a lasting personal preference (language, style, workflow) or a permanent project convention, proactively save it with `memory_save` using scope="global" for general preferences or scope="project" strictly for this workspace. Never save secrets, keys, or one-off requests.'
+        : ''
       const explicitSkillSlugs = this.skills?.extractExplicitSkillSlugs(opts.userText, effectiveCwd) ?? []
       const skillsBlock = this.skills?.buildPromptBlock(effectiveCwd, explicitSkillSlugs) ?? ''
-      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
+      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
       let messages = rebuildMessagesFromEvents(events, systemPrompt)
       const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 26), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)

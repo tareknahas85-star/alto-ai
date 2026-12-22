@@ -1,19 +1,29 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { ProviderCandidate, ProviderRouter } from './providers'
 import type { ToolRegistry } from './tools'
 
 export type MemoryScope = 'global' | 'project'
+export type MemorySource = 'manual' | 'auto'
 
 export interface MemoryEntry {
   id: string
   scope: MemoryScope
+  source?: MemorySource
   projectKey?: string
   projectPath?: string
   content: string
   tags?: string[]
   createdAt: number
   updatedAt: number
+}
+
+const SECRET_LEAK_RE =
+  /\b(sk-[a-zA-Z0-9_-]{16,}|AIza[a-zA-Z0-9_-]{20,}|AQ\.[a-zA-Z0-9_-]{20,}|gh[op]_[a-zA-Z0-9]{16,}|GOCSPX-[a-zA-Z0-9_-]{12,}|Bearer\s+[a-zA-Z0-9._-]{20,})\b/i
+
+function normalizeForDedupe(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').replace(/[.,;:!?؟،]+$/g, '').trim()
 }
 
 export interface MemoryContextView {
@@ -51,11 +61,38 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 
 export class MemoryStore {
   readonly filePath: string
+  readonly settingsPath: string
   private entries: MemoryEntry[] = []
+  private autoLearnEnabled: boolean = true
 
   constructor(filePath: string) {
     this.filePath = filePath
+    this.settingsPath = path.join(path.dirname(filePath), 'memory-settings.json')
     this.load()
+    this.loadSettings()
+  }
+
+  private loadSettings(): void {
+    try {
+      if (!fs.existsSync(this.settingsPath)) {
+        this.autoLearnEnabled = true
+        return
+      }
+      const raw = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as { autoLearnEnabled?: unknown }
+      this.autoLearnEnabled = typeof raw.autoLearnEnabled === 'boolean' ? raw.autoLearnEnabled : true
+    } catch {
+      this.autoLearnEnabled = true
+    }
+  }
+
+  getAutoLearnEnabled(): boolean {
+    return this.autoLearnEnabled
+  }
+
+  setAutoLearnEnabled(enabled: boolean): boolean {
+    this.autoLearnEnabled = Boolean(enabled)
+    writeJsonAtomic(this.settingsPath, { autoLearnEnabled: this.autoLearnEnabled })
+    return this.autoLearnEnabled
   }
 
   private load(): void {
@@ -104,10 +141,19 @@ export class MemoryStore {
     return { global, project, projectKey: key }
   }
 
-  add(input: { scope: MemoryScope; cwd?: string; content: string; tags?: string[] }): MemoryEntry {
+  add(input: {
+    scope: MemoryScope
+    cwd?: string
+    content: string
+    tags?: string[]
+    source?: MemorySource
+  }): MemoryEntry {
     const trimmed = input.content.trim().slice(0, 1500)
     if (!trimmed) {
       throw new Error('Memory content cannot be empty.')
+    }
+    if (input.source === 'auto' && SECRET_LEAK_RE.test(trimmed)) {
+      throw new Error('Refused to auto-save memory containing potential credential/secret.')
     }
     const scope: MemoryScope = input.scope === 'project' ? 'project' : 'global'
     let projectKey: string | undefined
@@ -119,6 +165,21 @@ export class MemoryStore {
       projectPath = path.resolve(input.cwd.trim())
       projectKey = projectKeyOf(projectPath)
     }
+
+    // Smart deduplication within the same scope + projectKey
+    const normNew = normalizeForDedupe(trimmed)
+    const dup = this.entries.find(
+      (e) =>
+        e.scope === scope &&
+        (scope === 'global' || e.projectKey === projectKey) &&
+        normalizeForDedupe(e.content) === normNew
+    )
+    if (dup) {
+      dup.updatedAt = Date.now()
+      this.persist()
+      return dup
+    }
+
     const tags = Array.isArray(input.tags)
       ? input.tags
           .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
@@ -129,6 +190,7 @@ export class MemoryStore {
     const entry: MemoryEntry = {
       id: `mem_${randomUUID().slice(0, 12)}`,
       scope,
+      source: input.source ?? 'manual',
       ...(projectKey ? { projectKey, projectPath } : {}),
       content: trimmed,
       ...(tags && tags.length > 0 ? { tags } : {}),
@@ -207,6 +269,114 @@ export class MemoryStore {
     }
 
     return sections.join('\n\n')
+  }
+}
+
+export interface ParsedAutoMemory {
+  scope: MemoryScope
+  content: string
+}
+
+export function parseAutoLearnedMemories(rawText: string): ParsedAutoMemory[] {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/, '')
+    .trim()
+  if (!cleaned) return []
+  let jsonStr = cleaned
+  const firstArr = cleaned.indexOf('[')
+  const lastArr = cleaned.lastIndexOf(']')
+  if (firstArr >= 0 && lastArr > firstArr) {
+    jsonStr = cleaned.slice(firstArr, lastArr + 1)
+  }
+  try {
+    const parsed = JSON.parse(jsonStr) as unknown
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { memories?: unknown }).memories)
+        ? (parsed as { memories: unknown[] }).memories
+        : []
+    const out: ParsedAutoMemory[] = []
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as { scope?: unknown; content?: unknown }
+      const content = typeof rec.content === 'string' ? rec.content.trim() : ''
+      if (content.length < 8 || content.length > 260) continue
+      if (SECRET_LEAK_RE.test(content)) continue
+      const scope: MemoryScope = rec.scope === 'project' ? 'project' : 'global'
+      out.push({ scope, content })
+      if (out.length >= 2) break
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+export async function extractAndSaveAutoMemories(opts: {
+  store: MemoryStore
+  router: ProviderRouter
+  candidates: ProviderCandidate[]
+  userText: string
+  assistantText: string
+  cwd?: string
+  hasProjectWorkspace: boolean
+}): Promise<MemoryEntry[]> {
+  if (!opts.store.getAutoLearnEnabled()) return []
+  const apiCandidates = opts.candidates.filter((c) => !c.providerId.startsWith('__cli_'))
+  if (apiCandidates.length === 0) return []
+  const userTrim = opts.userText.trim()
+  if (userTrim.length < 18) return []
+
+  const existing = opts.store.listForContext(opts.hasProjectWorkspace ? opts.cwd : undefined)
+  const existingLines = [
+    ...existing.global.slice(0, 10).map((e) => `[global] ${e.content}`),
+    ...existing.project.slice(0, 10).map((e) => `[project] ${e.content}`)
+  ].join('\n')
+
+  try {
+    const res = await opts.router.complete(apiCandidates.slice(0, 2), {
+      messages: [
+        {
+          role: 'system',
+          content:
+            `You extract 0 to 2 durable facts worth remembering from a conversation turn for an AI assistant.\n` +
+            `- Return ONLY a JSON array: [{"scope":"global"|"project","content":"concise single sentence in same language as user"}]\n` +
+            `- Return [] if there is NO durable user preference, rule, workflow habit, or project convention.\n` +
+            `- Use "global" for lasting user preferences (language, tone, coding style, formatting).\n` +
+            `- Use "project" ONLY if hasProject=${opts.hasProjectWorkspace} AND the fact belongs strictly to this repository/project.\n` +
+            `- NEVER save one-off task requests, temporary values, passwords, API keys, tokens, or duplicates of existing memories.\n` +
+            (existingLines ? `Existing memories:\n${existingLines}` : '')
+        },
+        {
+          role: 'user',
+          content: `USER:\n${userTrim.slice(0, 800)}\n\nASSISTANT:\n${opts.assistantText.trim().slice(0, 500)}`
+        }
+      ],
+      temperature: 0.1,
+      maxTokens: 512
+    })
+    const items = parseAutoLearnedMemories(res.text)
+    const saved: MemoryEntry[] = []
+    for (const item of items) {
+      if (item.scope === 'project' && (!opts.hasProjectWorkspace || !opts.cwd)) continue
+      try {
+        saved.push(
+          opts.store.add({
+            scope: item.scope,
+            cwd: item.scope === 'project' ? opts.cwd : undefined,
+            content: item.content,
+            source: 'auto'
+          })
+        )
+      } catch {
+        /* skip duplicate or secret */
+      }
+    }
+    return saved
+  } catch {
+    return []
   }
 }
 

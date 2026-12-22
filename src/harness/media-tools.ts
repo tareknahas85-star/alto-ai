@@ -7,8 +7,14 @@ import type { ConfiguredProviderProfile } from './providers'
 import type { ToolRegistry } from './tools'
 import { transcribeWithGoogleOrFallback } from './voice'
 
-const MAX_INLINE_MEDIA_BYTES = 18 * 1024 * 1024
+const MAX_INLINE_MEDIA_BYTES = 3.5 * 1024 * 1024
 const MAX_UPLOAD_MEDIA_BYTES = 200 * 1024 * 1024
+
+function isAccountLevelGeminiError(status: number, body: string): boolean {
+  if (status === 401 || status === 403) return true
+  if (status === 429 && /spending cap|billing|monthly|quota exceeded.*billing/i.test(body)) return true
+  return false
+}
 
 export function mimeFromPath(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
@@ -78,6 +84,36 @@ function getGeminiKey(profiles: ConfiguredProviderProfile[]): string {
   return prof?.apiKey.trim() || process.env.GEMINI_API_KEY?.trim() || ''
 }
 
+const GEMINI_MULTIMODAL_FALLBACKS = [
+  'gemini-flash-latest',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-pro-latest',
+  'gemini-2.5-flash'
+]
+
+export function resolveGeminiMultimodalChain(profiles: ConfiguredProviderProfile[]): string[] {
+  const prof = profiles.find((p) => p.preset === 'gemini' && p.enabled !== false && p.apiKey.trim())
+  const configured = prof?.model?.trim() || ''
+  const out: string[] = []
+  const pushUnique = (id: string): void => {
+    const clean = id.replace(/^models\//, '').trim()
+    if (!clean || out.includes(clean)) return
+    out.push(clean)
+  }
+  if (
+    configured.startsWith('gemini-') &&
+    !/embed|tts|imagen|veo|live|transcribe|robotics|computer-use|decision|nano-banana|image|gemini-2\.5-flash-lite/i.test(
+      configured
+    )
+  ) {
+    pushUnique(configured)
+  }
+  for (const m of GEMINI_MULTIMODAL_FALLBACKS) pushUnique(m)
+  return out
+}
+
 function getOpenAiProfile(profiles: ConfiguredProviderProfile[]): ConfiguredProviderProfile | undefined {
   return profiles.find((p) => p.preset === 'openai' && p.enabled !== false && p.apiKey.trim())
 }
@@ -118,10 +154,11 @@ async function uploadToGeminiFilesApi(
 ): Promise<{ name: string; uri: string }> {
   const buf = fs.readFileSync(filePath)
   const startRes = await doFetch(
-    `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`,
+    'https://generativelanguage.googleapis.com/upload/v1beta/files',
     {
       method: 'POST',
       headers: {
+        'x-goog-api-key': apiKey,
         'X-Goog-Upload-Protocol': 'resumable',
         'X-Goog-Upload-Command': 'start',
         'X-Goog-Upload-Header-Content-Length': String(buf.length),
@@ -160,8 +197,8 @@ async function uploadToGeminiFilesApi(
   for (let i = 0; i < 30 && state === 'PROCESSING'; i++) {
     await sleepAbortable(2000, signal)
     const poll = await doFetch(
-      `https://generativelanguage.googleapis.com/v1beta/${name}?key=${encodeURIComponent(apiKey)}`,
-      { signal }
+      `https://generativelanguage.googleapis.com/v1beta/${name}`,
+      { headers: { 'x-goog-api-key': apiKey }, signal }
     )
     if (!poll.ok) break
     const pJson = (await poll.json()) as { state?: string }
@@ -245,9 +282,10 @@ export function registerMediaTools(
 
       const profiles = getProfiles()
       const geminiKey = getGeminiKey(profiles)
+      const errors: string[] = []
 
       if (geminiKey) {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`
+        const modelChain = resolveGeminiMultimodalChain(profiles)
         let uploadedName: string | undefined
         try {
           let mediaPart: Record<string, unknown>
@@ -259,46 +297,71 @@ export function registerMediaTools(
             uploadedName = uploaded.name
             mediaPart = { file_data: { mime_type: mimeType, file_uri: uploaded.uri } }
           }
-          const res = await doFetch(endpoint, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: userPrompt }, mediaPart] }],
-              generationConfig: { temperature: 0.2 }
-            }),
-            signal: ctx.signal
-          })
-          if (!res.ok) {
-            const errBody = await res.text().catch(() => '')
-            throw new Error(`Gemini media_analyze failed (${res.status}): ${errBody.slice(0, 260)}`)
+
+          for (const model of modelChain) {
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+            const callSignal = ctx.signal
+              ? AbortSignal.any([ctx.signal, AbortSignal.timeout(45_000)])
+              : AbortSignal.timeout(45_000)
+            const res = await doFetch(endpoint, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-goog-api-key': geminiKey
+              },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: userPrompt }, mediaPart] }],
+                generationConfig: { temperature: 0.2 }
+              }),
+              signal: callSignal
+            })
+            if (!res.ok) {
+              const errBody = await res.text().catch(() => '')
+              errors.push(`Gemini(${model} ${res.status}): ${errBody.slice(0, 140)}`)
+              if (isAccountLevelGeminiError(res.status, errBody)) {
+                break
+              }
+              // Retry next model in chain on retired/unavailable/unsupported/rate-limit errors
+              if (res.status === 404 || res.status === 400 || res.status === 429 || res.status >= 500) {
+                continue
+              }
+              break
+            }
+            const json = (await res.json()) as {
+              candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+            }
+            const text = (json.candidates?.[0]?.content?.parts ?? [])
+              .map((p) => p.text ?? '')
+              .join('\n')
+              .trim()
+            if (text) return text
+            errors.push(`Gemini(${model}): empty response`)
           }
-          const json = (await res.json()) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
-          }
-          const text = (json.candidates?.[0]?.content?.parts ?? [])
-            .map((p) => p.text ?? '')
-            .join('\n')
-            .trim()
-          return text || 'No analysis returned.'
+        } catch (err) {
+          errors.push(`Gemini upload/analyze: ${err instanceof Error ? err.message : String(err)}`)
         } finally {
           if (uploadedName) {
             void doFetch(
-              `https://generativelanguage.googleapis.com/v1beta/${uploadedName}?key=${encodeURIComponent(geminiKey)}`,
-              { method: 'DELETE' }
+              `https://generativelanguage.googleapis.com/v1beta/${uploadedName}`,
+              { method: 'DELETE', headers: { 'x-goog-api-key': geminiKey } }
             ).catch(() => {})
           }
         }
       }
 
       if (isAudio) {
-        const b64 = fs.readFileSync(target).toString('base64')
-        const out = await transcribeWithGoogleOrFallback({
-          audioBase64: b64,
-          mimeType,
-          profiles,
-          fetchImpl: doFetch
-        })
-        return `[${out.engine} · ${out.model}]\n${out.text}`
+        try {
+          const b64 = fs.readFileSync(target).toString('base64')
+          const out = await transcribeWithGoogleOrFallback({
+            audioBase64: b64,
+            mimeType,
+            profiles,
+            fetchImpl: doFetch
+          })
+          return `[${out.engine} · ${out.model}]\n${out.text}`
+        } catch (err) {
+          errors.push(`Audio fallback: ${err instanceof Error ? err.message : String(err)}`)
+        }
       }
 
       if (isImage) {
@@ -326,17 +389,23 @@ export function registerMediaTools(
             }),
             signal: ctx.signal
           })
-          if (!res.ok) {
+          if (res.ok) {
+            const json = (await res.json()) as {
+              choices?: Array<{ message?: { content?: string } }>
+            }
+            const desc = json.choices?.[0]?.message?.content?.trim()
+            if (desc) return desc
+            errors.push('Vision fallback: empty response')
+          } else {
             const errBody = await res.text().catch(() => '')
-            throw new Error(`Vision API failed (${res.status}): ${errBody.slice(0, 240)}`)
+            errors.push(`Vision API(${res.status}): ${errBody.slice(0, 140)}`)
           }
-          const json = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>
-          }
-          return json.choices?.[0]?.message?.content?.trim() || 'No image description returned.'
         }
       }
 
+      if (errors.length > 0) {
+        throw new Error(`media_analyze failed across available providers: ${errors.slice(0, 4).join(' | ')}`)
+      }
       if (isVideo) {
         return 'لتحليل ملفات الفيديو (الصورة والصوت)، أضف مفتاح Gemini API المجاني من Google AI Studio داخل الإعدادات.'
       }
@@ -372,42 +441,55 @@ export function registerMediaTools(
       const geminiKey = getGeminiKey(profiles)
 
       if (geminiKey) {
-        // Primary: Gemini 2.5 Flash Image
-        const flashRes = await doFetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${encodeURIComponent(geminiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
-            }),
-            signal: ctx.signal
-          }
-        )
-        if (flashRes.ok) {
-          const json = (await flashRes.json()) as {
-            candidates?: Array<{
-              content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string }; inline_data?: { data?: string; mime_type?: string } }> }
-            }>
-          }
-          const parts = json.candidates?.[0]?.content?.parts ?? []
-          for (const part of parts) {
-            const b64 = part.inlineData?.data ?? part.inline_data?.data
-            if (b64) {
-              const buf = Buffer.from(b64, 'base64')
-              writeAtomicBinary(outPath, buf)
-              return `Generated image saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: gemini-2.5-flash-image)`
+        const imageModels = [
+          'gemini-3.1-flash-image',
+          'gemini-3-pro-image',
+          'gemini-2.5-flash-image',
+          'gemini-nano-banana-3'
+        ]
+        for (const imgModel of imageModels) {
+          const flashRes = await doFetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${imgModel}:generateContent`,
+            {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-goog-api-key': geminiKey
+              },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+              }),
+              signal: ctx.signal
+            }
+          )
+          if (flashRes.ok) {
+            const json = (await flashRes.json()) as {
+              candidates?: Array<{
+                content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string }; inline_data?: { data?: string; mime_type?: string } }> }
+              }>
+            }
+            const parts = json.candidates?.[0]?.content?.parts ?? []
+            for (const part of parts) {
+              const b64 = part.inlineData?.data ?? part.inline_data?.data
+              if (b64) {
+                const buf = Buffer.from(b64, 'base64')
+                writeAtomicBinary(outPath, buf)
+                return `Generated image saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: ${imgModel})`
+              }
             }
           }
         }
 
         // Secondary Gemini: Imagen 3
         const imgRes = await doFetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(geminiKey)}`,
+          'https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict',
           {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: {
+              'content-type': 'application/json',
+              'x-goog-api-key': geminiKey
+            },
             body: JSON.stringify({
               instances: [{ prompt }],
               parameters: { sampleCount: 1, aspectRatio }
@@ -492,13 +574,21 @@ export function registerMediaTools(
             : path.join('generated-audio', `audio-${Date.now()}.wav`)
         const outPath = resolveSafePath(relOut, ctx.cwd)
         const ttsPrompt = `Read the following text aloud verbatim without adding any commentary:\n\n${text}`
-        const ttsModels = ['gemini-2.5-flash-preview-tts', 'gemini-3.8-flash-tts']
+        const ttsModels = [
+          'gemini-3.8-flash-tts',
+          'gemini-3.8-flash-lite-tts',
+          'gemini-3.1-flash-tts-preview',
+          'gemini-2.5-flash-preview-tts'
+        ]
         for (const ttsModel of ttsModels) {
           const res = await doFetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent`,
             {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: {
+                'content-type': 'application/json',
+                'x-goog-api-key': geminiKey
+              },
               body: JSON.stringify({
                 contents: [{ parts: [{ text: ttsPrompt }] }],
                 generationConfig: {
@@ -628,33 +718,47 @@ export function registerMediaTools(
         return 'لتوليد الفيديو (MP4)، أضف مفتاح Gemini API يدعم Google Veo داخل الإعدادات.'
       }
 
-      const startRes = await doFetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/veo-2.0-generate-001:predictLongRunning?key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            instances: [{ prompt }],
-            parameters: { aspectRatio, sampleCount: 1 }
-          }),
-          signal: ctx.signal
+      const veoModels = ['veo-3.0-generate-001', 'veo-2.0-generate-001']
+      let startJson: { name?: string } | null = null
+      let chosenVeo = veoModels[0]
+      let lastVeoErr = ''
+      for (const vm of veoModels) {
+        chosenVeo = vm
+        const startRes = await doFetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${vm}:predictLongRunning`,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-goog-api-key': geminiKey
+            },
+            body: JSON.stringify({
+              instances: [{ prompt }],
+              parameters: { aspectRatio, sampleCount: 1 }
+            }),
+            signal: ctx.signal
+          }
+        )
+        if (startRes.ok) {
+          startJson = (await startRes.json()) as { name?: string }
+          break
         }
-      )
-
-      if (!startRes.ok) {
         const errText = await startRes.text().catch(() => '')
-        return `تعذّر بدء توليد الفيديو عبر Google Veo (${startRes.status}): تأكد أن باقة مفتاح Gemini لديك تفعّل نموذج Veo. التفاصيل: ${errText.slice(0, 220)}`
+        lastVeoErr = `${vm} (${startRes.status}): ${errText.slice(0, 180)}`
       }
 
-      const startJson = (await startRes.json()) as { name?: string }
+      if (!startJson) {
+        return `تعذّر بدء توليد الفيديو عبر Google Veo: تأكد أن باقة مفتاح Gemini لديك تفعّل نموذج Veo. التفاصيل: ${lastVeoErr}`
+      }
+
       const opName = startJson.name
       if (!opName) throw new Error('Veo API did not return an operation name.')
 
       for (let i = 0; i < 30; i++) {
         await sleepAbortable(5000, ctx.signal)
         const pollRes = await doFetch(
-          `https://generativelanguage.googleapis.com/v1beta/${opName}?key=${encodeURIComponent(geminiKey)}`,
-          { signal: ctx.signal }
+          `https://generativelanguage.googleapis.com/v1beta/${opName}`,
+          { headers: { 'x-goog-api-key': geminiKey }, signal: ctx.signal }
         )
         if (!pollRes.ok) continue
         const pollJson = (await pollRes.json()) as {
@@ -679,7 +783,7 @@ export function registerMediaTools(
           if (!dlRes.ok) throw new Error(`Failed to download generated video (${dlRes.status})`)
           const buf = Buffer.from(await dlRes.arrayBuffer())
           writeAtomicBinary(outPath, buf)
-          return `Generated video saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: veo-2.0)`
+          return `Generated video saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: ${chosenVeo})`
         }
       }
 

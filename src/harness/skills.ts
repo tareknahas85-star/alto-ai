@@ -360,6 +360,71 @@ export function parseGeneratedSkillDraft(
   return null
 }
 
+export interface ParsedGitHubSkillUrl {
+  kind: 'repo' | 'tree' | 'blob' | 'raw'
+  owner: string
+  repo: string
+  branch?: string
+  subpath: string
+}
+
+/**
+ * Safely parses GitHub repository/folder/SKILL.md URLs (strictly HTTPS on github.com or raw.githubusercontent.com).
+ */
+export function parseGitHubSkillUrl(rawUrl: string): ParsedGitHubSkillUrl {
+  let u: URL
+  try {
+    u = new URL(rawUrl.trim())
+  } catch {
+    throw new Error('رابط GitHub غير صالح.')
+  }
+  if (u.protocol !== 'https:') {
+    throw new Error('يُسمح فقط بروابط HTTPS من GitHub.')
+  }
+  const host = u.hostname.toLowerCase()
+  const parts = u.pathname
+    .split('/')
+    .map((p) => decodeURIComponent(p))
+    .filter(Boolean)
+
+  if (host === 'raw.githubusercontent.com') {
+    if (parts.length < 4) throw new Error('رابط raw.githubusercontent.com غير مكتمل.')
+    const [owner, repo, branch, ...rest] = parts
+    return { kind: 'raw', owner, repo, branch, subpath: rest.join('/') }
+  }
+
+  if (host !== 'github.com' && host !== 'www.github.com') {
+    throw new Error('الرابط يجب أن يكون من موقع github.com فقط.')
+  }
+  if (parts.length < 2) {
+    throw new Error('أدخل رابط مستودع GitHub كامل مثل https://github.com/owner/repo.')
+  }
+  const owner = parts[0]
+  const repo = parts[1].replace(/\.git$/i, '')
+  if (!owner || !repo || parts.includes('..')) {
+    throw new Error('رابط المستودع غير صالح.')
+  }
+  if (parts.length >= 4 && parts[2] === 'tree') {
+    return {
+      kind: 'tree',
+      owner,
+      repo,
+      branch: parts[3],
+      subpath: parts.slice(4).join('/').replace(/^\/+|\/+$/g, '')
+    }
+  }
+  if (parts.length >= 4 && parts[2] === 'blob') {
+    return {
+      kind: 'blob',
+      owner,
+      repo,
+      branch: parts[3],
+      subpath: parts.slice(4).join('/').replace(/^\/+|\/+$/g, '')
+    }
+  }
+  return { kind: 'repo', owner, repo, subpath: '' }
+}
+
 export function formatSkillMarkdown(input: {
   name: string
   description: string
@@ -831,6 +896,144 @@ export class SkillStore {
     }
 
     return { imported, skipped }
+  }
+
+  async importFromGitHub(
+    rawUrl: string,
+    opts: { enable?: boolean; fetchImpl?: typeof fetch } = {}
+  ): Promise<{ imported: SkillSummary[]; skipped: number; repo: string; branch: string }> {
+    const parsed = parseGitHubSkillUrl(rawUrl)
+    const doFetch = opts.fetchImpl ?? fetch
+    const enable = opts.enable !== false
+    const repoLabel = `${parsed.owner}/${parsed.repo}`
+    const ghHeaders: Record<string, string> = {
+      accept: 'application/vnd.github+json',
+      'user-agent': 'AltoClean/1.3.0'
+    }
+    const rawHeaders: Record<string, string> = {
+      accept: 'text/plain',
+      'user-agent': 'AltoClean/1.3.0'
+    }
+
+    const fetchText = async (url: string): Promise<string> => {
+      const res = await doFetch(url, { headers: rawHeaders, signal: AbortSignal.timeout(20_000) })
+      if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`)
+      const buf = Buffer.from(await res.arrayBuffer())
+      if (buf.length > MAX_IMPORT_BYTES) throw new Error('File exceeds 2 MB import limit.')
+      return buf.toString('utf8')
+    }
+
+    const imported: SkillSummary[] = []
+    let skipped = 0
+
+    // Direct single file (raw or blob)
+    if (parsed.kind === 'raw' || parsed.kind === 'blob') {
+      const branch = parsed.branch ?? 'main'
+      const rawFileUrl = `https://raw.githubusercontent.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${encodeURIComponent(branch)}/${parsed.subpath.split('/').map(encodeURIComponent).join('/')}`
+      const content = await fetchText(rawFileUrl)
+      const parentName = path.posix.basename(path.posix.dirname(parsed.subpath))
+      const fallbackSlug = sanitizeSkillSlug(
+        parentName && parentName !== '.' ? parentName : path.posix.basename(parsed.subpath, '.md')
+      )
+      const saved = this.saveUserSkill({
+        slug: fallbackSlug,
+        rawMarkdown: content,
+        enable
+      })
+      imported.push(saved)
+      return { imported, skipped, repo: repoLabel, branch }
+    }
+
+    // Repo or subfolder: discover SKILL.md files via GitHub Trees API
+    let branch = parsed.branch
+    if (!branch) {
+      const metaRes = await doFetch(
+        `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`,
+        { headers: ghHeaders, signal: AbortSignal.timeout(15_000) }
+      )
+      if (!metaRes.ok) {
+        throw new Error(`تعذّر قراءة مستودع GitHub "${repoLabel}" (HTTP ${metaRes.status}).`)
+      }
+      const meta = (await metaRes.json()) as { default_branch?: string }
+      branch = meta.default_branch?.trim() || 'main'
+    }
+
+    const treeRes = await doFetch(
+      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      { headers: ghHeaders, signal: AbortSignal.timeout(20_000) }
+    )
+    if (!treeRes.ok) {
+      throw new Error(`تعذّر جلب ملفات المستودع "${repoLabel}" (${branch}, HTTP ${treeRes.status}).`)
+    }
+    const treeJson = (await treeRes.json()) as {
+      tree?: Array<{ path?: string; type?: string; size?: number }>
+    }
+    const blobs = (Array.isArray(treeJson.tree) ? treeJson.tree : []).filter(
+      (n): n is { path: string; type: string; size?: number } =>
+        Boolean(n && typeof n.path === 'string' && n.type === 'blob')
+    )
+    const prefix = parsed.subpath ? `${parsed.subpath}/` : ''
+    const skillPaths = blobs
+      .map((b) => b.path)
+      .filter((p) => {
+        if (prefix && !p.startsWith(prefix)) return false
+        return path.posix.basename(p).toLowerCase() === 'skill.md'
+      })
+
+    if (skillPaths.length === 0) {
+      throw new Error(`لم يتم العثور على أي ملف SKILL.md داخل "${repoLabel}${prefix ? `/${parsed.subpath}` : ''}".`)
+    }
+
+    for (const skillFilePath of skillPaths) {
+      if (imported.length >= MAX_BATCH_IMPORT) {
+        skipped += 1
+        continue
+      }
+      try {
+        const encPath = skillFilePath.split('/').map(encodeURIComponent).join('/')
+        const rawUrlSkill = `https://raw.githubusercontent.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${encodeURIComponent(branch)}/${encPath}`
+        const content = await fetchText(rawUrlSkill)
+        const dirPosix = path.posix.dirname(skillFilePath)
+        const folderName = dirPosix === '.' ? parsed.repo : path.posix.basename(dirPosix)
+        const parsedMd = parseSkillMarkdown(content, sanitizeSkillSlug(folderName))
+        const slug = sanitizeSkillSlug(folderName || parsedMd.name)
+        const saved = this.saveUserSkill({
+          slug,
+          rawMarkdown: content,
+          enable
+        })
+
+        // Copy sibling references/* files when present (bounded to 12 files, 2 MB total)
+        const refsPrefix = dirPosix === '.' ? 'references/' : `${dirPosix}/references/`
+        const refBlobs = blobs
+          .filter((b) => b.path.startsWith(refsPrefix) && !b.path.includes('..'))
+          .slice(0, 12)
+        if (refBlobs.length > 0) {
+          const targetRefsDir = path.join(this.skillsRoot, slug, 'references')
+          for (const rb of refBlobs) {
+            if ((rb.size ?? 0) > MAX_IMPORT_BYTES) continue
+            const relRef = rb.path.slice(refsPrefix.length)
+            if (!relRef || relRef.startsWith('/')) continue
+            try {
+              const refEnc = rb.path.split('/').map(encodeURIComponent).join('/')
+              const refText = await fetchText(
+                `https://raw.githubusercontent.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${encodeURIComponent(branch)}/${refEnc}`
+              )
+              const destRef = resolveSafePath(relRef, targetRefsDir)
+              fs.mkdirSync(path.dirname(destRef), { recursive: true })
+              fs.writeFileSync(destRef, refText, 'utf8')
+            } catch {
+              /* skip unreadable reference file */
+            }
+          }
+        }
+        imported.push(saved)
+      } catch {
+        skipped += 1
+      }
+    }
+
+    return { imported, skipped, repo: repoLabel, branch }
   }
 
   extractExplicitSkillSlugs(userText: string, cwd?: string): string[] {

@@ -12,6 +12,11 @@ export type ProviderPreset =
   | 'cli_codex'
   | 'cli_gemini'
 
+export interface CliModelEntry {
+  id: string
+  displayName: string
+}
+
 export interface CliEngineStatus {
   kind: 'claude' | 'codex' | 'gemini'
   preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
@@ -21,6 +26,7 @@ export interface CliEngineStatus {
   loggedInHint: boolean
   defaultModel: string
   models: string[]
+  modelEntries?: CliModelEntry[]
 }
 
 export interface VoiceTranscribeResult {
@@ -36,6 +42,7 @@ export type ThemeMode = 'dark' | 'light'
 export interface MemoryEntry {
   id: string
   scope: 'global' | 'project'
+  source?: 'manual' | 'auto'
   projectKey?: string
   projectPath?: string
   content: string
@@ -48,6 +55,7 @@ export interface MemoryContextView {
   global: MemoryEntry[]
   project: MemoryEntry[]
   projectKey?: string
+  autoLearnEnabled?: boolean
 }
 
 export interface ProjectRecord {
@@ -266,7 +274,9 @@ export interface ProviderTestResult {
 
 export interface ProviderModelEntry {
   id: string
+  displayName?: string
   isFree: boolean
+  tier?: 'free' | 'paid' | 'account' | 'key'
   supportsTools?: boolean
 }
 
@@ -289,7 +299,7 @@ export interface ModelCatalogGroup {
   preset: string
   isCli: boolean
   freeOnly: boolean
-  models: Array<{ id: string; isFree: boolean; supportsTools?: boolean }>
+  models: Array<{ id: string; displayName?: string; isFree: boolean; tier?: string; supportsTools?: boolean }>
 }
 
 export interface ModelCatalogResponse {

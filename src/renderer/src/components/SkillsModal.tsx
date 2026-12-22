@@ -13,20 +13,25 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
+import { getUiStrings, type UiLang } from '../lib/i18n'
 import type { ExternalSkillEntry, SkillDetail, SkillSummary } from '../types'
 
 interface SkillsModalProps {
   workspace: string | null
+  lang: UiLang
   initialSkills: SkillSummary[]
   onUpdated: (next: SkillSummary[]) => void
   onClose: () => void
 }
 
-export function SkillsModal({ workspace, initialSkills, onUpdated, onClose }: SkillsModalProps): ReactElement {
+export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose }: SkillsModalProps): ReactElement {
+  const s = getUiStrings(lang)
   const [tab, setTab] = useState<'local' | 'starter' | 'external'>('local')
   const [skills, setSkills] = useState<SkillSummary[]>(initialSkills)
   const [note, setNote] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [ghUrl, setGhUrl] = useState('')
+  const [ghImporting, setGhImporting] = useState(false)
 
   // Creator / Editor
   const [editorOpen, setEditorOpen] = useState(false)
@@ -233,6 +238,28 @@ export function SkillsModal({ workspace, initialSkills, onUpdated, onClose }: Sk
     }
   }
 
+  const handleImportGitHub = async (): Promise<void> => {
+    const url = ghUrl.trim()
+    if (!url) return
+    setGhImporting(true)
+    setNote('')
+    try {
+      const res = await harnessClient.importSkillsFromGitHub(url, true, workspace ?? undefined)
+      syncSkills(res.skills)
+      setGhUrl('')
+      setNote(
+        lang === 'en'
+          ? `Imported & enabled ${res.imported.length} skill(s) from ${res.repo} (${res.branch})${res.skipped > 0 ? `, skipped ${res.skipped}` : ''}.`
+          : `تم تحميل وتفعيل ${res.imported.length} سكيل من ${res.repo} (${res.branch})${res.skipped > 0 ? ` — تُخطي ${res.skipped}` : ''}.`
+      )
+      setTab('local')
+    } catch (err) {
+      setNote((lang === 'en' ? 'GitHub import failed: ' : 'فشل التحميل من GitHub: ') + (err instanceof Error ? err.message : String(err)))
+    } finally {
+      setGhImporting(false)
+    }
+  }
+
   const renderSkillCard = (s: SkillSummary): ReactElement => (
     <div key={s.id} className={`skill-card ${s.enabled ? 'skill-enabled' : ''}`}>
       <div className="skill-head">
@@ -310,14 +337,36 @@ export function SkillsModal({ workspace, initialSkills, onUpdated, onClose }: Sk
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h3>مكتبة السكيلز (Lazy Skills · SKILL.md)</h3>
+          <div className="modal-head">
+          <h3>{s.skillsTitle}</h3>
           <button className="btn-icon" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
 
         <div className="modal-body">
+          <div className="github-import-row">
+            <input
+              className="ltr"
+              style={{ flex: 1, fontSize: 12 }}
+              value={ghUrl}
+              onChange={(e) => setGhUrl(e.target.value)}
+              placeholder={s.githubImportPlaceholder}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && ghUrl.trim() && !ghImporting) void handleImportGitHub()
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-teal btn-sm"
+              disabled={ghImporting || !ghUrl.trim()}
+              onClick={() => void handleImportGitHub()}
+            >
+              <Download size={13} />
+              {ghImporting ? s.githubImporting : s.githubImportBtn}
+            </button>
+          </div>
+
           <div className="tab-row">
             <button
               type="button"

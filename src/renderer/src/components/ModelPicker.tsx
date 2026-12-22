@@ -180,7 +180,13 @@ export function ModelPicker({
                 <div className="model-picker-group-head">
                   <span>{group.providerLabel}</span>
                   <span>
-                    {group.isCli ? 'حساب' : group.freeOnly ? 'مجاني فقط' : `${group.models.length}`}
+                    {group.isCli
+                      ? 'حساب شخصي'
+                      : group.preset === 'gemini'
+                        ? 'مفتاح API'
+                        : group.freeOnly
+                          ? 'مجاني فقط'
+                          : `${group.models.length}`}
                   </span>
                 </div>
                 {group.models.map((m) => {
@@ -188,6 +194,7 @@ export function ModelPicker({
                     !isOrchMode &&
                     activeManual?.providerId === group.providerId &&
                     activeManual?.modelId === m.id
+                  const label = m.displayName?.trim() || shortId(m.id)
                   return (
                     <button
                       key={`${group.providerId}:${m.id}`}
@@ -198,13 +205,19 @@ export function ModelPicker({
                         setOpen(false)
                         setOrchSubOpen(false)
                       }}
+                      title={m.id}
                     >
                       <span className="model-picker-row-main">
-                        <bdi dir="ltr">{shortId(m.id)}</bdi>
+                        <bdi dir="ltr">{shortId(label)}</bdi>
                         {group.isCli && <span className="badge-cli">حساب</span>}
+                        {group.preset === 'gemini' && !group.isCli && (
+                          <span className="badge-cli" style={{ color: 'var(--teal)' }}>API</span>
+                        )}
                       </span>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                        {m.isFree && !group.isCli && <span style={{ fontSize: 10 }}>🆓</span>}
+                        {m.isFree && !group.isCli && group.preset !== 'gemini' && (
+                          <span style={{ fontSize: 10 }}>🆓</span>
+                        )}
                         {isSel && <Check size={13} style={{ color: 'var(--primary)' }} />}
                       </span>
                     </button>
@@ -264,6 +277,7 @@ export function ModelPicker({
                           isOrchMode &&
                           orchestratorTarget?.providerId === group.providerId &&
                           orchestratorTarget?.modelId === m.id
+                        const label = m.displayName?.trim() || shortId(m.id)
                         return (
                           <button
                             key={`orch-${group.providerId}:${m.id}`}
@@ -274,9 +288,10 @@ export function ModelPicker({
                               setOpen(false)
                               setOrchSubOpen(false)
                             }}
+                            title={m.id}
                           >
                             <span className="model-picker-row-main">
-                              <bdi dir="ltr">{shortId(m.id)}</bdi>
+                              <bdi dir="ltr">{shortId(label)}</bdi>
                             </span>
                             {sel && <Check size={13} style={{ color: 'var(--primary)' }} />}
                           </button>

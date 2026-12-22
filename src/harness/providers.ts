@@ -969,7 +969,7 @@ export async function testProviderProfile(
 }
 
 export const GEMINI_NOT_CHAT_RE =
-  /gemini-2\.5-flash-lite|computer-use|transcribe|embed|imagen|veo|aqa|bison|gecko|tts|audio|live|robotics|deep-research|learnlm|gemma-3-(1|4|12)b|-exp\b|experimental/i
+  /gemini-2\.5-flash-lite|computer-use|transcribe|embed|imagen|veo|aqa|bison|gecko|tts|audio|live|robotics|deep-research|learnlm|decision|nano-banana|image|gemma-3-(1|4|12)b|-exp\b|experimental/i
 
 const NVIDIA_NOT_CHAT =
   /starcoder|gemma-3-(1|4|12)b|detector|calibration|ising|-e4b|embed|rerank|retriev|guard|safety|reward|-vl\b|vl-|clip|parse|whisper|tts|riva|canary|parakeet|image|diffusion|flux|sdxl|stable|cosmos|gliner|nemoguard|content-safety|topic-control|jailbreak|segment|ocr|paddle|bge|e5-|arctic-embed|nv-embed|nvclip|fuyu|neva|kosmos|deplot|audio|speech|translate|sana|trellis|usdcode|molmim|genmol|diffdock|esm|alphafold|boltz|evo2|proteinmpnn|rfdiffusion/i
@@ -995,8 +995,148 @@ export function filterNvidiaChatModels(ids: string[]): string[] {
 
 export interface ProviderModelEntry {
   id: string
+  displayName?: string
   isFree: boolean
+  tier?: 'free' | 'paid' | 'account' | 'key'
   supportsTools?: boolean
+}
+
+const KNOWN_DISPLAY_NAMES: Record<string, string> = {
+  opus: 'Claude Opus 4.6',
+  sonnet: 'Claude Sonnet 4.6',
+  haiku: 'Claude Haiku 4.5',
+  'deepseek-chat': 'DeepSeek V3 (Chat)',
+  'deepseek-reasoner': 'DeepSeek R1 (Reasoner)',
+  'openrouter/free': 'OpenRouter Auto Free'
+}
+
+export function formatModelDisplayName(id: string, preset?: ProviderPreset): string {
+  const clean = id.replace(/^models\//, '').trim()
+  if (!clean) return ''
+  const lower = clean.toLowerCase()
+  if (KNOWN_DISPLAY_NAMES[lower]) return KNOWN_DISPLAY_NAMES[lower]
+  if (preset === 'cli_claude' && KNOWN_DISPLAY_NAMES[lower]) return KNOWN_DISPLAY_NAMES[lower]
+
+  // Strip provider prefix like "free/" or "anthropic/" for cleaner label
+  const short = clean.replace(/^(free|openai|anthropic|google|deepseek|meta-llama|qwen)\//i, '').replace(/:free$/i, '')
+  return short
+    .replace(/claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?/i, (_m, fam: string, maj: string, min: string) =>
+      `Claude ${fam[0].toUpperCase()}${fam.slice(1).toLowerCase()} ${maj}.${min}`
+    )
+    .split('-')
+    .map((tok) => {
+      if (!tok) return tok
+      if (/^gpt$/i.test(tok)) return 'GPT'
+      if (/^r1$/i.test(tok)) return 'R1'
+      if (/^deepseek$/i.test(tok)) return 'DeepSeek'
+      if (/^gemini$/i.test(tok)) return 'Gemini'
+      if (/^qwen(\d*)$/i.test(tok)) return tok.replace(/^qwen/i, 'Qwen')
+      if (/^llama$/i.test(tok)) return 'Llama'
+      if (/^v\d+(\.\d+)?$/i.test(tok)) return tok.toUpperCase()
+      if (/^\d+(\.\d+)*$/.test(tok)) return tok
+      return tok[0].toUpperCase() + tok.slice(1)
+    })
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function modelFamilyKeyAndRank(id: string): { family: string; rank: number; versionScore: number; isStable: boolean } {
+  const lower = id.replace(/^models\//, '').toLowerCase()
+  // Extract major.minor version if present (e.g., gemini-3.8-flash -> 3.08, claude-opus-4-6 -> 4.06)
+  const verDash = lower.match(/(?:gemini|gpt|claude-[a-z]+|deepseek-v|qwen)-?(\d+)(?:[.-](\d{1,2}))?/i)
+  const maj = verDash ? Number(verDash[1]) : 0
+  const min = verDash?.[2] ? Number(verDash[2]) : 0
+  const versionScore = maj * 100 + min
+  const hasDate = /-(20\d{2})(?:-?\d{2})(?:-?\d{2})?\b|-\d{8}\b|-\d{4}\b/.test(lower)
+  const hasPreview = /-preview\b|-exp\b|-rc\b/.test(lower)
+  const isStable = !hasDate && !hasPreview && !/-00\d$/.test(lower)
+  const isLatestAlias = /-latest$/.test(lower)
+
+  let family = lower
+    .replace(/-(20\d{2})(?:-?\d{2})?(?:-?\d{2})?\b/g, '')
+    .replace(/-\d{8}\b/g, '')
+    .replace(/-\d{3}$/g, '')
+    .replace(/-preview\b/g, '')
+    .replace(/-customtools\b/g, '')
+  if (lower.startsWith('gemini-')) {
+    family = family.replace(/^gemini-\d+(?:\.\d+)?-/, 'gemini-')
+  }
+  const rank = (isStable ? 100 : 0) + (isLatestAlias ? 50 : 0) + versionScore * 2 + (hasDate ? -20 : 0)
+  return { family, rank, versionScore, isStable }
+}
+
+/**
+ * Keeps only the latest versions of each model family and drops retired generations,
+ * while always preserving `preserveId` if specified.
+ */
+export function keepLatestModelVersions(
+  entries: ProviderModelEntry[],
+  preset: ProviderPreset,
+  preserveId?: string
+): ProviderModelEntry[] {
+  const preserve = preserveId?.trim().toLowerCase()
+  const filtered = entries.filter((e) => {
+    const lower = e.id.toLowerCase()
+    if (preserve && lower === preserve) return true
+    if (preset === 'gemini') {
+      if (/^gemini-1(\.|-)/.test(lower) || /^gemini-2\.0\b/.test(lower) || lower === 'gemini-2.5-flash-lite') {
+        return false
+      }
+      if (GEMINI_NOT_CHAT_RE.test(lower)) return false
+    }
+    if (/^gpt-3\.5/i.test(lower)) return false
+    return true
+  })
+
+  if (preset === 'gemini') {
+    const hasGemini3Or4 = filtered.some((e) => /^gemini-(3|4)(\.|-)/.test(e.id.toLowerCase()))
+    const bestByFamily = new Map<string, { entry: ProviderModelEntry; rank: number; versionScore: number }>()
+    const kept: ProviderModelEntry[] = []
+
+    for (const e of filtered) {
+      const lower = e.id.toLowerCase()
+      const info = modelFamilyKeyAndRank(e.id)
+      // Drop 2.5 when 3.x/4.x exists in the same family, unless explicitly preserved
+      if (hasGemini3Or4 && /^gemini-2\.5-/.test(lower) && lower !== preserve) {
+        continue
+      }
+      const prev = bestByFamily.get(info.family)
+      if (!prev || info.rank > prev.rank) {
+        bestByFamily.set(info.family, { entry: e, rank: info.rank, versionScore: info.versionScore })
+      }
+    }
+    for (const v of bestByFamily.values()) kept.push(v.entry)
+    // Always preserve pinned model
+    if (preserve && !kept.some((e) => e.id.toLowerCase() === preserve)) {
+      const found = filtered.find((e) => e.id.toLowerCase() === preserve)
+      if (found) kept.unshift(found)
+    }
+    return kept.sort((a, b) => {
+      const ra = modelFamilyKeyAndRank(a.id).versionScore
+      const rb = modelFamilyKeyAndRank(b.id).versionScore
+      if (rb !== ra) return rb - ra
+      return a.id.localeCompare(b.id)
+    })
+  }
+
+  // Collapse dated duplicate snapshots for Anthropic / OpenAI / DeepSeek / custom
+  if (preset === 'anthropic' || preset === 'openai' || preset === 'deepseek') {
+    const bestByFamily = new Map<string, { entry: ProviderModelEntry; rank: number }>()
+    for (const e of filtered) {
+      const info = modelFamilyKeyAndRank(e.id)
+      const prev = bestByFamily.get(info.family)
+      if (!prev || info.rank > prev.rank) bestByFamily.set(info.family, { entry: e, rank: info.rank })
+    }
+    const kept = [...bestByFamily.values()].map((v) => v.entry)
+    if (preserve && !kept.some((e) => e.id.toLowerCase() === preserve)) {
+      const found = filtered.find((e) => e.id.toLowerCase() === preserve)
+      if (found) kept.unshift(found)
+    }
+    return kept
+  }
+
+  return filtered
 }
 
 function dedupeCapEntries(entries: ProviderModelEntry[], cap: number = 1000): ProviderModelEntry[] {
@@ -1094,11 +1234,26 @@ export async function listProviderModels(
   const cliKind = cliKindOfPreset(profile.preset)
   if (cliKind) {
     const found = detectCliStatuses().find((s) => s.kind === cliKind)
-    const models = found?.models ?? (profile.model.trim() ? [profile.model.trim()] : [])
+    const cliEntries = found?.modelEntries
+    const entries: ProviderModelEntry[] = cliEntries?.length
+      ? cliEntries.map((m) => ({
+          id: m.id,
+          displayName: m.displayName,
+          isFree: true,
+          tier: 'account',
+          supportsTools: false
+        }))
+      : (found?.models ?? (profile.model.trim() ? [profile.model.trim()] : [])).map((id) => ({
+          id,
+          displayName: formatModelDisplayName(id, profile.preset),
+          isFree: true,
+          tier: 'account',
+          supportsTools: false
+        }))
     return {
       ok: Boolean(found?.installed),
-      models,
-      entries: models.map((id) => ({ id, isFree: true, supportsTools: false })),
+      models: entries.map((e) => e.id),
+      entries,
       latencyMs: Date.now() - started,
       ...(found?.installed ? {} : { error: `CLI "${cliKind}" is not installed.` })
     }
@@ -1168,6 +1323,49 @@ export async function listProviderModels(
       return { ok: true, models: entries.map((e) => e.id), entries, latencyMs: Date.now() - started }
     }
 
+    if (profile.preset === 'gemini' && apiKey) {
+      const isGoogleHost = /generativelanguage\.googleapis\.com/i.test(baseURL)
+      if (isGoogleHost) {
+        const natRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+          headers: { accept: 'application/json', 'x-goog-api-key': apiKey },
+          signal: fetchSignal
+        })
+        if (natRes.ok) {
+          const natJson = (await natRes.json()) as {
+            models?: Array<{
+              name?: string
+              displayName?: string
+              supportedGenerationMethods?: string[]
+            }>
+          }
+          const rawModels = Array.isArray(natJson.models) ? natJson.models : []
+          const rawEntries: ProviderModelEntry[] = rawModels
+            .filter((m) => {
+              const id = (m.name ?? '').replace(/^models\//, '').toLowerCase()
+              const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : []
+              return (
+                id.startsWith('gemini-') &&
+                methods.includes('generateContent') &&
+                !GEMINI_NOT_CHAT_RE.test(id)
+              )
+            })
+            .map((m) => {
+              const id = (m.name ?? '').replace(/^models\//, '').trim()
+              const disp =
+                typeof m.displayName === 'string' && m.displayName.trim()
+                  ? m.displayName.trim()
+                  : formatModelDisplayName(id, 'gemini')
+              return { id, displayName: disp, isFree: true, tier: 'key' as const, supportsTools: true }
+            })
+          const latest = keepLatestModelVersions(rawEntries, 'gemini', profile.model)
+          const entries = dedupeCapEntries(latest)
+          if (entries.length > 0) {
+            return { ok: true, models: entries.map((e) => e.id), entries, latencyMs: Date.now() - started }
+          }
+        }
+      }
+    }
+
     let res = await fetch(`${baseURL}/models`, { headers, signal: fetchSignal })
     if (!res.ok && res.status === 404 && !/\/v1$/i.test(baseURL)) {
       res = await fetch(`${baseURL}/v1/models`, { headers, signal: fetchSignal })
@@ -1184,19 +1382,33 @@ export async function listProviderModels(
     }
     let parsed = parseModelEntries(await res.json(), profile.preset)
     if (profile.preset === 'gemini') {
-      const normalized = parsed.map((e) => ({ ...e, id: e.id.replace(/^models\//, ''), isFree: true }))
+      const normalized: ProviderModelEntry[] = parsed.map((e) => ({
+        ...e,
+        id: e.id.replace(/^models\//, ''),
+        displayName: formatModelDisplayName(e.id.replace(/^models\//, ''), 'gemini'),
+        isFree: true,
+        tier: 'key'
+      }))
       const usableGemini = normalized.filter((e) => {
         const lower = e.id.toLowerCase()
         return lower.startsWith('gemini-') && !GEMINI_NOT_CHAT_RE.test(lower)
       })
-      parsed = usableGemini.length > 0 ? usableGemini : normalized.filter((e) => !GEMINI_NOT_CHAT_RE.test(e.id))
-      parsed.sort((a, b) => b.id.localeCompare(a.id))
+      parsed = keepLatestModelVersions(
+        usableGemini.length > 0 ? usableGemini : normalized.filter((e) => !GEMINI_NOT_CHAT_RE.test(e.id)),
+        'gemini',
+        profile.model
+      )
     } else if (profile.preset === 'nvidia') {
       const filteredIds = filterNvidiaChatModels(parsed.map((e) => e.id))
-      parsed = filteredIds.map((id) => ({ id, isFree: true }))
+      parsed = filteredIds.map((id) => ({ id, displayName: formatModelDisplayName(id, 'nvidia'), isFree: true, tier: 'free' }))
     } else if (profile.preset === 'openrouter') {
       const hasAutoFree = parsed.some((e) => e.id === 'openrouter/free')
-      if (!hasAutoFree) parsed.unshift({ id: 'openrouter/free', isFree: true })
+      if (!hasAutoFree) parsed.unshift({ id: 'openrouter/free', displayName: 'OpenRouter Auto Free', isFree: true, tier: 'free' })
+      parsed = parsed.map((e) => ({
+        ...e,
+        displayName: e.displayName ?? formatModelDisplayName(e.id, 'openrouter'),
+        tier: e.isFree ? 'free' : 'paid'
+      }))
       parsed.sort((a, b) => {
         if (a.id === 'openrouter/free') return -1
         if (b.id === 'openrouter/free') return 1
@@ -1204,6 +1416,15 @@ export async function listProviderModels(
         return a.id.localeCompare(b.id)
       })
     } else {
+      parsed = keepLatestModelVersions(
+        parsed.map((e) => ({
+          ...e,
+          displayName: e.displayName ?? formatModelDisplayName(e.id, profile.preset),
+          tier: e.isFree ? 'free' : 'paid'
+        })),
+        profile.preset,
+        profile.model
+      )
       parsed.sort((a, b) => {
         if (a.isFree !== b.isFree) return a.isFree ? -1 : 1
         return a.id.localeCompare(b.id)

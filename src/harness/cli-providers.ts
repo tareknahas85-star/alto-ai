@@ -16,6 +16,11 @@ import type {
 
 export type CliEngineKind = 'claude' | 'codex' | 'gemini'
 
+export interface CliModelEntry {
+  id: string
+  displayName: string
+}
+
 export interface CliEngineStatus {
   kind: CliEngineKind
   preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
@@ -25,6 +30,7 @@ export interface CliEngineStatus {
   loggedInHint: boolean
   defaultModel: string
   models: string[]
+  modelEntries?: CliModelEntry[]
 }
 
 const isWin = process.platform === 'win32'
@@ -70,20 +76,40 @@ export function resolveCliBinary(kind: CliEngineKind): string | null {
   return findOnPath(kind)
 }
 
-function readCodexModels(): string[] {
+function readCodexModelEntries(): CliModelEntry[] {
   try {
     const cachePath = path.join(os.homedir(), '.codex', 'models_cache.json')
-    if (!fs.existsSync(cachePath)) return ['gpt-5.4', 'gpt-5-codex', 'o3']
+    if (!fs.existsSync(cachePath)) {
+      return [
+        { id: 'gpt-5.4', displayName: 'GPT-5.4' },
+        { id: 'gpt-5-codex', displayName: 'GPT-5 Codex' }
+      ]
+    }
     const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as {
-      models?: Array<{ slug?: string; visibility?: string; priority?: number }>
+      models?: Array<{ slug?: string; display_name?: string; visibility?: string; priority?: number }>
     }
     const list = (parsed.models ?? [])
       .filter((m) => m.visibility === 'list' && typeof m.slug === 'string' && m.slug.trim())
       .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
-      .map((m) => m.slug!.trim())
-    return list.length > 0 ? list.slice(0, 12) : ['gpt-5.4', 'gpt-5-codex']
+      .map((m) => {
+        const id = m.slug!.trim()
+        const displayName =
+          typeof m.display_name === 'string' && m.display_name.trim()
+            ? m.display_name.trim()
+            : id
+        return { id, displayName }
+      })
+    return list.length > 0
+      ? list.slice(0, 12)
+      : [
+          { id: 'gpt-5.4', displayName: 'GPT-5.4' },
+          { id: 'gpt-5-codex', displayName: 'GPT-5 Codex' }
+        ]
   } catch {
-    return ['gpt-5.4', 'gpt-5-codex']
+    return [
+      { id: 'gpt-5.4', displayName: 'GPT-5.4' },
+      { id: 'gpt-5-codex', displayName: 'GPT-5 Codex' }
+    ]
   }
 }
 
@@ -106,34 +132,48 @@ function checkLoggedInHint(kind: CliEngineKind): boolean {
 }
 
 export function detectCliStatuses(): CliEngineStatus[] {
-  const codexModels = readCodexModels()
+  const codexEntries = readCodexModelEntries()
+  const claudeEntries: CliModelEntry[] = [
+    { id: 'opus', displayName: 'Claude Opus 4.6' },
+    { id: 'sonnet', displayName: 'Claude Sonnet 4.6' },
+    { id: 'haiku', displayName: 'Claude Haiku 4.5' }
+  ]
+  const geminiEntries: CliModelEntry[] = [
+    { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite' },
+    { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
+    { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }
+  ]
   const specs: Array<{
     kind: CliEngineKind
     preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
     label: string
     defaultModel: string
     models: string[]
+    modelEntries: CliModelEntry[]
   }> = [
     {
       kind: 'claude',
       preset: 'cli_claude',
       label: 'Claude (حساب شخصي)',
       defaultModel: 'sonnet',
-      models: ['sonnet', 'opus', 'haiku']
+      models: claudeEntries.map((e) => e.id),
+      modelEntries: claudeEntries
     },
     {
       kind: 'codex',
       preset: 'cli_codex',
       label: 'ChatGPT Codex (حساب شخصي)',
-      defaultModel: codexModels[0] ?? 'gpt-5.4',
-      models: codexModels
+      defaultModel: codexEntries[0]?.id ?? 'gpt-5.4',
+      models: codexEntries.map((e) => e.id),
+      modelEntries: codexEntries
     },
     {
       kind: 'gemini',
       preset: 'cli_gemini',
       label: 'Gemini (حساب Google)',
-      defaultModel: 'gemini-2.5-flash',
-      models: ['gemini-2.5-flash', 'gemini-2.5-pro']
+      defaultModel: geminiEntries[0].id,
+      models: geminiEntries.map((e) => e.id),
+      modelEntries: geminiEntries
     }
   ]
 

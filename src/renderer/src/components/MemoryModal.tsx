@@ -1,16 +1,19 @@
-import { Brain, Globe, Folder, Plus, Trash2, X } from 'lucide-react'
+import { Brain, Globe, Folder, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
+import { getUiStrings, type UiLang } from '../lib/i18n'
 import type { MemoryContextView } from '../types'
 
 interface MemoryModalProps {
   workspace: string | null
+  lang: UiLang
   onClose: () => void
 }
 
-export function MemoryModal({ workspace, onClose }: MemoryModalProps): ReactElement {
+export function MemoryModal({ workspace, lang, onClose }: MemoryModalProps): ReactElement {
+  const s = getUiStrings(lang)
   const [tab, setTab] = useState<'project' | 'global'>(workspace ? 'project' : 'global')
-  const [view, setView] = useState<MemoryContextView>({ global: [], project: [] })
+  const [view, setView] = useState<MemoryContextView>({ global: [], project: [], autoLearnEnabled: true })
   const [newText, setNewText] = useState('')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
@@ -62,6 +65,18 @@ export function MemoryModal({ workspace, onClose }: MemoryModalProps): ReactElem
     }
   }
 
+  const handleToggleAutoLearn = async (): Promise<void> => {
+    const nextVal = !(view.autoLearnEnabled !== false)
+    setView((prev) => ({ ...prev, autoLearnEnabled: nextVal }))
+    try {
+      const saved = await harnessClient.setMemoryAutoLearn(nextVal)
+      setView((prev) => ({ ...prev, autoLearnEnabled: saved.autoLearnEnabled }))
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : String(err))
+      void reload()
+    }
+  }
+
   const items = tab === 'project' ? view.project : view.global
 
   return (
@@ -70,7 +85,7 @@ export function MemoryModal({ workspace, onClose }: MemoryModalProps): ReactElem
         <div className="modal-head">
           <h3 style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <Brain size={18} style={{ color: 'var(--teal)' }} />
-            الذاكرة المعزولة (Scoped Memory)
+            {s.memoryTitle}
           </h3>
           <button className="btn-icon" onClick={onClose}>
             <X size={18} />
@@ -78,8 +93,24 @@ export function MemoryModal({ workspace, onClose }: MemoryModalProps): ReactElem
         </div>
 
         <div className="modal-body">
-          <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
-            الذاكرة <strong>العامة</strong> تُطبَّق على كل البرنامج (لغتك، أسلوبك، تفضيلاتك). أما ذاكرة <strong>المشروع</strong> فهي معزولة تماماً ببصمة مجلد المشروع ولا تظهر أبداً في أي مشروع آخر لمنع الهلوسة أو خلط المشاريع.
+          <div className="auto-learn-bar">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700 }}>
+                <Sparkles size={13} style={{ color: 'var(--teal)' }} />
+                <span>{s.memoryAutoLearnTitle}</span>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+                {s.memoryAutoLearnDesc}
+              </div>
+            </div>
+            <label className="orch-check" style={{ flexShrink: 0, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={view.autoLearnEnabled !== false}
+                onChange={() => void handleToggleAutoLearn()}
+              />
+              <span>{view.autoLearnEnabled !== false ? (lang === 'en' ? 'ON' : 'مفعّل') : (lang === 'en' ? 'OFF' : 'موقوف')}</span>
+            </label>
           </div>
 
           <div className="tab-row">
@@ -88,16 +119,16 @@ export function MemoryModal({ workspace, onClose }: MemoryModalProps): ReactElem
               className={`tab-btn ${tab === 'project' ? 'active' : ''}`}
               onClick={() => setTab('project')}
             >
-              <Folder size={13} style={{ verticalAlign: 'middle', marginLeft: 5 }} />
-              ذاكرة هذا المشروع ({view.project.length})
+              <Folder size={13} style={{ verticalAlign: 'middle', marginInlineEnd: 5 }} />
+              {s.memoryProjectTab} ({view.project.length})
             </button>
             <button
               type="button"
               className={`tab-btn ${tab === 'global' ? 'active' : ''}`}
               onClick={() => setTab('global')}
             >
-              <Globe size={13} style={{ verticalAlign: 'middle', marginLeft: 5 }} />
-              الذاكرة العامة ({view.global.length})
+              <Globe size={13} style={{ verticalAlign: 'middle', marginInlineEnd: 5 }} />
+              {s.memoryGlobalTab} ({view.global.length})
             </button>
           </div>
 
@@ -141,6 +172,9 @@ export function MemoryModal({ workspace, onClose }: MemoryModalProps): ReactElem
                   items.map((item) => (
                     <div key={item.id} className="memory-item">
                       <span style={{ flex: 1 }}>{item.content}</span>
+                      {item.source === 'auto' && (
+                        <span className="badge-auto-mem">{s.memoryAutoBadge}</span>
+                      )}
                       <button
                         type="button"
                         className="btn-icon"

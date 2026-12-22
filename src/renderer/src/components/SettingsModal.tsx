@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, CheckCircle2, ExternalLink, ListFilter, LogIn, Mic, Plus, RefreshCw, Trash2, X, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
+import { getUiStrings, type UiLang } from '../lib/i18n'
 import {
   PRESET_META,
   type CliEngineStatus,
@@ -19,6 +20,8 @@ interface DraftProfile extends SaveProfileInput {
 
 interface SettingsModalProps {
   initial: PublicProviderState
+  lang: UiLang
+  onChangeLang: (lang: UiLang) => void
   onSaved: (next: PublicProviderState) => void
   onClose: () => void
 }
@@ -43,7 +46,8 @@ interface FetchedModelState {
   error?: string
 }
 
-export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps): ReactElement {
+export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }: SettingsModalProps): ReactElement {
+  const s = getUiStrings(lang)
   const [profiles, setProfiles] = useState<DraftProfile[]>(() =>
     initial.profiles.map((p) => ({
       id: p.id,
@@ -275,23 +279,43 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>إعدادات المزوّدين والموديلات</h3>
+          <h3>{s.settingsTitle}</h3>
           <button className="btn-icon" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
 
         <div className="modal-body">
+          <div className="auto-learn-bar">
+            <strong style={{ fontSize: 13 }}>{s.uiLanguage}</strong>
+            <div style={{ display: 'inline-flex', gap: 6 }}>
+              <button
+                type="button"
+                className={`tier-pill ${lang === 'ar' ? 'active' : ''}`}
+                onClick={() => onChangeLang('ar')}
+              >
+                العربية (RTL)
+              </button>
+              <button
+                type="button"
+                className={`tier-pill ${lang === 'en' ? 'active' : ''}`}
+                onClick={() => onChangeLang('en')}
+              >
+                English (LTR)
+              </button>
+            </div>
+          </div>
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <strong style={{ fontSize: 13.5 }}>تسجيل الدخول بحسابك الشخصي (Claude · ChatGPT · Gemini)</strong>
+              <strong style={{ fontSize: 13.5 }}>{s.personalAccountsTitle}</strong>
               <button type="button" className="btn btn-sm" onClick={() => void refreshCli()}>
                 <RefreshCw size={12} />
-                تحديث الحالة
+                {s.refreshStatus}
               </button>
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-              يستخدم الأدوات الرسمية المثبّتة على جهازك (بدون نسخ Cookies أو مفاتيح). سجّل دخولك مرة واحدة ثم أضف المحرّك لقائمة الموديلات.
+              {s.personalAccountsSub}
             </div>
             <div className="cli-accounts-grid">
               {cliEngines.map((eng) => (
@@ -338,6 +362,31 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
               ))}
             </div>
             {cliMsg && <div style={{ fontSize: 12, color: 'var(--teal)' }}>{cliMsg}</div>}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+                padding: '7px 10px',
+                borderRadius: 9,
+                border: '1px solid var(--border)',
+                background: 'var(--bg)',
+                fontSize: 11.5,
+                color: 'var(--muted)'
+              }}
+            >
+              <span><strong>DeepSeek:</strong> {s.deepseekNote}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void window.altoClean.openExternal('https://platform.deepseek.com/api_keys')}
+              >
+                <ExternalLink size={12} />
+                {s.deepseekOpenKeys}
+              </button>
+            </div>
           </div>
 
           <div
@@ -440,66 +489,89 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                         placeholder={meta.defaultModel}
                         onChange={(e) => update(p.id, { model: e.target.value })}
                       />
-                      {fetchedModels[p.id] && fetchedModels[p.id].entries.length > 0 && (() => {
+                        {p.preset === 'gemini' && (
+                          <div style={{ fontSize: 11, color: 'var(--teal)', lineHeight: 1.45, marginTop: 2 }}>
+                            {s.geminiApiCardNote}
+                          </div>
+                        )}
+                        {fetchedModels[p.id] && fetchedModels[p.id].entries.length > 0 && (() => {
                         const fm = fetchedModels[p.id]
+                        const isGeminiKey = p.preset === 'gemini'
                         const freeCount = fm.entries.filter((e) => e.isFree).length
                         const paidCount = fm.entries.length - freeCount
                         const byTier =
-                          fm.tier === 'free'
-                            ? fm.entries.filter((e) => e.isFree)
-                            : fm.tier === 'paid'
-                              ? fm.entries.filter((e) => !e.isFree)
-                              : fm.entries
+                          isGeminiKey
+                            ? fm.entries
+                            : fm.tier === 'free'
+                              ? fm.entries.filter((e) => e.isFree)
+                              : fm.tier === 'paid'
+                                ? fm.entries.filter((e) => !e.isFree)
+                                : fm.entries
                         const needle = fm.filter.trim().toLowerCase()
                         const visible = needle
-                          ? byTier.filter((m) => m.id.toLowerCase().includes(needle))
+                          ? byTier.filter(
+                              (m) =>
+                                m.id.toLowerCase().includes(needle) ||
+                                (m.displayName ?? '').toLowerCase().includes(needle)
+                            )
                           : byTier
                         return (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
-                            <div className="tier-row">
-                              <button
-                                type="button"
-                                className={`tier-pill ${fm.tier === 'free' ? 'active' : ''}`}
-                                onClick={() =>
-                                  setFetchedModels((prev) => ({
-                                    ...prev,
-                                    [p.id]: { ...prev[p.id], tier: 'free' }
-                                  }))
-                                }
-                              >
-                                مجاني فقط ({freeCount})
-                              </button>
-                              <button
-                                type="button"
-                                className={`tier-pill ${fm.tier === 'paid' ? 'active' : ''}`}
-                                onClick={() =>
-                                  setFetchedModels((prev) => ({
-                                    ...prev,
-                                    [p.id]: { ...prev[p.id], tier: 'paid' }
-                                  }))
-                                }
-                              >
-                                مدفوع ({paidCount})
-                              </button>
-                              <button
-                                type="button"
-                                className={`tier-pill ${fm.tier === 'all' ? 'active' : ''}`}
-                                onClick={() =>
-                                  setFetchedModels((prev) => ({
-                                    ...prev,
-                                    [p.id]: { ...prev[p.id], tier: 'all' }
-                                  }))
-                                }
-                              >
-                                الكل ({fm.entries.length})
-                              </button>
-                            </div>
+                            {isGeminiKey ? (
+                              <div className="tier-row">
+                                <span className="tier-pill active">
+                                  {s.apiKeyFreeBadge} ({fm.entries.length})
+                                </span>
+                                <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                                  {s.modelVersionsNote}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="tier-row">
+                                <button
+                                  type="button"
+                                  className={`tier-pill ${fm.tier === 'free' ? 'active' : ''}`}
+                                  onClick={() =>
+                                    setFetchedModels((prev) => ({
+                                      ...prev,
+                                      [p.id]: { ...prev[p.id], tier: 'free' }
+                                    }))
+                                  }
+                                >
+                                  {s.freeOnlyBadge} ({freeCount})
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`tier-pill ${fm.tier === 'paid' ? 'active' : ''}`}
+                                  onClick={() =>
+                                    setFetchedModels((prev) => ({
+                                      ...prev,
+                                      [p.id]: { ...prev[p.id], tier: 'paid' }
+                                    }))
+                                  }
+                                >
+                                  {lang === 'en' ? 'Paid' : 'مدفوع'} ({paidCount})
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`tier-pill ${fm.tier === 'all' ? 'active' : ''}`}
+                                  onClick={() =>
+                                    setFetchedModels((prev) => ({
+                                      ...prev,
+                                      [p.id]: { ...prev[p.id], tier: 'all' }
+                                    }))
+                                  }
+                                >
+                                  {lang === 'en' ? 'All' : 'الكل'} ({fm.entries.length})
+                                </button>
+                              </div>
+                            )}
                             {byTier.length > 12 && (
                               <input
                                 className="ltr"
                                 style={{ fontSize: 11, padding: '4px 8px' }}
                                 value={fm.filter}
-                                placeholder={`بحث ضمن ${byTier.length} موديل...`}
+                                placeholder={`${s.searchModels} (${byTier.length})`}
                                 onChange={(e) =>
                                   setFetchedModels((prev) => ({
                                     ...prev,
@@ -515,12 +587,15 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
                                 if (e.target.value) update(p.id, { model: e.target.value })
                               }}
                             >
-                              <option value="">اختر من {visible.length} موديل متاح...</option>
-                              {visible.map((m) => (
-                                <option key={m.id} value={m.id}>
-                                  {m.isFree ? `🆓 ${m.id}` : m.id}
-                                </option>
-                              ))}
+                              <option value="">{lang === 'en' ? `Choose from ${visible.length} models...` : `اختر من ${visible.length} موديل متاح...`}</option>
+                              {visible.map((m) => {
+                                const display = m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id
+                                return (
+                                  <option key={m.id} value={m.id}>
+                                    {!isGeminiKey && m.isFree ? `🆓 ${display}` : display}
+                                  </option>
+                                )
+                              })}
                             </select>
                           </div>
                         )
@@ -625,10 +700,10 @@ export function SettingsModal({ initial, onSaved, onClose }: SettingsModalProps)
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>{saveMsg}</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn" onClick={onClose}>
-              إغلاق
+              {s.close}
             </button>
             <button className="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>
-              {saving ? 'جاري الحفظ...' : 'حفظ ومزامنة'}
+              {saving ? s.saving : s.saveSync}
             </button>
           </div>
         </div>

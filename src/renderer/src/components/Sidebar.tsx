@@ -1,5 +1,6 @@
 import { Brain, Folder, FolderPlus, Layers, MessageSquare, MessageSquarePlus, Moon, Plug, Search, Settings, Sparkles, Sun, Trash2 } from 'lucide-react'
 import type { ReactElement } from 'react'
+import { getUiStrings, type UiLang } from '../lib/i18n'
 import type { ProjectRecord, SessionMeta, ThemeMode } from '../types'
 
 interface SidebarProps {
@@ -10,10 +11,12 @@ interface SidebarProps {
   activeProjectId: string | null
   searchQuery: string
   theme: ThemeMode
+  lang: UiLang
   version: string
   skillsCount: number
   mcpCount: number
   onToggleTheme: () => void
+  onToggleLang: () => void
   onSelectProject: (projectId: string | null) => void
   onAddProject: () => void
   onRemoveProject: (projectId: string) => void
@@ -35,10 +38,12 @@ export function Sidebar({
   activeProjectId,
   searchQuery,
   theme,
+  lang,
   version,
   skillsCount,
   mcpCount,
   onToggleTheme,
+  onToggleLang,
   onSelectProject,
   onAddProject,
   onRemoveProject,
@@ -51,6 +56,7 @@ export function Sidebar({
   onOpenMcp,
   onOpenSettings
 }: SidebarProps): ReactElement {
+  const s = getUiStrings(lang)
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -59,25 +65,35 @@ export function Sidebar({
           <span>Alto Clean</span>
           <span className="brand-sub">v{version}</span>
         </span>
-        <button
-          type="button"
-          className="btn-icon"
-          onClick={onToggleTheme}
-          title={theme === 'dark' ? 'التبديل إلى الثيم الفاتح' : 'التبديل إلى الثيم الغامق'}
-        >
-          {theme === 'dark' ? <Sun size={15} style={{ color: 'var(--gold)' }} /> : <Moon size={15} style={{ color: 'var(--teal)' }} />}
-        </button>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <button
+            type="button"
+            className="lang-toggle-btn"
+            onClick={onToggleLang}
+            title={s.toggleLangTitle}
+          >
+            {s.otherLangShort}
+          </button>
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? s.themeToLight : s.themeToDark}
+          >
+            {theme === 'dark' ? <Sun size={15} style={{ color: 'var(--gold)' }} /> : <Moon size={15} style={{ color: 'var(--teal)' }} />}
+          </button>
+        </span>
       </div>
 
       <div className="projects-section">
         <div className="section-head">
-          <span>المشاريع</span>
+          <span>{s.projects}</span>
           <button
             type="button"
             className="btn-icon"
             style={{ padding: 2 }}
             onClick={onAddProject}
-            title="إضافة مجلد مشروع"
+            title={s.addProject}
           >
             <FolderPlus size={14} style={{ color: 'var(--primary)' }} />
           </button>
@@ -86,18 +102,18 @@ export function Sidebar({
           <div
             className={`project-item ${activeProjectId === '__general__' ? 'active' : ''}`}
             onClick={() => onSelectProject('__general__')}
-            title="محادثات عادية بدون ربط بمجلد مشروع"
+            title={s.generalChats}
           >
             <MessageSquare size={13} style={{ flexShrink: 0, color: 'var(--gold)' }} />
-            <span className="project-name">محادثات عادية (بدون مجلد)</span>
+            <span className="project-name">{s.generalChats}</span>
           </div>
           <div
             className={`project-item ${activeProjectId === null ? 'active' : ''}`}
             onClick={() => onSelectProject(null)}
-            title="عرض جميع المحادثات"
+            title={s.allChats}
           >
             <Layers size={13} style={{ flexShrink: 0 }} />
-            <span className="project-name">كل المحادثات</span>
+            <span className="project-name">{s.allChats}</span>
           </div>
           {projects.map((p) => (
             <div
@@ -127,7 +143,7 @@ export function Sidebar({
 
       <button className="btn btn-primary" onClick={onNew}>
         <MessageSquarePlus size={15} />
-        محادثة جديدة
+        {s.newChat}
       </button>
 
       <div className="sidebar-search">
@@ -135,14 +151,14 @@ export function Sidebar({
         <input
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="ابحث في المحادثات..."
+          placeholder={s.searchChats}
         />
       </div>
 
       <div className="sessions-list">
         {sessions.length === 0 ? (
           <div style={{ fontSize: 12, color: 'var(--muted)', padding: '12px 6px', textAlign: 'center' }}>
-            {searchQuery.trim() ? 'لا توجد نتائج مطابقة' : 'لا توجد جلسات هنا بعد'}
+            {searchQuery.trim() ? s.noMatchingSessions : s.noSessions}
           </div>
         ) : (
           sessions.map((s) => (
@@ -173,21 +189,21 @@ export function Sidebar({
 
       <div className="sidebar-footer">
         <div className="sidebar-actions">
-          <button type="button" className="sidebar-action-btn" onClick={onOpenMemory} title="الذاكرة المعزولة">
+          <button type="button" className="sidebar-action-btn" onClick={onOpenMemory} title={s.memoryTitle}>
             <Brain size={16} />
-            <span>الذاكرة</span>
+            <span>{s.memory}</span>
           </button>
-          <button type="button" className="sidebar-action-btn" onClick={onOpenSkills} title="مكتبة السكيلز (Lazy Skills)">
+          <button type="button" className="sidebar-action-btn" onClick={onOpenSkills} title={s.skillsTitle}>
             <Sparkles size={16} />
-            <span>السكيلز{skillsCount > 0 ? ` (${skillsCount})` : ''}</span>
+            <span>{s.skills}{skillsCount > 0 ? ` (${skillsCount})` : ''}</span>
           </button>
-          <button type="button" className="sidebar-action-btn" onClick={onOpenMcp} title="الموصلات وخوادم MCP">
+          <button type="button" className="sidebar-action-btn" onClick={onOpenMcp} title={s.connectors}>
             <Plug size={16} />
-            <span>الموصلات{mcpCount > 0 ? ` (${mcpCount})` : ''}</span>
+            <span>{s.connectors}{mcpCount > 0 ? ` (${mcpCount})` : ''}</span>
           </button>
-          <button type="button" className="sidebar-action-btn" onClick={onOpenSettings} title="المزوّدون والحسابات">
+          <button type="button" className="sidebar-action-btn" onClick={onOpenSettings} title={s.settingsTitle}>
             <Settings size={16} />
-            <span>المزوّدون</span>
+            <span>{s.providers}</span>
           </button>
         </div>
       </div>

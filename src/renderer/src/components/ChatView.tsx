@@ -469,17 +469,49 @@ export function ChatView({
     }
   }
 
+  const compressImageToDataUrl = (file: File, maxDim = 1600, quality = 0.85): Promise<string | null> =>
+    new Promise((resolve) => {
+      try {
+        const img = new Image()
+        const objUrl = URL.createObjectURL(file)
+        img.onload = () => {
+          URL.revokeObjectURL(objUrl)
+          const ratio = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1))
+          const w = Math.max(1, Math.round((img.width || 1) * ratio))
+          const h = Math.max(1, Math.round((img.height || 1) * ratio))
+          const canvas = document.createElement('canvas')
+          canvas.width = w
+          canvas.height = h
+          const ctx = canvas.getContext('2d')
+          if (!ctx) {
+            resolve(null)
+            return
+          }
+          ctx.drawImage(img, 0, 0, w, h)
+          resolve(canvas.toDataURL('image/jpeg', quality))
+        }
+        img.onerror = () => {
+          URL.revokeObjectURL(objUrl)
+          resolve(null)
+        }
+        img.src = objUrl
+      } catch {
+        resolve(null)
+      }
+    })
+
   const addFiles = async (files: File[]): Promise<void> => {
     const remaining = Math.max(0, 6 - attachments.length - uploadedRefs.length)
     const added: AttachmentInput[] = []
     for (const f of files.slice(0, remaining)) {
       const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
+      const isLargeImage = f.type.startsWith('image/') && f.size > 3.5 * 1024 * 1024
       const isHeavyOrBinary =
         f.type.startsWith('audio/') ||
         f.type.startsWith('video/') ||
         f.type === 'application/pdf' ||
         /^(mp3|wav|ogg|m4a|flac|aac|mp4|mov|webm|mkv|avi|pdf|docx|xlsx|pptx)$/.test(ext) ||
-        (f.type.startsWith('image/') && f.size > 4 * 1024 * 1024)
+        isLargeImage
 
       if (isHeavyOrBinary) {
         if (!onUploadFile) continue
@@ -502,6 +534,18 @@ export function ChatView({
             dataBase64
           })
           setUploadedRefs((prev) => [...prev, res].slice(0, 6))
+          // For large images (>3.5 MB), ALSO attach a compressed JPEG inline so vision chat models see it directly on step 1!
+          if (isLargeImage) {
+            const previewUrl = await compressImageToDataUrl(f, 1600, 0.85)
+            if (previewUrl) {
+              added.push({
+                name: f.name,
+                mimeType: 'image/jpeg',
+                kind: 'image',
+                data: previewUrl
+              })
+            }
+          }
           setVoiceNote(`تم إرفاق "${res.name}" (${(res.sizeBytes / 1024).toFixed(0)} KB)`)
           setTimeout(() => setVoiceNote(''), 2500)
         } catch (err) {

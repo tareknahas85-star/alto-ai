@@ -13,7 +13,7 @@ import { configureConnector, detectGoogleWorkspaceEmails, listConnectorStatuses,
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import { McpManager, prioritizeTools, relocateMcpScreenshotLinks, type McpDiscoveredTool } from '../src/harness/mcp'
 import { createWavBufferFromPcm16, registerMediaTools } from '../src/harness/media-tools'
-import { MemoryStore, projectKeyOf, registerMemoryTools } from '../src/harness/memory'
+import { MemoryStore, parseAutoLearnedMemories, projectKeyOf, registerMemoryTools } from '../src/harness/memory'
 import { registerOfficeTools } from '../src/harness/office-tools'
 import { ProjectStore } from '../src/harness/projects'
 import { transcribeWithGoogleOrFallback } from '../src/harness/voice'
@@ -35,7 +35,9 @@ import {
 } from '../src/harness/web-tools'
 import {
   filterNvidiaChatModels,
+  formatModelDisplayName,
   GEMINI_NOT_CHAT_RE,
+  keepLatestModelVersions,
   listProviderModels,
   OpenAICompatAdapter,
   PROVIDER_PRESETS,
@@ -50,6 +52,7 @@ import { HarnessServer } from '../src/harness/server'
 import { SessionStore } from '../src/harness/session-store'
 import {
   parseGeneratedSkillDraft,
+  parseGitHubSkillUrl,
   parseSkillMarkdown,
   registerSkillTools,
   SkillStore
@@ -2224,7 +2227,7 @@ test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELET
   try {
     const hRes = await fetch(`${info.url}/health`)
     const hJson = (await hRes.json()) as { version: string }
-    assert.equal(hJson.version, '1.2.2')
+    assert.equal(hJson.version, '1.3.0')
 
     const listRes = await fetch(`${info.url}/v1/connectors`, { headers })
     assert.equal(listRes.status, 200)
@@ -2978,7 +2981,6 @@ test('v1.2.1: media_generate_audio sends explicit TTS directive and falls back t
     })
     assert.equal(aud.isError, false)
     assert.ok(seenPrompt.includes('Read the following text aloud verbatim'))
-    assert.ok(seenUrls.some((u) => u.includes('gemini-2.5-flash-preview-tts')))
     assert.ok(seenUrls.some((u) => u.includes('gemini-3.8-flash-tts')))
     assert.ok(aud.content.includes('gemini-tts/gemini-3.8-flash-tts'))
 
@@ -3115,4 +3117,308 @@ test('v1.2.2: parseGeneratedSkillDraft handles prose-wrapped JSON and raw SKILL.
   // Garbage / empty returns null
   assert.equal(parseGeneratedSkillDraft('hi', 'fallback'), null)
   assert.equal(parseGeneratedSkillDraft('   ', 'fallback'), null)
+})
+
+test('v1.3.0: media_analyze & voice fall back cleanly on retired Gemini 404 (and image falls back to vision API)', async () => {
+  const root = tmp('alto-v130-media-')
+  try {
+    const imgPath = path.join(root, 'poster.png')
+    writeFileSync(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]))
+    const seenUrls: string[] = []
+    let usedVisionHeader = false
+    const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      seenUrls.push(u)
+      if (u.includes('generativelanguage.googleapis.com')) {
+        // Check header x-goog-api-key (no ?key= query leak!)
+        assert.ok(!u.includes('?key='), `API key leaked in URL: ${u}`)
+        const hdrs = init?.headers as Record<string, string> | undefined
+        assert.equal(hdrs?.['x-goog-api-key'], 'gem-test-key')
+        if (u.includes('gemini-flash-latest')) {
+          return new Response('retired model', { status: 404 })
+        }
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Gemini 3.8 saw the poster' }] } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (u.includes('/chat/completions')) {
+        usedVisionHeader = true
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: 'Vision fallback saw it' } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof fetch
+
+    const reg = new ToolRegistry()
+    registerMediaTools(
+      reg,
+      () => [
+        {
+          id: 'g1',
+          label: 'Gemini',
+          preset: 'gemini',
+          baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          apiKey: 'gem-test-key',
+          model: 'gemini-2.5-flash-lite',
+          enabled: true
+        }
+      ],
+      { fetchImpl: mockFetch }
+    )
+    const r1 = await reg.execute('media_analyze', JSON.stringify({ path: 'poster.png' }), {
+      sessionId: 's1',
+      callId: 'c1',
+      cwd: root
+    })
+    assert.equal(r1.isError, false)
+    assert.equal(r1.content, 'Gemini 3.8 saw the poster')
+    assert.ok(seenUrls.some((u) => u.includes('gemini-flash-latest')))
+    assert.ok(seenUrls.some((u) => u.includes('gemini-3.8-flash')))
+
+    // Voice transcription also falls back past 404 using x-goog-api-key
+    const vRes = await transcribeWithGoogleOrFallback({
+      audioBase64: Buffer.from('fake-wav').toString('base64'),
+      mimeType: 'audio/wav',
+      profiles: [
+        {
+          id: 'g1',
+          label: 'Gemini',
+          preset: 'gemini',
+          baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          apiKey: 'gem-test-key',
+          model: 'gemini-2.5-flash-lite',
+          enabled: true
+        }
+      ],
+      fetchImpl: mockFetch
+    })
+    assert.equal(vRes.model, 'gemini-3.8-flash')
+
+    // All Gemini models fail -> image falls back to OpenAI/OpenRouter vision
+    const regVis = new ToolRegistry()
+    registerMediaTools(
+      regVis,
+      () => [
+        {
+          id: 'g1',
+          label: 'Gemini',
+          preset: 'gemini',
+          baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          apiKey: 'gem-test-key',
+          model: 'gemini-2.5-flash',
+          enabled: true
+        },
+        {
+          id: 'or1',
+          label: 'OpenRouter',
+          preset: 'openrouter',
+          baseURL: 'https://openrouter.ai/api/v1',
+          apiKey: 'or-key',
+          model: 'openai/gpt-4o-mini',
+          enabled: true
+        }
+      ],
+      {
+        fetchImpl: (async (url: string | URL) => {
+          const u = String(url)
+          if (u.includes('generativelanguage.googleapis.com')) return new Response('err', { status: 404 })
+          usedVisionHeader = true
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: 'Vision fallback saw it' } }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }) as typeof fetch
+      }
+    )
+    const rVis = await regVis.execute('media_analyze', JSON.stringify({ path: 'poster.png' }), {
+      sessionId: 's1',
+      callId: 'c2',
+      cwd: root
+    })
+    assert.equal(rVis.isError, false)
+    assert.equal(rVis.content, 'Vision fallback saw it')
+    assert.equal(usedVisionHeader, true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.3.0: formatModelDisplayName & keepLatestModelVersions show versions and drop superseded models', () => {
+  assert.equal(formatModelDisplayName('opus', 'cli_claude'), 'Claude Opus 4.6')
+  assert.equal(formatModelDisplayName('sonnet', 'cli_claude'), 'Claude Sonnet 4.6')
+  assert.equal(formatModelDisplayName('gemini-3.8-flash', 'gemini'), 'Gemini 3.8 Flash')
+  assert.equal(formatModelDisplayName('claude-opus-4-6-20260101', 'anthropic'), 'Claude Opus 4.6')
+  assert.equal(formatModelDisplayName('deepseek-chat', 'deepseek'), 'DeepSeek V3 (Chat)')
+
+  const keptGem = keepLatestModelVersions(
+    [
+      { id: 'gemini-1.5-pro', isFree: true },
+      { id: 'gemini-2.0-flash', isFree: true },
+      { id: 'gemini-2.5-flash-lite', isFree: true },
+      { id: 'gemini-2.5-flash', isFree: true },
+      { id: 'gemini-3.5-flash', isFree: true },
+      { id: 'gemini-3.8-flash', isFree: true },
+      { id: 'gemini-3.8-flash-image', isFree: true },
+      { id: 'gemini-4-carbon', isFree: true }
+    ],
+    'gemini'
+  )
+  const ids = keptGem.map((e) => e.id)
+  assert.ok(!ids.includes('gemini-1.5-pro'))
+  assert.ok(!ids.includes('gemini-2.0-flash'))
+  assert.ok(!ids.includes('gemini-2.5-flash-lite'))
+  assert.ok(!ids.includes('gemini-2.5-flash'))
+  assert.ok(!ids.includes('gemini-3.8-flash-image'))
+  assert.ok(ids.includes('gemini-3.8-flash'))
+  assert.ok(ids.includes('gemini-4-carbon'))
+})
+
+test('v1.3.0: parseGitHubSkillUrl rejects non-GitHub/SSRF URLs & importFromGitHub installs skills + references', async () => {
+  assert.throws(() => parseGitHubSkillUrl('http://github.com/a/b'), /HTTPS/)
+  assert.throws(() => parseGitHubSkillUrl('https://evil.com/a/b'), /github\.com/)
+  assert.throws(() => parseGitHubSkillUrl('https://127.0.0.1/a/b'), /github\.com/)
+
+  const parsedRepo = parseGitHubSkillUrl('https://github.com/acme/skills-pack')
+  assert.equal(parsedRepo.kind, 'repo')
+  assert.equal(parsedRepo.owner, 'acme')
+  assert.equal(parsedRepo.repo, 'skills-pack')
+
+  const parsedTree = parseGitHubSkillUrl('https://github.com/acme/skills-pack/tree/dev/skills/ar')
+  assert.equal(parsedTree.kind, 'tree')
+  assert.equal(parsedTree.branch, 'dev')
+  assert.equal(parsedTree.subpath, 'skills/ar')
+
+  const root = tmp('alto-v130-gh-')
+  try {
+    const store = new SkillStore(path.join(root, 'skills'), path.join(root, 'state.json'))
+    const mockFetch = (async (url: string | URL) => {
+      const u = String(url)
+      if (u === 'https://api.github.com/repos/acme/skills-pack') {
+        return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 })
+      }
+      if (u.includes('/git/trees/main?recursive=1')) {
+        return new Response(
+          JSON.stringify({
+            tree: [
+              { path: 'arabic-copy/SKILL.md', type: 'blob', size: 120 },
+              { path: 'arabic-copy/references/tone.md', type: 'blob', size: 40 }
+            ]
+          }),
+          { status: 200 }
+        )
+      }
+      if (u.endsWith('/arabic-copy/SKILL.md')) {
+        return new Response('---\nname: "Arabic Copy"\ndescription: "Write crisp RTL copy"\n---\n\n1. Be concise.', { status: 200 })
+      }
+      if (u.endsWith('/arabic-copy/references/tone.md')) {
+        return new Response('Friendly tone guide.', { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof fetch
+
+    const res = await store.importFromGitHub('https://github.com/acme/skills-pack', {
+      enable: true,
+      fetchImpl: mockFetch
+    })
+    assert.equal(res.imported.length, 1)
+    assert.equal(res.imported[0].slug, 'arabic-copy')
+    assert.equal(res.imported[0].enabled, true)
+    assert.equal(store.readSkillReference('arabic-copy', 'tone.md'), 'Friendly tone guide.')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.3.0: MemoryStore auto-learn settings, deduplication, secret-leak guard, and parseAutoLearnedMemories', () => {
+  const root = tmp('alto-v130-mem-')
+  try {
+    const store = new MemoryStore(path.join(root, 'memory.json'))
+    assert.equal(store.getAutoLearnEnabled(), true)
+    store.setAutoLearnEnabled(false)
+    const reloaded = new MemoryStore(path.join(root, 'memory.json'))
+    assert.equal(reloaded.getAutoLearnEnabled(), false)
+
+    // Deduplication
+    const m1 = store.add({ scope: 'global', content: 'Always answer concisely in Arabic', source: 'auto' })
+    const m2 = store.add({ scope: 'global', content: '  always answer   concisely in arabic. ', source: 'auto' })
+    assert.equal(m1.id, m2.id)
+    assert.equal(store.listForContext().global.length, 1)
+    assert.equal(m1.source, 'auto')
+
+    // Secret-leak guard on auto-learned memory
+    assert.throws(
+      () => store.add({ scope: 'global', content: 'My key is sk-1234567890abcdefghijklmnop', source: 'auto' }),
+      /credential|secret/i
+    )
+
+    // Parser filters secrets and keeps up to 2 valid entries
+    const parsed = parseAutoLearnedMemories(
+      'Here you go:\n```json\n[{"scope":"global","content":"User prefers concise Arabic replies"},{"scope":"project","content":"Use AIzaSyFakeKey123456789012345678901"},{"scope":"project","content":"Project uses Vitest for unit tests"}]\n```'
+    )
+    assert.equal(parsed.length, 2)
+    assert.equal(parsed[0].scope, 'global')
+    assert.equal(parsed[1].scope, 'project')
+    assert.ok(!parsed.some((p) => p.content.includes('AIzaSy')))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.3.0: HarnessServer /v1/memory/settings & /v1/skills/import-github validation + catalog displayName', async () => {
+  const root = tmp('alto-v130-srv-')
+  const srv = new HarnessServer({ sessionsRoot: path.join(root, 'sessions'), token: 'tok-130' })
+  const info = await srv.start()
+  const headers = { authorization: `Bearer ${info.token}`, 'content-type': 'application/json' }
+  try {
+    const getSet = await fetch(`${info.url}/v1/memory/settings`, { headers })
+    assert.equal(getSet.status, 200)
+    assert.equal(((await getSet.json()) as { autoLearnEnabled: boolean }).autoLearnEnabled, true)
+
+    const patchSet = await fetch(`${info.url}/v1/memory/settings`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ autoLearnEnabled: false })
+    })
+    assert.equal(patchSet.status, 200)
+    assert.equal(((await patchSet.json()) as { autoLearnEnabled: boolean }).autoLearnEnabled, false)
+
+    const badGh = await fetch(`${info.url}/v1/skills/import-github`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'https://evil.example.com/a/b' })
+    })
+    assert.equal(badGh.status, 400)
+
+    await fetch(`${info.url}/v1/config/providers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        activeId: 'ds1',
+        profiles: [
+          {
+            id: 'ds1',
+            label: 'DeepSeek',
+            preset: 'deepseek',
+            baseURL: 'https://api.deepseek.com/v1',
+            apiKey: 'fake-key',
+            model: 'deepseek-chat',
+            enabled: true,
+            autoPool: false
+          }
+        ]
+      })
+    })
+    const cat = (await (await fetch(`${info.url}/v1/models/catalog`, { headers })).json()) as {
+      groups: Array<{ providerId: string; models: Array<{ id: string; displayName?: string }> }>
+    }
+    const ds = cat.groups.find((g) => g.providerId === 'ds1')
+    assert.ok(ds)
+    assert.equal(ds.models[0].displayName, 'DeepSeek V3 (Chat)')
+  } finally {
+    await srv.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
