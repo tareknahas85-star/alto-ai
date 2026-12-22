@@ -190,7 +190,7 @@ function parseTableCells(line: string): string[] {
     .map((c) => c.trim())
 }
 
-function parseBlocks(markdown: string): Block[] {
+export function parseBlocks(markdown: string): Block[] {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n')
   const blocks: Block[] = []
   let i = 0
@@ -198,8 +198,8 @@ function parseBlocks(markdown: string): Block[] {
   while (i < lines.length) {
     const line = lines[i]
 
-    // Fenced code block
-    const fence = line.match(/^```([\w+-]*)\s*$/)
+    // Fenced code block (supports c#, js title=x, html:index.html, etc.)
+    const fence = line.match(/^```\s*([^\s`]*).*$/)
     if (fence) {
       const lang = fence[1] ?? ''
       const codeLines: string[] = []
@@ -302,7 +302,11 @@ function parseBlocks(markdown: string): Block[] {
       pLines.push(lines[i])
       i += 1
     }
-    if (pLines.length > 0) blocks.push({ kind: 'p', lines: pLines })
+    if (pLines.length === 0) {
+      pLines.push(lines[i])
+      i += 1
+    }
+    blocks.push({ kind: 'p', lines: pLines })
   }
 
   return blocks

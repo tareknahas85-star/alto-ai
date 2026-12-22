@@ -34,6 +34,7 @@ import { transcribeWithGoogleOrFallback } from './voice'
 export interface HarnessServerOptions {
   sessionsRoot: string
   token?: string
+  mcpSecretKeyHex?: string
   host?: string
   port?: number
   registry?: ToolRegistry
@@ -82,20 +83,25 @@ function sendJson(req: IncomingMessage, res: ServerResponse, status: number, bod
   res.end(payload)
 }
 
-function readJsonBody(req: IncomingMessage, maxBytes: number = 12 * 1024 * 1024): Promise<Record<string, unknown>> {
+function readJsonBody(req: IncomingMessage, maxBytes: number = 20 * 1024 * 1024): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let total = 0
+    let overflowed = false
     req.on('data', (chunk: Buffer) => {
+      if (overflowed) return
       total += chunk.byteLength
       if (total > maxBytes) {
-        req.destroy()
-        reject(new HarnessError('BAD_REQUEST', 'Request body too large', { retryable: false, status: 413 }))
+        overflowed = true
+        chunks.length = 0
+        req.resume()
+        reject(new HarnessError('BAD_REQUEST', `Request body exceeds ${(maxBytes / 1048576).toFixed(0)} MB limit`, { retryable: false, status: 413 }))
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (overflowed) return
       const raw = Buffer.concat(chunks).toString('utf8').trim()
       if (!raw) {
         resolve({})
@@ -151,7 +157,7 @@ export class HarnessServer {
     this.router = opts.router ?? new ProviderRouter()
     this.candidatesResolver = opts.candidatesResolver
     const dataDir = path.dirname(opts.sessionsRoot)
-    this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'))
+    this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'), opts.mcpSecretKeyHex)
     this.memory = new MemoryStore(path.join(dataDir, 'memory.json'))
     this.skills = new SkillStore(path.join(dataDir, 'skills'), path.join(dataDir, 'skills-state.json'))
     this.projects = new ProjectStore(path.join(dataDir, 'projects.json'))
@@ -287,7 +293,13 @@ export class HarnessServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? '/', `http://${this.host}`)
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', `http://${this.host}`)
+    } catch {
+      sendJson(req, res, 400, { error: 'Invalid request URL' })
+      return
+    }
     const method = req.method ?? 'GET'
     const pathname = url.pathname
 
@@ -539,7 +551,7 @@ export class HarnessServer {
         }
         const rawPerm = body.permissionMode
         const permissionMode: PermissionMode =
-          rawPerm === 'smart' || rawPerm === 'strict' || rawPerm === 'auto' ? rawPerm : 'auto'
+          rawPerm === 'smart' || rawPerm === 'strict' || rawPerm === 'auto' ? rawPerm : 'smart'
         const mcpServerIds = Array.isArray(body.mcpServerIds)
           ? body.mcpServerIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
           : []
@@ -684,7 +696,15 @@ export class HarnessServer {
 
       if (method === 'POST' && pathname === '/v1/mcp/servers') {
         const body = await readJsonBody(req)
-        const list = Array.isArray(body.servers) ? (body.servers as McpServerSaveInput[]) : []
+        if (!Array.isArray(body.servers)) {
+          sendJson(req, res, 400, { error: 'servers array is required' })
+          return
+        }
+        const list = body.servers as McpServerSaveInput[]
+        if (list.length === 0 && this.mcp.listServers().length > 0 && body.confirmEmpty !== true) {
+          sendJson(req, res, 400, { error: 'Pass confirmEmpty: true to clear all MCP servers' })
+          return
+        }
         const servers = await this.mcp.saveServers(list)
         sendJson(req, res, 200, { servers })
         return
@@ -1053,7 +1073,14 @@ export class HarnessServer {
     server.requestTimeout = 0
 
     server.on('upgrade', (req, socket, head) => {
-      const url = new URL(req.url ?? '/', `http://${this.host}`)
+      let url: URL
+      try {
+        url = new URL(req.url ?? '/', `http://${this.host}`)
+      } catch {
+        socket.write('HTTP/1.1 400 Bad Request\r\n\r\n')
+        socket.destroy()
+        return
+      }
       if (url.pathname !== '/v1/events') {
         socket.write('HTTP/1.1 404 Not Found\r\n\r\n')
         socket.destroy()

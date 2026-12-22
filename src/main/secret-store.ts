@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { app, safeStorage } from 'electron'
@@ -38,6 +38,7 @@ export interface PublicProviderProfile {
   nativeTools?: boolean
   hasKey: boolean
   keyHint: string
+  decryptFailed?: boolean
 }
 
 export interface PublicProviderState {
@@ -67,29 +68,50 @@ function writeAtomic(file: string, body: string): void {
   }
 }
 
-function encryptKey(plain: string): string {
-  if (!plain) return ''
-  try {
-    if (safeStorage.isEncryptionAvailable()) {
-      return `enc:${safeStorage.encryptString(plain).toString('base64')}`
-    }
-  } catch {
-    /* fallback to plain local storage */
-  }
-  return `plain:${plain}`
+function mcpKeyPath(): string {
+  return path.join(app.getPath('userData'), 'mcp-master.key')
 }
 
-function decryptKey(stored: string): string {
-  if (!stored) return ''
-  if (stored.startsWith('enc:')) {
-    try {
-      return safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'))
-    } catch {
-      return ''
+export function getOrCreateMcpSecretKeyHex(): string {
+  const file = mcpKeyPath()
+  if (fs.existsSync(file)) {
+    const raw = fs.readFileSync(file, 'utf8').trim()
+    const dec = decryptKey(raw)
+    if (dec.ok && /^[0-9a-f]{64}$/i.test(dec.value)) {
+      return dec.value.toLowerCase()
+    }
+    if (raw.startsWith('enc:') && !dec.ok) {
+      throw new Error('تعذّر فك تشفير مفتاح أسرار MCP — لم يتم استبداله لحماية بياناتك.')
     }
   }
-  if (stored.startsWith('plain:')) return stored.slice(6)
-  return stored
+  const freshHex = randomBytes(32).toString('hex')
+  writeAtomic(file, encryptKey(freshHex))
+  return freshHex
+}
+
+function encryptKey(plain: string): string {
+  if (!plain) return ''
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('نظام التشفير الآمن (OS Safe Storage) غير متاح حالياً — لم يتم حفظ المفتاح نصاً عادياً.')
+  }
+  return `enc:${safeStorage.encryptString(plain).toString('base64')}`
+}
+
+function decryptKey(stored: string): { ok: boolean; value: string; raw: string } {
+  if (!stored) return { ok: true, value: '', raw: '' }
+  if (stored.startsWith('enc:')) {
+    try {
+      return {
+        ok: true,
+        value: safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64')),
+        raw: stored
+      }
+    } catch {
+      return { ok: false, value: '', raw: stored }
+    }
+  }
+  if (stored.startsWith('plain:')) return { ok: true, value: stored.slice(6), raw: stored }
+  return { ok: true, value: stored, raw: stored }
 }
 
 function maskKey(plain: string): string {
@@ -116,20 +138,24 @@ export function loadRuntimeProviders(): { activeId?: string; profiles: Configure
     activeId: stored.activeId,
     profiles: stored.profiles.map((p) => ({
       ...p,
-      apiKey: decryptKey(p.apiKey)
+      apiKey: decryptKey(p.apiKey).value
     }))
   }
 }
 
 export function getPublicProviders(): PublicProviderState {
-  const runtime = loadRuntimeProviders()
+  const stored = readStored()
   return {
-    activeId: runtime.activeId,
-    profiles: runtime.profiles.map(({ apiKey, ...rest }) => ({
-      ...rest,
-      hasKey: apiKey.length > 0,
-      keyHint: maskKey(apiKey)
-    }))
+    activeId: stored.activeId,
+    profiles: stored.profiles.map(({ apiKey, ...rest }) => {
+      const dec = decryptKey(apiKey)
+      return {
+        ...rest,
+        hasKey: dec.ok ? dec.value.length > 0 : true,
+        keyHint: dec.ok ? maskKey(dec.value) : '⚠️ تعذّر فك التشفير',
+        ...(dec.ok ? {} : { decryptFailed: true })
+      }
+    })
   }
 }
 
@@ -150,18 +176,24 @@ export interface SaveProfileInput {
 }
 
 export function saveProviders(input: { activeId?: string; profiles: SaveProfileInput[] }): PublicProviderState {
-  const existing = loadRuntimeProviders()
-  const existingMap = new Map(existing.profiles.map((p) => [p.id, p]))
+  const stored = readStored()
+  const existingMap = new Map(stored.profiles.map((p) => [p.id, p]))
 
   const nextProfiles: StoredProfile[] = input.profiles
     .filter((p) => p && typeof p.id === 'string' && p.id.trim())
     .map((p) => {
       const prev = existingMap.get(p.id)
-      const plainKey = p.clearKey
-        ? ''
-        : typeof p.apiKey === 'string' && p.apiKey.trim().length > 0
-          ? p.apiKey.trim()
-          : prev?.apiKey ?? ''
+      let storedApiKey: string
+      if (p.clearKey) {
+        storedApiKey = ''
+      } else if (typeof p.apiKey === 'string' && p.apiKey.trim().length > 0) {
+        storedApiKey = encryptKey(p.apiKey.trim())
+      } else if (prev?.apiKey) {
+        // Preserve raw enc: blob untouched even if decrypt failed on this machine/session!
+        storedApiKey = prev.apiKey
+      } else {
+        storedApiKey = ''
+      }
       return {
         id: p.id.trim(),
         label: (p.label || p.preset || 'Provider').trim().slice(0, 60),
@@ -174,7 +206,7 @@ export function saveProviders(input: { activeId?: string; profiles: SaveProfileI
         systemRole: p.systemRole,
         streaming: p.streaming,
         nativeTools: p.nativeTools,
-        apiKey: encryptKey(plainKey)
+        apiKey: storedApiKey
       }
     })
 

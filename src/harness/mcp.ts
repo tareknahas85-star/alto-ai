@@ -1,10 +1,39 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { killProcessTree } from './builtin-tools'
+import { buildChildEnv } from './child-env'
 import type { JsonSchemaProperty, ToolDefinition, ToolParameterSchema } from './tools'
+
+const ENC_V2_PREFIX = 'enc2:'
+
+function encryptEnvValue(val: string, keyBuf: Buffer | null): string {
+  if (!keyBuf || !val || val.startsWith(ENC_V2_PREFIX)) return val
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', keyBuf, iv)
+  const ct = Buffer.concat([cipher.update(val, 'utf8'), cipher.final()])
+  const tag = cipher.getAuthTag()
+  return `${ENC_V2_PREFIX}${iv.toString('base64')}:${tag.toString('base64')}:${ct.toString('base64')}`
+}
+
+function decryptEnvValue(val: string, keyBuf: Buffer | null): string {
+  if (!val.startsWith(ENC_V2_PREFIX)) return val
+  if (!keyBuf) return ''
+  try {
+    const parts = val.slice(ENC_V2_PREFIX.length).split(':')
+    if (parts.length !== 3) return ''
+    const iv = Buffer.from(parts[0], 'base64')
+    const tag = Buffer.from(parts[1], 'base64')
+    const ct = Buffer.from(parts[2], 'base64')
+    const decipher = createDecipheriv('aes-256-gcm', keyBuf, iv)
+    decipher.setAuthTag(tag)
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8')
+  } catch {
+    return ''
+  }
+}
 
 export interface McpServerConfig {
   id: string
@@ -255,7 +284,7 @@ class McpStdioConnection {
     const baseName = path.basename(cmd).toLowerCase().replace(/\.(cmd|exe)$/i, '')
     const useShell = process.platform === 'win32' && WINDOWS_CMD_SHIMS.has(baseName)
 
-    const env = { ...process.env, ...(this.cfg.env ?? {}) }
+    const env = buildChildEnv(this.cfg.env)
     const spawnArgs = useShell
       ? this.cfg.args.map((a) => (/\s/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
       : this.cfg.args
@@ -411,12 +440,31 @@ interface RuntimeEntry {
 
 export class McpManager {
   private readonly configPath: string
+  private readonly keyBuf: Buffer | null
   private configs: McpServerConfig[] = []
   private readonly runtimes = new Map<string, RuntimeEntry>()
 
-  constructor(configPath: string) {
+  constructor(configPath: string, secretKeyHex?: string) {
     this.configPath = configPath
+    this.keyBuf =
+      secretKeyHex && /^[0-9a-f]{64}$/i.test(secretKeyHex.trim())
+        ? Buffer.from(secretKeyHex.trim(), 'hex')
+        : null
     this.loadFromDisk()
+  }
+
+  private persistConfigs(): void {
+    const serialized = this.configs.map((cfg) => ({
+      ...cfg,
+      ...(cfg.env
+        ? {
+            env: Object.fromEntries(
+              Object.entries(cfg.env).map(([k, v]) => [k, encryptEnvValue(v, this.keyBuf)])
+            )
+          }
+        : {})
+    }))
+    writeAtomicJson(this.configPath, { servers: serialized })
   }
 
   private loadFromDisk(): void {
@@ -430,7 +478,14 @@ export class McpManager {
           name: (s.name || s.id).trim(),
           command: (s.command || '').trim(),
           args: Array.isArray(s.args) ? s.args.map(String) : [],
-          env: s.env && typeof s.env === 'object' ? { ...s.env } : undefined,
+          env:
+            s.env && typeof s.env === 'object'
+              ? Object.fromEntries(
+                  Object.entries(s.env)
+                    .filter(([, v]) => typeof v === 'string')
+                    .map(([k, v]) => [k, decryptEnvValue(v, this.keyBuf)])
+                )
+              : undefined,
           cwd: typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : undefined,
           enabled: s.enabled !== false,
           ...(Array.isArray(s.preferredTools) && s.preferredTools.length > 0
@@ -510,7 +565,7 @@ export class McpManager {
     }
 
     this.configs = nextConfigs
-    writeAtomicJson(this.configPath, { servers: this.configs })
+    this.persistConfigs()
     return this.listServers()
   }
 
@@ -553,7 +608,7 @@ export class McpManager {
     } else {
       this.configs = [...this.configs, nextCfg]
     }
-    writeAtomicJson(this.configPath, { servers: this.configs })
+    this.persistConfigs()
     return this.toStatus(nextCfg)
   }
 
@@ -562,7 +617,7 @@ export class McpManager {
     if (idx < 0) return false
     await this.disconnectServer(id)
     this.configs = this.configs.filter((c) => c.id !== id)
-    writeAtomicJson(this.configPath, { servers: this.configs })
+    this.persistConfigs()
     return true
   }
 

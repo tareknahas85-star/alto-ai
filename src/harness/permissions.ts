@@ -27,54 +27,92 @@ const READ_ONLY_TOOLS = new Set([
   'fs_list',
   'fs_search',
   'web_search',
-  'web_fetch',
   'web_image_search',
   'memory_list',
-  'memory_save',
-  'memory_delete',
   'skill_read',
-  'media_analyze',
   'doc_read'
 ])
 
-const SAFE_SHELL_PREFIXES = [
-  'node --test',
-  'node --check',
-  'node -c',
-  'node -v',
-  'node --version',
-  'npm test',
-  'npm run typecheck',
-  'npm run build',
-  'npm -v',
-  'git status',
-  'git diff',
-  'git log',
-  'git branch',
-  'ls',
-  'dir',
-  'pwd',
-  'get-childitem',
-  'get-location',
-  'echo '
+// Strict allowlist of verified read-only MCP tool names across built-in connectors only.
+const SAFE_MCP_READ_ONLY_TOOLS = new Set([
+  'browser_navigate',
+  'browser_navigate_back',
+  'browser_snapshot',
+  'browser_take_screenshot',
+  'browser_wait_for',
+  'browser_tabs',
+  'browser_console_messages',
+  'browser_network_requests',
+  'browser_close',
+  'start_google_auth',
+  'list_calendars',
+  'get_events',
+  'search_gmail_messages',
+  'get_gmail_message_content',
+  'search_drive_files',
+  'get_drive_file_content',
+  'get_doc_content',
+  'read_sheet_values',
+  'search_repositories',
+  'list_issues',
+  'get_issue',
+  'list_pull_requests',
+  'get_pull_request',
+  'get_file_contents',
+  'search_code',
+  'list_commits'
+])
+
+const BUILTIN_CONNECTOR_PREFIXES = [
+  'mcp__connector_playwright__',
+  'mcp__connector_google_workspace__',
+  'mcp__connector_github__'
 ]
 
+// Strict full-command regexes: no newlines, no control chars, no shell chaining/redirection,
+// and no script execution (npm test/build/node --test/echo all require approval).
+const SAFE_SHELL_REGEXES: readonly RegExp[] = [
+  /^git\s+status(?:\s+(?:-s|--short|-b|--branch|--porcelain))*$/i,
+  /^git\s+log(?:\s+(?:--oneline|--stat|-n\s*\d+|-\d+))*$/i,
+  /^git\s+diff(?:\s+(?:--stat|--staged|--cached|--name-only|HEAD))*$/i,
+  /^git\s+branch(?:\s+(?:-a|-r|-v|-vv|--list|--show-current))*$/i,
+  /^(?:pwd|get-location)$/i,
+  /^(?:ls|dir|get-childitem)(?:\s+[\w.\\/:-]+)?$/i,
+  /^(?:node|npm)\s+(?:-v|--version)$/i
+]
+
+const MAX_APPROVAL_DETAILS_CHARS = 20_000
+
 export function isSafeReadOnlyShellCommand(command: string): boolean {
-  let trimmed = command.trim()
+  const trimmed = command.trim()
   if (!trimmed) return false
-  // Strip harmless trailing exit-code echo and stderr merge
-  trimmed = trimmed.replace(/\s*2>&1/g, '').replace(/\s*;\s*echo\s+["']?EXIT=\$LASTEXITCODE["']?\s*$/i, '').trim()
-  if (/&&|\|\||[;|><`]|\$\(/.test(trimmed)) return false
-  const lower = trimmed.toLowerCase()
-  return SAFE_SHELL_PREFIXES.some((prefix) => {
-    if (prefix.endsWith(' ')) return lower.startsWith(prefix)
-    return lower === prefix || lower.startsWith(`${prefix} `)
-  })
+  // Reject control chars including CR/LF, and any shell chaining/redirection/substitution syntax
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return false
+  if (/[&|;><`$()]/.test(trimmed)) return false
+  return SAFE_SHELL_REGEXES.some((re) => re.test(trimmed))
+}
+
+function grantKeyFor(toolName: string, parsedArgs: Record<string, unknown>): string {
+  if (toolName === 'shell_exec') {
+    const cmd = typeof parsedArgs.command === 'string' ? parsedArgs.command.trim() : JSON.stringify(parsedArgs)
+    return `shell_exec:${cmd}`
+  }
+  return toolName
+}
+
+function normalizeUrlForAllowCheck(raw: string): string {
+  try {
+    const u = new URL(raw.trim())
+    return `${u.protocol}//${u.host}${u.pathname}`.toLowerCase().replace(/\/+$/, '')
+  } catch {
+    return raw.trim().toLowerCase()
+  }
 }
 
 interface PendingEntry {
   sessionId: string
   toolName: string
+  grantKey: string
   meta: Omit<ApprovalRequestEvent, 'type'>
   resolve: (decision: ApprovalDecision | 'aborted') => void
   cleanup: () => void
@@ -84,24 +122,67 @@ export class PermissionGate {
   private readonly sessionGrants = new Map<string, Set<string>>()
   private readonly pending = new Map<string, PendingEntry>()
 
-  hasSessionGrant(sessionId: string, toolName: string): boolean {
-    return this.sessionGrants.get(sessionId)?.has(toolName) === true
+  hasSessionGrant(sessionId: string, toolName: string, parsedArgs: Record<string, unknown> = {}): boolean {
+    const grants = this.sessionGrants.get(sessionId)
+    if (!grants) return false
+    return grants.has(grantKeyFor(toolName, parsedArgs))
   }
 
   requiresApproval(
     mode: PermissionMode,
     sessionId: string,
     toolName: string,
-    parsedArgs: Record<string, unknown>
+    parsedArgs: Record<string, unknown>,
+    opts?: { allowedUrls?: Set<string> }
   ): { needed: boolean; risk: 'medium' | 'high'; summary: string; details: string } {
     if (mode === 'auto') {
       return { needed: false, risk: 'medium', summary: '', details: '' }
     }
-    if (this.hasSessionGrant(sessionId, toolName)) {
+    if (this.hasSessionGrant(sessionId, toolName, parsedArgs)) {
       return { needed: false, risk: 'medium', summary: '', details: '' }
     }
     if (READ_ONLY_TOOLS.has(toolName)) {
       return { needed: false, risk: 'medium', summary: '', details: '' }
+    }
+
+    if (toolName === 'memory_delete') {
+      return {
+        needed: true,
+        risk: 'high',
+        summary: 'حذف عنصر من الذاكرة (memory_delete)',
+        details: JSON.stringify(parsedArgs, null, 2)
+      }
+    }
+
+    if (toolName === 'memory_save' || toolName === 'media_analyze') {
+      if (mode === 'smart') {
+        return { needed: false, risk: 'medium', summary: '', details: '' }
+      }
+      return {
+        needed: true,
+        risk: 'medium',
+        summary:
+          toolName === 'media_analyze'
+            ? 'تحليل ملف وسائط خارجياً (media_analyze)'
+            : 'حفظ عنصر بالذاكرة (memory_save)',
+        details: JSON.stringify(parsedArgs, null, 2)
+      }
+    }
+
+    if (toolName === 'web_fetch') {
+      const targetUrl = typeof parsedArgs.url === 'string' ? parsedArgs.url.trim() : ''
+      if (mode === 'smart' && targetUrl && opts?.allowedUrls) {
+        const norm = normalizeUrlForAllowCheck(targetUrl)
+        if (opts.allowedUrls.has(norm)) {
+          return { needed: false, risk: 'medium', summary: '', details: '' }
+        }
+      }
+      return {
+        needed: true,
+        risk: 'medium',
+        summary: 'جلب رابط خارجي (web_fetch)',
+        details: targetUrl || JSON.stringify(parsedArgs, null, 2)
+      }
     }
 
     if (toolName === 'shell_exec') {
@@ -145,21 +226,25 @@ export class PermissionGate {
 
     if (toolName.startsWith('mcp__')) {
       const inner = toolName.split('__').slice(2).join('__') || toolName
-      if (
-        mode === 'smart' &&
-        /^(get|list|read|search|find|query|describe|show|fetch|inspect|status|ping|echo|start_google_auth|browser_navigate|browser_navigate_back|browser_snapshot|browser_take_screenshot|browser_wait_for|browser_tabs|browser_console_messages|browser_network_requests|browser_close)/i.test(inner)
-      ) {
+      const isBuiltinConnector = BUILTIN_CONNECTOR_PREFIXES.some((p) => toolName.startsWith(p))
+      if (mode === 'smart' && isBuiltinConnector && SAFE_MCP_READ_ONLY_TOOLS.has(inner.toLowerCase())) {
         return { needed: false, risk: 'medium', summary: '', details: '' }
       }
       return {
         needed: true,
         risk: 'medium',
         summary: `تشغيل أداة MCP (${inner})`,
-        details: JSON.stringify(parsedArgs, null, 2).slice(0, 600)
+        details: JSON.stringify(parsedArgs, null, 2)
       }
     }
 
-    return { needed: false, risk: 'medium', summary: '', details: '' }
+    // Default-deny: any unknown or newly registered tool ALWAYS asks for approval.
+    return {
+      needed: true,
+      risk: 'high',
+      summary: `تشغيل أداة غير مصنّفة (${toolName})`,
+      details: JSON.stringify(parsedArgs, null, 2)
+    }
   }
 
   async checkAndAwait(opts: {
@@ -169,15 +254,19 @@ export class PermissionGate {
     callId: string
     toolName: string
     parsedArgs: Record<string, unknown>
+    allowedUrls?: Set<string>
     signal?: AbortSignal
     onRequest: (ev: ApprovalRequestEvent) => void
     onResolved: (ev: ApprovalResolvedEvent) => void
   }): Promise<'allow' | 'deny'> {
-    const req = this.requiresApproval(opts.mode, opts.sessionId, opts.toolName, opts.parsedArgs)
+    const req = this.requiresApproval(opts.mode, opts.sessionId, opts.toolName, opts.parsedArgs, {
+      allowedUrls: opts.allowedUrls
+    })
     if (!req.needed) return 'allow'
     if (opts.signal?.aborted) return 'deny'
 
     const approvalId = randomUUID()
+    const key = grantKeyFor(opts.toolName, opts.parsedArgs)
     const meta: Omit<ApprovalRequestEvent, 'type'> = {
       approvalId,
       turnId: opts.turnId,
@@ -185,7 +274,10 @@ export class PermissionGate {
       toolName: opts.toolName,
       risk: req.risk,
       summary: req.summary,
-      details: req.details.slice(0, 600)
+      details:
+        req.details.length > MAX_APPROVAL_DETAILS_CHARS
+          ? `${req.details.slice(0, MAX_APPROVAL_DETAILS_CHARS)}\n...(truncated at ${MAX_APPROVAL_DETAILS_CHARS} chars)`
+          : req.details
     }
 
     const decision = await new Promise<ApprovalDecision | 'aborted'>((resolve) => {
@@ -203,6 +295,7 @@ export class PermissionGate {
       this.pending.set(approvalId, {
         sessionId: opts.sessionId,
         toolName: opts.toolName,
+        grantKey: key,
         meta,
         resolve,
         cleanup
@@ -213,7 +306,7 @@ export class PermissionGate {
 
     if (decision === 'allow_session') {
       const grants = this.sessionGrants.get(opts.sessionId) ?? new Set<string>()
-      grants.add(opts.toolName)
+      grants.add(key)
       this.sessionGrants.set(opts.sessionId, grants)
     }
     if (decision !== 'aborted') {

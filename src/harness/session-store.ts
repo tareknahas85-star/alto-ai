@@ -204,16 +204,48 @@ export class SessionStore {
     return out.sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
+  private repairTail(eventsPath: string): void {
+    if (!fs.existsSync(eventsPath)) return
+    const stat = fs.statSync(eventsPath)
+    if (stat.size === 0) return
+    const fd = fs.openSync(eventsPath, 'r')
+    const lastByte = Buffer.alloc(1)
+    try {
+      fs.readSync(fd, lastByte, 0, 1, stat.size - 1)
+    } finally {
+      fs.closeSync(fd)
+    }
+    // Fast path: already ends with newline (0x0a)
+    if (lastByte[0] === 0x0a) return
+
+    const buf = fs.readFileSync(eventsPath)
+    const cut = buf.lastIndexOf(0x0a) + 1
+    const tailText = buf.subarray(cut).toString('utf8').trim()
+    if (!tailText) {
+      fs.appendFileSync(eventsPath, '\n', 'utf8')
+      return
+    }
+    try {
+      JSON.parse(tailText)
+      fs.appendFileSync(eventsPath, '\n', 'utf8')
+    } catch {
+      fs.copyFileSync(eventsPath, `${eventsPath}.bak`)
+      fs.truncateSync(eventsPath, cut)
+    }
+  }
+
   append(sessionId: string, payload: SessionEventPayload): SessionEvent {
     this.assertValidId(sessionId)
     const dir = this.sessionDir(sessionId)
     if (!fs.existsSync(dir)) throw new Error(`Session not found: ${sessionId}`)
 
+    const eventsPath = this.eventsFile(sessionId)
+    this.repairTail(eventsPath)
+
     const existing = this.getSession(sessionId)
     const seq = existing ? existing.eventCount + 1 : 1
     const event = { ...payload, seq, ts: Date.now() } as SessionEvent
 
-    const eventsPath = this.eventsFile(sessionId)
     const fd = fs.openSync(eventsPath, 'a', 0o600)
     try {
       fs.writeSync(fd, `${JSON.stringify(event)}\n`, null, 'utf8')
@@ -252,12 +284,10 @@ export class SessionStore {
     for (let i = 0; i < lines.length; i++) {
       try {
         events.push(JSON.parse(lines[i]) as SessionEvent)
-      } catch (err) {
-        if (i === lines.length - 1) {
-          recoveredTruncatedTail = true
-          break
-        }
-        throw new Error(`Corrupt session log at line ${i + 1} in ${sessionId}`, { cause: err })
+      } catch {
+        recoveredTruncatedTail = true
+        if (i === lines.length - 1) break
+        console.warn(`[session-store] skipping corrupt line ${i + 1} in ${sessionId}`)
       }
     }
 

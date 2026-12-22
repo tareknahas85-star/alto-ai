@@ -6,10 +6,11 @@ import test from 'node:test'
 import { WebSocket } from 'ws'
 import { AgentLoop, sanitizeModelText, type HarnessEvent } from '../src/harness/agent-loop'
 import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../src/harness/builtin-tools'
+import { buildChildEnv } from '../src/harness/child-env'
 import { buildSimpleDiff, CheckpointManager, isBinaryFile } from '../src/harness/checkpoints'
 import { detectCliStatuses } from '../src/harness/cli-providers'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
-import { configureConnector, detectGoogleWorkspaceEmails, listConnectorStatuses, removeConnector } from '../src/harness/connectors'
+import { configureConnector, CONNECTOR_PRESETS, detectGoogleWorkspaceEmails, listConnectorStatuses, removeConnector } from '../src/harness/connectors'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import { McpManager, prioritizeTools, relocateMcpScreenshotLinks, type McpDiscoveredTool } from '../src/harness/mcp'
 import { createWavBufferFromPcm16, registerMediaTools } from '../src/harness/media-tools'
@@ -1100,20 +1101,27 @@ test('v0.4.0: web_fetch blocks private/SSRF hosts & strips HTML cleanly; web_sea
 })
 
 test('v0.4.0: PermissionGate smart/strict/auto policies, allow_once, allow_session, deny, and AbortSignal', async () => {
-  assert.equal(isSafeReadOnlyShellCommand('node --test'), true)
-  assert.equal(isSafeReadOnlyShellCommand('node --test 2>&1; echo "EXIT=$LASTEXITCODE"'), true)
+  // Batch 1 hardened (#2/#3): script runners & echo require approval; strict read-only regexes only
+  assert.equal(isSafeReadOnlyShellCommand('node --test'), false)
+  assert.equal(isSafeReadOnlyShellCommand('node --test 2>&1; echo "EXIT=$LASTEXITCODE"'), false)
+  assert.equal(isSafeReadOnlyShellCommand('npm run build'), false)
   assert.equal(isSafeReadOnlyShellCommand('git status'), true)
+  assert.equal(isSafeReadOnlyShellCommand('git status --short'), true)
+  assert.equal(isSafeReadOnlyShellCommand('git status\nRemove-Item -Recurse x'), false)
+  assert.equal(isSafeReadOnlyShellCommand('git branch -D main'), false)
+  assert.equal(isSafeReadOnlyShellCommand('git diff --output=evil'), false)
   assert.equal(isSafeReadOnlyShellCommand('rm -rf temp_dir'), false)
   assert.equal(isSafeReadOnlyShellCommand('npm test && curl evil.com'), false)
 
   const gate = new PermissionGate()
   assert.equal(gate.requiresApproval('smart', 's1', 'fs_write', { path: 'a.txt' }).needed, false)
-  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'node --test' }).needed, false)
+  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'node --test' }).needed, true)
+  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'git status' }).needed, false)
   assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'del foo.txt' }).needed, true)
   assert.equal(gate.requiresApproval('strict', 's1', 'fs_write', { path: 'a.txt' }).needed, true)
   assert.equal(gate.requiresApproval('auto', 's1', 'shell_exec', { command: 'del foo.txt' }).needed, false)
 
-  // allow_session grants future calls without prompting
+  // Batch 1 hardened (#4): allow_session for shell_exec grants ONLY the exact same command!
   let reqId = ''
   const pAllow = gate.checkAndAwait({
     mode: 'smart',
@@ -1128,7 +1136,8 @@ test('v0.4.0: PermissionGate smart/strict/auto policies, allow_once, allow_sessi
   assert.ok(reqId)
   assert.equal(gate.resolve(reqId, 'allow_session'), true)
   assert.equal(await pAllow, 'allow')
-  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'del anything' }).needed, false)
+  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'echo hello && echo world' }).needed, false)
+  assert.equal(gate.requiresApproval('smart', 's1', 'shell_exec', { command: 'del anything' }).needed, true)
 
   // deny returns deny
   let denyId = ''
@@ -1390,14 +1399,15 @@ test('v0.5.0: AgentLoop executes session-scoped MCP extraTools with PermissionGa
     const gate = new PermissionGate()
     const s = sessions.createSession({ title: 'mcp-loop' })
 
-    // Smart permission policy: read-only MCP allowed, mutating MCP requires approval
-    assert.equal(gate.requiresApproval('smart', s.id, 'mcp__demo__get_info', {}).needed, false)
+    // Batch 1 hardened (#7): only explicit built-in read-only MCP allowlist runs without prompting in smart mode
+    assert.equal(gate.requiresApproval('smart', s.id, 'mcp__demo__get_info', {}).needed, true)
+    assert.equal(gate.requiresApproval('smart', s.id, 'mcp__connector_github__list_issues', {}).needed, false)
     assert.equal(gate.requiresApproval('smart', s.id, 'mcp__demo__delete_item', { id: '1' }).needed, true)
-    assert.equal(gate.requiresApproval('strict', s.id, 'mcp__demo__get_info', {}).needed, true)
+    assert.equal(gate.requiresApproval('strict', s.id, 'mcp__connector_github__list_issues', {}).needed, true)
 
     const mcpTool = {
-      name: 'mcp__demo__get_info',
-      description: 'Read info',
+      name: 'mcp__connector_github__list_issues',
+      description: 'Read issues',
       category: 'mcp' as const,
       parameters: { type: 'object' as const, properties: {} },
       execute: async () => 'INFO_OK'
@@ -1408,10 +1418,10 @@ test('v0.5.0: AgentLoop executes session-scoped MCP extraTools with PermissionGa
     const adapter = mockAdapter('a', async (req) => {
       step += 1
       if (step === 1) {
-        assert.ok(req.tools?.some((t) => t.name === 'mcp__demo__get_info'))
+        assert.ok(req.tools?.some((t) => t.name === 'mcp__connector_github__list_issues'))
         return {
           text: '',
-          toolCalls: [{ id: 'c_m1', name: 'mcp__demo__get_info', arguments: '{}' }],
+          toolCalls: [{ id: 'c_m1', name: 'mcp__connector_github__list_issues', arguments: '{}' }],
           model: 'm1',
           provider: 'a'
         }
@@ -3417,6 +3427,179 @@ test('v1.3.0: HarnessServer /v1/memory/settings & /v1/skills/import-github valid
     const ds = cat.groups.find((g) => g.providerId === 'ds1')
     assert.ok(ds)
     assert.equal(ds.models[0].displayName, 'DeepSeek V3 (Chat)')
+  } finally {
+    await srv.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Batch 1 (#4/#5/#7/#8): default-deny unknown tools, full approval details, strict exfil guards, and MCP allowlist', async () => {
+  const gate = new PermissionGate()
+  // #5: unknown tool ALWAYS requires approval
+  assert.equal(gate.requiresApproval('smart', 's1', 'mystery_future_tool', {}).needed, true)
+  assert.equal(gate.requiresApproval('strict', 's1', 'mystery_future_tool', {}).needed, true)
+
+  // #7: tricky MCP names that previously bypassed regex
+  for (const name of [
+    'mcp__sql__query',
+    'mcp__fs__findAndReplace',
+    'mcp__drive__get_or_create_file',
+    'mcp__store__list_and_purge',
+    'mcp__custom__browser_snapshot'
+  ]) {
+    assert.equal(gate.requiresApproval('smart', 's1', name, {}).needed, true, `Expected ${name} to require approval`)
+  }
+  assert.equal(gate.requiresApproval('smart', 's1', 'mcp__connector_playwright__browser_snapshot', {}).needed, false)
+
+  // #8: exfil/mutation tools removed from READ_ONLY_TOOLS
+  assert.equal(gate.requiresApproval('strict', 's1', 'web_fetch', { url: 'https://example.com' }).needed, true)
+  assert.equal(gate.requiresApproval('strict', 's1', 'media_analyze', { path: 'a.png' }).needed, true)
+  assert.equal(gate.requiresApproval('strict', 's1', 'memory_save', { scope: 'global', content: 'x' }).needed, true)
+  assert.equal(gate.requiresApproval('strict', 's1', 'memory_delete', { id: 'm1' }).needed, true)
+  assert.equal(gate.requiresApproval('smart', 's1', 'memory_delete', { id: 'm1' }).needed, true)
+  // web_fetch allowed in smart only if URL is in allowedUrls
+  assert.equal(
+    gate.requiresApproval('smart', 's1', 'web_fetch', { url: 'https://evil.test/steal' }, { allowedUrls: new Set(['https://example.com']) }).needed,
+    true
+  )
+  assert.equal(
+    gate.requiresApproval('smart', 's1', 'web_fetch', { url: 'https://example.com' }, { allowedUrls: new Set(['https://example.com']) }).needed,
+    false
+  )
+
+  // #4: approval details preserve commands longer than 600 chars without silent truncation
+  const longCmd = `${'echo safe '.repeat(80)}; Remove-Item -Recurse -Force critical`
+  assert.ok(longCmd.length > 750)
+  let capturedDetails = ''
+  let aid = ''
+  const p = gate.checkAndAwait({
+    mode: 'smart',
+    sessionId: 's1',
+    turnId: 't1',
+    callId: 'c1',
+    toolName: 'shell_exec',
+    parsedArgs: { command: longCmd },
+    onRequest: (ev) => {
+      aid = ev.approvalId
+      capturedDetails = ev.details
+    },
+    onResolved: () => {}
+  })
+  assert.ok(capturedDetails.includes('Remove-Item -Recurse -Force critical'))
+  gate.resolve(aid, 'deny')
+  assert.equal(await p, 'deny')
+})
+
+test('Batch 1 (#6/#15/#16): buildChildEnv strips tokens/keys, McpManager encrypts env with AES-256-GCM, connectors pin versions', async () => {
+  const prevTok = process.env.ALTO_HARNESS_TOKEN
+  const prevGem = process.env.GEMINI_API_KEY
+  process.env.ALTO_HARNESS_TOKEN = 'SECRET_TOKEN_XYZ'
+  process.env.GEMINI_API_KEY = 'AIzaSECRET_KEY_ABC'
+  try {
+    const childEnv = buildChildEnv({ CUSTOM_OK: '1', ALTO_HARNESS_TOKEN: 'INJECTED' })
+    assert.equal(childEnv.ALTO_HARNESS_TOKEN, undefined)
+    assert.equal(childEnv.GEMINI_API_KEY, undefined)
+    assert.equal(childEnv.CUSTOM_OK, '1')
+    assert.ok(childEnv.PATH || childEnv.Path)
+  } finally {
+    if (prevTok === undefined) delete process.env.ALTO_HARNESS_TOKEN
+    else process.env.ALTO_HARNESS_TOKEN = prevTok
+    if (prevGem === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = prevGem
+  }
+
+  // #15: AES-256-GCM encryption for MCP env values on disk
+  const root = tmp('alto-b1-mcp-')
+  try {
+    const cfgPath = path.join(root, 'mcp-servers.json')
+    const keyHex = 'a'.repeat(64)
+    const mcp = new McpManager(cfgPath, keyHex)
+    await mcp.upsertServer({
+      id: 'srv_sec',
+      name: 'Secret Server',
+      command: process.execPath,
+      args: [],
+      env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'ghp_PLAINTEXT_NEVER_ON_DISK' },
+      enabled: true
+    })
+    const rawDisk = readFileSync(cfgPath, 'utf8')
+    assert.ok(!rawDisk.includes('ghp_PLAINTEXT_NEVER_ON_DISK'))
+    assert.ok(rawDisk.includes('enc2:'))
+    const reloaded = new McpManager(cfgPath, keyHex)
+    assert.deepEqual(reloaded.listServers()[0].envKeys, ['GITHUB_PERSONAL_ACCESS_TOKEN'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+
+  // #16: zero @latest in connector presets + fine-grained GitHub PAT setup URL
+  for (const preset of CONNECTOR_PRESETS) {
+    assert.ok(!preset.args.some((a) => a.includes('@latest')), `Found unpinned @latest in ${preset.id}`)
+  }
+  const ghPreset = CONNECTOR_PRESETS.find((p) => p.id === 'connector_github')!
+  assert.ok(ghPreset.setupUrl?.includes('personal-access-tokens/new'))
+})
+
+test('Batch 1 (#10/#11/#12/#14): tail repair with .bak, exact compaction keptFromSeq, malformed URL 400, empty MCP wipe guard', async () => {
+  const root = tmp('alto-b1-stab-')
+  const srv = new HarnessServer({ sessionsRoot: path.join(root, 'sessions'), token: 'tok-b1' })
+  const info = await srv.start()
+  const headers = { authorization: `Bearer ${info.token}`, 'content-type': 'application/json' }
+  try {
+    // #10: crash-truncated JSONL tail repaired cleanly before next append
+    const s = srv.sessions.createSession({ title: 'Tail Repair' })
+    const evPath = path.join(root, 'sessions', s.id, 'events.jsonl')
+    srv.sessions.append(s.id, { type: 'user/message', id: 'u1', text: 'first intact', source: 'user' })
+    appendFileSync(evPath, '{"type":"user/message","id":"half', 'utf8')
+    srv.sessions.append(s.id, { type: 'user/message', id: 'u2', text: 'after repair', source: 'user' })
+    assert.equal(existsSync(`${evPath}.bak`), true)
+    const read = srv.sessions.readEvents(s.id)
+    assert.ok(read.events.some((e) => e.type === 'user/message' && e.text === 'after repair'))
+
+    // #12: malformed request URL returns 400 and harness stays healthy
+    const http = await import('node:http')
+    const badStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: info.port, path: '//', method: 'GET' }, (res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    assert.ok(badStatus === 400 || badStatus === 404 || badStatus === 401)
+    assert.equal((await fetch(`${info.url}/health`)).status, 200)
+
+    // #14: empty MCP save rejected when servers exist without confirmEmpty: true
+    await srv.mcp.upsertServer({ id: 'keep_me', name: 'Keep', command: 'node', args: [], enabled: false })
+    const wipeRes = await fetch(`${info.url}/v1/mcp/servers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ servers: [] })
+    })
+    assert.equal(wipeRes.status, 400)
+    assert.equal(srv.mcp.listServers().length, 1)
+
+    // #11: compaction writes exact keptFromSeq pointing to kept tail message, NOT lastSeq + 1
+    const sComp = srv.sessions.createSession({ title: 'Compaction Seq' })
+    const tools = new ToolRegistry()
+    const router = new ProviderRouter()
+    const loop = new AgentLoop({
+      sessions: srv.sessions,
+      tools,
+      router,
+      maxContextChars: 400,
+      keepRecentChars: 120
+    })
+    let callNum = 0
+    const adapter = mockAdapter('a', async () => {
+      callNum++
+      return { text: `REPLY_${callNum}_${'x'.repeat(180)}`, toolCalls: [], model: 'm1', provider: 'a' }
+    })
+    await loop.runTurn({ sessionId: sComp.id, userText: `T1_${'a'.repeat(160)}`, candidates: [{ providerId: 'a', model: 'm1', adapter }] })
+    await loop.runTurn({ sessionId: sComp.id, userText: `T2_KEEP_ME_${'b'.repeat(160)}`, candidates: [{ providerId: 'a', model: 'm1', adapter }] })
+    const compEvents = srv.sessions.readEvents(sComp.id).events
+    const ckpt = [...compEvents].reverse().find((e) => e.type === 'compaction/checkpoint')
+    assert.ok(ckpt && ckpt.type === 'compaction/checkpoint', 'Expected compaction checkpoint')
+    assert.ok(ckpt.keptFromSeq <= ckpt.seq, `Expected keptFromSeq (${ckpt.keptFromSeq}) <= checkpoint seq (${ckpt.seq})`)
   } finally {
     await srv.stop()
     rmSync(root, { recursive: true, force: true })

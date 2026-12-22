@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { BrowserWindow, app, utilityProcess, type UtilityProcess } from 'electron'
 import type { ConfiguredProviderProfile } from '../harness/providers'
+import { getOrCreateMcpSecretKeyHex } from './secret-store'
 
 export type HarnessFailureKind = 'launch-failure' | 'early-exit' | 'runtime-crash' | 'readiness-timeout'
 
@@ -167,17 +168,24 @@ export class HarnessSupervisor {
       let reachedReady = false
       let child: UtilityProcess
 
+      let mcpKeyHex: string | undefined
+      try {
+        mcpKeyHex = getOrCreateMcpSecretKeyHex()
+      } catch (err) {
+        this.pushStderr(`[secret-store] ${err instanceof Error ? err.message : String(err)}`)
+      }
+
       try {
         child = utilityProcess.fork(this.harnessEntryPath, [], {
           env: {
             ...process.env,
             ALTO_SESSIONS_ROOT: this.sessionsRoot,
-            ALTO_HARNESS_TOKEN: this.token,
             ALTO_HARNESS_PORT: '0'
           },
           stdio: 'pipe',
           serviceName: 'Alto Clean Harness'
         })
+        child.postMessage({ type: 'init', token: this.token, mcpKeyHex })
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         this.setFailure('launch-failure', msg, null)

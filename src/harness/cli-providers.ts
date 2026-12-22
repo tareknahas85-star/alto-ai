@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { killProcessTree } from './builtin-tools'
+import { buildChildEnv } from './child-env'
 import type { LoopMessage } from './compaction'
 import { HarnessError } from './errors'
 import type {
@@ -406,12 +407,17 @@ export class CliProviderAdapter implements LlmProviderAdapter {
       })
     }
 
-    const cwd = req.cwd && fs.existsSync(req.cwd) ? req.cwd : os.homedir()
+    const fallbackSandbox = path.join(os.tmpdir(), 'alto-clean-cli-sandbox')
+    const hasValidCwd = Boolean(req.cwd && fs.existsSync(req.cwd))
+    const cwd = hasValidCwd ? req.cwd! : fallbackSandbox
+    if (!hasValidCwd) {
+      fs.mkdirSync(fallbackSandbox, { recursive: true })
+    }
+    const isStrict = req.permissionMode === 'strict'
     const prompt = buildCliPrompt(req.messages)
-    const env: NodeJS.ProcessEnv = { ...process.env }
+    const env: NodeJS.ProcessEnv = buildChildEnv()
 
     if (this.kind === 'claude') {
-      delete env.ANTHROPIC_API_KEY
       const args = [
         '-p',
         ...(req.model.trim() ? ['--model', req.model.trim()] : []),
@@ -419,7 +425,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         '--no-session-persistence',
         '--disable-slash-commands',
         '--permission-mode',
-        'acceptEdits',
+        isStrict ? 'plan' : 'acceptEdits',
         '--output-format',
         'stream-json',
         '--verbose'
@@ -481,14 +487,13 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     }
 
     if (this.kind === 'codex') {
-      delete env.OPENAI_API_KEY
       const outFile = path.join(os.tmpdir(), `alto-codex-${randomUUID()}.txt`)
       const args = [
         'exec',
         '--json',
         '--skip-git-repo-check',
         '-s',
-        'workspace-write',
+        isStrict ? 'read-only' : 'workspace-write',
         '-C',
         cwd,
         '-o',
@@ -542,13 +547,12 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     }
 
     // gemini CLI
-    delete env.GEMINI_API_KEY
     const args = [
       '-p',
       '',
-      '--skip-trust',
+      ...(isStrict ? [] : ['--skip-trust']),
       '--approval-mode',
-      'auto_edit',
+      isStrict ? 'default' : 'auto_edit',
       '-o',
       'json',
       ...(req.model.trim() ? ['-m', req.model.trim()] : [])

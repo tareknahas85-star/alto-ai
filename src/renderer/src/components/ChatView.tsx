@@ -270,6 +270,7 @@ interface ChatViewProps {
   onChangeEffort: (effort: EffortLevel) => void
   onRefreshCatalog: () => void
   onSend: (text: string, attachments?: AttachmentInput[]) => void
+  restoredDraft?: { seq: number; text: string; attachments?: AttachmentInput[] } | null
   onUploadFile?: (file: { name: string; mimeType: string; dataBase64: string }) => Promise<{ path: string; sizeBytes: number; name: string; mimeType: string }>
   onInbox: (text: string) => void
   onAbort: () => void
@@ -342,6 +343,7 @@ export function ChatView({
   onChangeEffort,
   onRefreshCatalog,
   onSend,
+  restoredDraft,
   onUploadFile,
   onInbox,
   onAbort,
@@ -383,6 +385,14 @@ export function ChatView({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [timeline.length, streamText, liveTools.length, statusNote, pendingApproval?.approvalId])
+
+  useEffect(() => {
+    if (!restoredDraft) return
+    setInput((prev) => (prev.trim() ? prev : restoredDraft.text))
+    if (restoredDraft.attachments?.length) {
+      setAttachments((prev) => (prev.length > 0 ? prev : restoredDraft.attachments!))
+    }
+  }, [restoredDraft])
 
   useEffect(() => {
     return () => {
@@ -830,7 +840,12 @@ export function ChatView({
                 </span>
                 <span className="tool-name">{pendingApproval.toolName}</span>
               </div>
-              <pre className="approval-details" dir="ltr">{pendingApproval.details}</pre>
+              {pendingApproval.details.length > 600 && (
+                <div style={{ fontSize: 11, color: 'var(--warn)', marginBottom: 4, fontWeight: 600 }}>
+                  ⚠️ أمر طويل ({pendingApproval.details.length} حرف) — مرّر للآخر لمراجعة كامل الأمر قبل الموافقة.
+                </div>
+              )}
+              <pre className="approval-details" dir="ltr" style={{ maxHeight: 220, overflow: 'auto' }}>{pendingApproval.details}</pre>
               <div className="approval-actions">
                 <button
                   type="button"

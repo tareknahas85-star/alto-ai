@@ -162,6 +162,7 @@ export function App(): ReactElement {
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(loadSavedPermMode)
   const [poolRefreshing, setPoolRefreshing] = useState(false)
   const [globalNote, setGlobalNote] = useState('')
+  const [restoredDraft, setRestoredDraft] = useState<{ seq: number; text: string; attachments?: AttachmentInput[] } | null>(null)
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId
@@ -249,27 +250,30 @@ export function App(): ReactElement {
       }
       if (ok && alive) {
         const [list, mcpList, projList, catGroups] = await Promise.all([
-          refreshSessions(),
-          harnessClient.listMcpServers().catch(() => []),
-          harnessClient.listProjects().catch(() => []),
+          refreshSessions().catch(() => [] as SessionMeta[]),
+          harnessClient.listMcpServers().catch(() => null),
+          harnessClient.listProjects().catch(() => null),
           loadCatalog(false)
         ])
         if (alive) {
-          setMcpServers(mcpList)
-          setProjects(projList)
-          if (catGroups.length > 0) setCatalog(catGroups)
-          const savedProj =
-            activeProjectId && activeProjectId !== '__general__'
-              ? projList.find((p) => p.id === activeProjectId)
-              : undefined
-          if (activeProjectId && activeProjectId !== '__general__' && !savedProj) {
-            setActiveProjectId(null)
-            try {
-              localStorage.removeItem(PROJECT_STORAGE_KEY)
-            } catch {
-              /* ignore */
+          if (mcpList !== null) setMcpServers(mcpList)
+          let savedProj: ProjectRecord | undefined
+          if (projList !== null) {
+            setProjects(projList)
+            savedProj =
+              activeProjectId && activeProjectId !== '__general__'
+                ? projList.find((p) => p.id === activeProjectId)
+                : undefined
+            if (activeProjectId && activeProjectId !== '__general__' && !savedProj) {
+              setActiveProjectId(null)
+              try {
+                localStorage.removeItem(PROJECT_STORAGE_KEY)
+              } catch {
+                /* ignore */
+              }
             }
           }
+          if (catGroups.length > 0) setCatalog(catGroups)
           if (activeProjectId === '__general__') {
             setWorkspace(null)
             const firstGeneral = list.find((s) => !s.cwd)
@@ -637,8 +641,10 @@ export function App(): ReactElement {
         permissionMode,
         mcpServerIds: activeMcpIds
       })
-    } catch {
-      /* turn/failed or turn/aborted is already persisted in JSONL */
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setGlobalNote(`تعذّر إرسال الرسالة: ${msg}`)
+      setRestoredDraft({ seq: Date.now(), text, attachments })
     } finally {
       unsub()
       patchRunState(runSid, () => EMPTY_RUN_STATE)
@@ -979,6 +985,7 @@ export function App(): ReactElement {
           onChangeEffort={changeEffort}
           onRefreshCatalog={() => void refreshCatalog()}
           onSend={(t, atts) => void sendMessage(t, atts)}
+          restoredDraft={restoredDraft}
           onUploadFile={uploadFileToSession}
           onInbox={sendInbox}
           onAbort={abortTurn}

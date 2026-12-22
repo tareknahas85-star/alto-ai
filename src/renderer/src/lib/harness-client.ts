@@ -158,8 +158,11 @@ class HarnessClient {
   }
 
   async listSessions(): Promise<SessionMeta[]> {
-    const { status, data } = await this.req<{ sessions?: SessionMeta[] }>('/v1/sessions')
-    return status === 200 && Array.isArray(data.sessions) ? data.sessions : []
+    const { status, data } = await this.req<{ sessions?: SessionMeta[]; error?: string }>('/v1/sessions')
+    if (status < 200 || status >= 300 || !Array.isArray(data.sessions)) {
+      throw new Error(data.error ?? `Failed to load sessions (HTTP ${status})`)
+    }
+    return data.sessions
   }
 
   async createSession(opts: { title?: string; cwd?: string } = {}): Promise<SessionMeta> {
@@ -324,16 +327,22 @@ class HarnessClient {
   }
 
   async listMcpServers(): Promise<McpServerStatus[]> {
-    const { status, data } = await this.req<{ servers?: McpServerStatus[] }>('/v1/mcp/servers')
-    return status === 200 && Array.isArray(data.servers) ? data.servers : []
+    const { status, data } = await this.req<{ servers?: McpServerStatus[]; error?: string }>('/v1/mcp/servers')
+    if (status < 200 || status >= 300 || !Array.isArray(data.servers)) {
+      throw new Error(data.error ?? `Failed to load MCP servers (HTTP ${status})`)
+    }
+    return data.servers
   }
 
-  async saveMcpServers(servers: McpServerInput[]): Promise<McpServerStatus[]> {
-    const { status, data } = await this.req<{ servers?: McpServerStatus[] }>('/v1/mcp/servers', {
+  async saveMcpServers(servers: McpServerInput[], confirmEmpty: boolean = false): Promise<McpServerStatus[]> {
+    const { status, data } = await this.req<{ servers?: McpServerStatus[]; error?: string }>('/v1/mcp/servers', {
       method: 'POST',
-      body: JSON.stringify({ servers })
+      body: JSON.stringify({ servers, ...(confirmEmpty ? { confirmEmpty: true } : {}) })
     })
-    return status === 200 && Array.isArray(data.servers) ? data.servers : []
+    if (status < 200 || status >= 300 || !Array.isArray(data.servers)) {
+      throw new Error(data.error ?? `Failed to save MCP servers (HTTP ${status})`)
+    }
+    return data.servers
   }
 
   async connectMcpServer(id: string): Promise<McpServerStatus | null> {
@@ -353,8 +362,11 @@ class HarnessClient {
   }
 
   async listConnectors(): Promise<ConnectorStatus[]> {
-    const { status, data } = await this.req<{ connectors?: ConnectorStatus[] }>('/v1/connectors')
-    return status === 200 && Array.isArray(data.connectors) ? data.connectors : []
+    const { status, data } = await this.req<{ connectors?: ConnectorStatus[]; error?: string }>('/v1/connectors')
+    if (status < 200 || status >= 300 || !Array.isArray(data.connectors)) {
+      throw new Error(data.error ?? `Failed to load connectors (HTTP ${status})`)
+    }
+    return data.connectors
   }
 
   async configureConnector(
@@ -417,8 +429,11 @@ class HarnessClient {
 
   async listSkills(cwd?: string): Promise<SkillSummary[]> {
     const qs = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
-    const { status, data } = await this.req<{ skills?: SkillSummary[] }>(`/v1/skills${qs}`)
-    return status === 200 && Array.isArray(data.skills) ? data.skills : []
+    const { status, data } = await this.req<{ skills?: SkillSummary[]; error?: string }>(`/v1/skills${qs}`)
+    if (status < 200 || status >= 300 || !Array.isArray(data.skills)) {
+      throw new Error(data.error ?? `Failed to load skills (HTTP ${status})`)
+    }
+    return data.skills
   }
 
   async getSkill(id: string, cwd?: string): Promise<SkillDetail | null> {
@@ -576,8 +591,11 @@ class HarnessClient {
   }
 
   async listProjects(): Promise<ProjectRecord[]> {
-    const { status, data } = await this.req<{ projects?: ProjectRecord[] }>('/v1/projects')
-    return status === 200 && Array.isArray(data.projects) ? data.projects : []
+    const { status, data } = await this.req<{ projects?: ProjectRecord[]; error?: string }>('/v1/projects')
+    if (status < 200 || status >= 300 || !Array.isArray(data.projects)) {
+      throw new Error(data.error ?? `Failed to load projects (HTTP ${status})`)
+    }
+    return data.projects
   }
 
   async addProject(folderPath: string, name?: string): Promise<{ project?: ProjectRecord; projects: ProjectRecord[] }> {

@@ -135,6 +135,7 @@ export interface LlmCompletionRequest {
   maxTokens?: number
   cwd?: string
   effort?: EffortLevel
+  permissionMode?: 'smart' | 'strict' | 'auto'
   onDelta?: (delta: string) => void
 }
 

@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import type { Dirent } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { buildChildEnv } from './child-env'
 import { readVerifiedSpill, writeAtomicVerified } from './spill'
 import type { ToolRegistry } from './tools'
 
@@ -358,14 +359,17 @@ export function registerCoreTools(registry: ToolRegistry): void {
 
       return new Promise<string>((resolve, reject) => {
         const isWin = process.platform === 'win32'
+        const safeEnv = buildChildEnv()
         const child = isWin
           ? spawn(resolveWindowsShell(), ['-NoProfile', '-NonInteractive', '-Command', command], {
               cwd,
+              env: safeEnv,
               windowsHide: true,
               stdio: ['ignore', 'pipe', 'pipe']
             })
           : spawn('/bin/sh', ['-c', command], {
               cwd,
+              env: safeEnv,
               detached: true,
               stdio: ['ignore', 'pipe', 'pipe']
             })

@@ -321,7 +321,8 @@ export function McpModal({
     setSaving(true)
     setNote('')
     try {
-      const saved = await harnessClient.saveMcpServers(buildMergedInputs(servers))
+      const merged = buildMergedInputs(servers)
+      const saved = await harnessClient.saveMcpServers(merged, merged.length === 0)
       syncServerLists(saved)
       setNote('تم حفظ خوادم MCP المخصصة (مع الإبقاء على الموصلات الجاهزة).')
     } catch (err) {

@@ -623,7 +623,20 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                     )}
                     {!p.preset.startsWith('cli_') && (
                       <div className="field">
-                        <label>API Key {p.hasKey ? `(محفوظ: ${p.keyHint})` : ''}</label>
+                        <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <span>API Key {p.hasKey ? `(${p.keyHint})` : ''}</span>
+                          {p.hasKey && (
+                            <button
+                              type="button"
+                              className="btn-icon"
+                              style={{ fontSize: 10.5, color: 'var(--danger)', padding: '0 4px' }}
+                              title={lang === 'en' ? 'Clear saved key' : 'مسح المفتاح المحفوظ'}
+                              onClick={() => update(p.id, { apiKey: '', clearKey: true, hasKey: false, keyHint: '' })}
+                            >
+                              {lang === 'en' ? 'Clear Key' : 'مسح المفتاح'}
+                            </button>
+                          )}
+                        </label>
                         <input
                           className="ltr"
                           type="password"

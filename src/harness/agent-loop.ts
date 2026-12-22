@@ -166,8 +166,26 @@ export function sanitizeModelText(raw: string): string {
   return text.trim()
 }
 
-function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string): LoopMessage[] {
+function extractUrlsFromText(text: string): string[] {
+  const matches = text.match(/https?:\/\/[^\s"'`<>)\]]+/gi) ?? []
+  const out: string[] = []
+  for (const raw of matches) {
+    try {
+      const u = new URL(raw.replace(/[.,;:!?؟،]+$/, ''))
+      out.push(`${u.protocol}//${u.host}${u.pathname}`.toLowerCase().replace(/\/+$/, ''))
+    } catch {
+      /* ignore malformed URL */
+    }
+  }
+  return out
+}
+
+function rebuildMessagesFromEvents(
+  events: SessionEvent[],
+  systemPrompt: string
+): { messages: LoopMessage[]; msgSeqs: Array<number | null> } {
   const messages: LoopMessage[] = [{ role: 'system', content: systemPrompt }]
+  const msgSeqs: Array<number | null> = [null]
   let startIdx = 0
   let checkpointSummary: string | undefined
   for (let i = events.length - 1; i >= 0; i--) {
@@ -181,6 +199,7 @@ function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string)
   }
   if (checkpointSummary) {
     messages.push({ role: 'user', content: `[CONTEXT COMPACTION CHECKPOINT]\n${checkpointSummary}` })
+    msgSeqs.push(null)
   }
   for (let i = startIdx; i < events.length; i++) {
     const ev = events[i]
@@ -190,6 +209,7 @@ function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string)
         content: ev.text,
         ...(ev.attachments?.length ? { attachments: ev.attachments } : {})
       })
+      msgSeqs.push(ev.seq)
     } else if (ev.type === 'assistant/message') {
       if (ev.text && ev.text.startsWith('📋 خطة التنفيذ (')) continue
       messages.push({
@@ -198,11 +218,13 @@ function rebuildMessagesFromEvents(events: SessionEvent[], systemPrompt: string)
         ...(ev.reasoning ? { reasoning: ev.reasoning } : {}),
         ...(ev.toolCalls?.length ? { toolCalls: ev.toolCalls } : {})
       })
+      msgSeqs.push(ev.seq)
     } else if (ev.type === 'tool/result') {
       messages.push({ role: 'tool', toolCallId: ev.callId, name: ev.name, content: ev.content })
+      msgSeqs.push(ev.seq)
     }
   }
-  return messages
+  return { messages, msgSeqs }
 }
 
 export class AgentLoop {
@@ -347,7 +369,11 @@ export class AgentLoop {
       const explicitSkillSlugs = this.skills?.extractExplicitSkillSlugs(opts.userText, effectiveCwd) ?? []
       const skillsBlock = this.skills?.buildPromptBlock(effectiveCwd, explicitSkillSlugs) ?? ''
       const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
-      let messages = rebuildMessagesFromEvents(events, systemPrompt)
+      const rebuilt = rebuildMessagesFromEvents(events, systemPrompt)
+      let messages = rebuilt.messages
+      let msgSeqs = rebuilt.msgSeqs
+      const allowedUrls = new Set<string>(extractUrlsFromText(opts.userText))
+      const permMode: PermissionMode = opts.permissionMode ?? 'smart'
       const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 26), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)
       const workingCandidates = [...opts.candidates]
@@ -418,8 +444,10 @@ export class AgentLoop {
         if (controller.signal.aborted) throw new HarnessError('ABORTED', 'Turn aborted', { retryable: false })
 
         for (const text of this.drainInbox(sessionId)) {
-          this.sessions.append(sessionId, { type: 'user/message', id: randomUUID(), text, source: 'inbox' })
+          const inboxEv = this.sessions.append(sessionId, { type: 'user/message', id: randomUUID(), text, source: 'inbox' })
           messages.push({ role: 'user', content: text })
+          msgSeqs.push(inboxEv.seq)
+          for (const u of extractUrlsFromText(text)) allowedUrls.add(u)
           this.emit(sessionId, { type: 'inbox/claimed', text })
         }
 
@@ -428,16 +456,23 @@ export class AgentLoop {
           keepRecentChars: this.keepRecentChars
         })
         if (compacted.compacted && compacted.summary) {
+          const cutIdx = compacted.cutIndex ?? messages.length
           const allEvents = this.sessions.readEvents(sessionId).events
           const lastSeq = allEvents[allEvents.length - 1]?.seq ?? 1
+          const keptSeq = msgSeqs.slice(cutIdx).find((s): s is number => typeof s === 'number')
+          const effectiveKeptFromSeq = keptSeq ?? lastSeq + 1
+          const effectiveReplacedUpTo = keptSeq ? Math.max(0, keptSeq - 1) : lastSeq
           this.sessions.append(sessionId, {
             type: 'compaction/checkpoint',
             summary: compacted.summary,
-            replacedUpToSeq: lastSeq,
-            keptFromSeq: lastSeq + 1
+            replacedUpToSeq: effectiveReplacedUpTo,
+            keptFromSeq: effectiveKeptFromSeq
           })
+          let sysEnd = 0
+          while (sysEnd < messages.length && messages[sysEnd].role === 'system') sysEnd += 1
+          msgSeqs = [...msgSeqs.slice(0, sysEnd), null, ...msgSeqs.slice(cutIdx)]
           messages = compacted.messages
-          this.emit(sessionId, { type: 'compaction/applied', summary: compacted.summary, keptFromSeq: lastSeq + 1 })
+          this.emit(sessionId, { type: 'compaction/applied', summary: compacted.summary, keptFromSeq: effectiveKeptFromSeq })
         }
 
         steps = step
@@ -450,6 +485,7 @@ export class AgentLoop {
             maxTokens: resolvedMaxTokens,
             cwd: effectiveCwd,
             effort: opts.effort,
+            permissionMode: permMode,
             onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta })
           },
           {
@@ -471,7 +507,7 @@ export class AgentLoop {
         const cleanText = sanitizeModelText(response.text)
         finalText = cleanText
 
-        this.sessions.append(sessionId, {
+        const assistantEv = this.sessions.append(sessionId, {
           type: 'assistant/message',
           turnId,
           text: cleanText,
@@ -488,6 +524,7 @@ export class AgentLoop {
           ...(response.reasoning ? { reasoning: response.reasoning } : {}),
           ...(response.toolCalls.length > 0 ? { toolCalls: response.toolCalls } : {})
         })
+        msgSeqs.push(assistantEv.seq)
 
         if (response.toolCalls.length === 0) {
           this.lastWinnerBySession.set(sessionId, `${lastProvider}:${lastModel}`)
@@ -549,7 +586,6 @@ export class AgentLoop {
             /* let ToolRegistry handle invalid JSON cleanly */
           }
 
-          const permMode: PermissionMode = opts.permissionMode ?? 'auto'
           let permOutcome: 'allow' | 'deny' = 'allow'
           if (permMode !== 'auto') {
             permOutcome = await this.permissions.checkAndAwait({
@@ -559,6 +595,7 @@ export class AgentLoop {
               callId: call.id,
               toolName: call.name,
               parsedArgs,
+              allowedUrls,
               signal: controller.signal,
               onRequest: (ev) => this.emit(sessionId, ev),
               onResolved: (ev) => this.emit(sessionId, ev)
@@ -606,7 +643,7 @@ export class AgentLoop {
             }
           }
 
-          this.sessions.append(sessionId, {
+          const toolResultEv = this.sessions.append(sessionId, {
             type: 'tool/result',
             turnId,
             callId: call.id,
@@ -618,6 +655,9 @@ export class AgentLoop {
             sha256: result.sha256,
             durationMs: result.durationMs
           })
+          if (call.name === 'web_search' && !result.isError) {
+            for (const u of extractUrlsFromText(result.content)) allowedUrls.add(u)
+          }
           this.emit(sessionId, {
             type: 'tool/end',
             turnId,
@@ -631,6 +671,7 @@ export class AgentLoop {
           })
 
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result.content })
+          msgSeqs.push(toolResultEv.seq)
 
           if (result.isError) {
             const sig = errorSignature(call.name, result.content)

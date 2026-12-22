@@ -71,7 +71,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     tagline: 'Gmail · Drive · Calendar · Docs · Sheets (OAuth رسمي)',
     category: 'workspace',
     command: 'uvx',
-    args: ['workspace-mcp', '--single-user', '--tool-tier', 'core', '--tools', 'gmail', 'drive', 'calendar', 'docs', 'sheets'],
+    args: ['workspace-mcp==1.5.2', '--single-user', '--tool-tier', 'core', '--tools', 'gmail', 'drive', 'calendar', 'docs', 'sheets'],
     runtimeBinary: 'uvx',
     runtimeInstallHint: 'ثبّت أداة uv من https://docs.astral.sh/uv/ لتفعيل أمر uvx.',
     setupUrl: 'https://console.cloud.google.com/apis/credentials',
@@ -121,11 +121,11 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     tagline: 'المستودعات · Issues · Pull Requests · البحث في الكود',
     category: 'dev',
     command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-github'],
+    args: ['-y', '@modelcontextprotocol/server-github@2025.4.8'],
     runtimeBinary: 'npx',
     runtimeInstallHint: 'ثبّت Node.js LTS من https://nodejs.org/ لتفعيل أمر npx.',
-    setupUrl: 'https://github.com/settings/tokens/new?description=Alto+Clean&scopes=repo,read:user',
-    setupUrlLabel: 'إنشاء GitHub Token (PAT)',
+    setupUrl: 'https://github.com/settings/personal-access-tokens/new',
+    setupUrlLabel: 'إنشاء Fine-Grained PAT (مستودعات محددة)',
     supportsGhCliImport: true,
     fields: [
       {
@@ -150,7 +150,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
       'create_or_update_file',
       'push_files'
     ],
-    notes: 'أدخل Personal Access Token (PAT) أو استورد جلستك المسجّلة في GitHub CLI (gh) بنقرة واحدة.'
+    notes: 'استخدم Fine-Grained PAT بصلاحيات محدودة للمستودعات التي تختارها فقط، أو استورد جلستك من GitHub CLI (gh).'
   },
   {
     id: 'connector_playwright',
@@ -158,7 +158,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     tagline: 'فتح مواقع تفاعلية · النقر والملء · التقاط Screenshots',
     category: 'browser',
     command: 'npx',
-    args: ['-y', '@playwright/mcp@latest'],
+    args: ['-y', '@playwright/mcp@0.0.68'],
     runtimeBinary: 'npx',
     runtimeInstallHint: 'ثبّت Node.js LTS من https://nodejs.org/ لتفعيل أمر npx.',
     fields: [],
