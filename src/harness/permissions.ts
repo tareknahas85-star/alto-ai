@@ -32,7 +32,9 @@ const READ_ONLY_TOOLS = new Set([
   'skill_read',
   'doc_read',
   'job_logs',
-  'job_list'
+  'job_list',
+  'desktop_list_windows',
+  'desktop_snapshot'
 ])
 
 // Strict allowlist of verified read-only MCP tool names across built-in connectors only.
@@ -226,6 +228,21 @@ export class PermissionGate {
         risk: 'medium',
         summary: `إنشاء/تعديل ملف (${toolName})`,
         details: targetPath
+      }
+    }
+
+    if (
+      toolName === 'app_open' ||
+      toolName === 'desktop_act' ||
+      toolName === 'publish_project' ||
+      toolName === 'mcp__connector_playwright__browser_run_code_unsafe' ||
+      toolName === 'mcp__connector_playwright__browser_evaluate'
+    ) {
+      return {
+        needed: true,
+        risk: 'high',
+        summary: `عملية حساسة تحتاج موافقتك (${toolName})`,
+        details: JSON.stringify(parsedArgs, null, 2)
       }
     }
 

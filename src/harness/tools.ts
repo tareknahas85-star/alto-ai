@@ -93,13 +93,20 @@ export interface ToolExecutionContext {
   cwd?: string
 }
 
+export type StructuredToolOutput = {
+  content: string
+  isError?: boolean
+  exitCode?: number
+  errorCode?: ToolErrorCode
+}
+
 export interface ToolDefinition {
   name: string
   description: string
   category: 'core' | 'fs' | 'shell' | 'web' | 'mcp'
   parameters: ToolParameterSchema
   timeoutMs?: number
-  execute: (args: Record<string, unknown>, ctx: ToolExecutionContext) => Promise<string>
+  execute: (args: Record<string, unknown>, ctx: ToolExecutionContext) => Promise<string | StructuredToolOutput>
 }
 
 export type ToolErrorCode =
@@ -114,6 +121,7 @@ export type ToolErrorCode =
 export interface ToolExecutionResult {
   content: string
   isError: boolean
+  exitCode?: number
   errorCode?: ToolErrorCode
   spilledPath?: string
   sha256?: string
@@ -282,9 +290,19 @@ export class ToolRegistry {
         }
       }
 
-      const baseOutput = typeof outcome.text === 'string' ? outcome.text : String(outcome.text ?? '')
+      const rawOutcome = outcome.text
+      const isStructured =
+        rawOutcome !== null && typeof rawOutcome === 'object' && 'content' in rawOutcome
+      const baseOutput = isStructured
+        ? String((rawOutcome as StructuredToolOutput).content ?? '')
+        : typeof rawOutcome === 'string'
+          ? rawOutcome
+          : String(rawOutcome ?? '')
+      const structErr = isStructured ? Boolean((rawOutcome as StructuredToolOutput).isError) : false
+      const structExitCode = isStructured ? (rawOutcome as StructuredToolOutput).exitCode : undefined
+      const structErrCode = isStructured ? (rawOutcome as StructuredToolOutput).errorCode : undefined
       const rawOutput =
-        UNTRUSTED_TOOL_NAMES.has(def.name) || def.name.startsWith('mcp__')
+        !structErr && (UNTRUSTED_TOOL_NAMES.has(def.name) || def.name.startsWith('mcp__'))
           ? fenceUntrusted(def.name, baseOutput)
           : baseOutput
       if (opts.spillDir) {
@@ -296,14 +314,22 @@ export class ToolRegistry {
         })
         return {
           content: spilled.text,
-          isError: false,
+          isError: structErr,
+          ...(structExitCode !== undefined ? { exitCode: structExitCode } : {}),
+          ...(structErrCode ? { errorCode: structErrCode } : structErr ? { errorCode: 'TOOL_ERROR' as const } : {}),
           spilledPath: spilled.spilledPath,
           sha256: spilled.sha256,
           durationMs: Date.now() - started
         }
       }
 
-      return { content: rawOutput, isError: false, durationMs: Date.now() - started }
+      return {
+        content: rawOutput,
+        isError: structErr,
+        ...(structExitCode !== undefined ? { exitCode: structExitCode } : {}),
+        ...(structErrCode ? { errorCode: structErrCode } : structErr ? { errorCode: 'TOOL_ERROR' as const } : {}),
+        durationMs: Date.now() - started
+      }
     } catch (err) {
       const code: ToolErrorCode = timedOut
         ? 'TOOL_TIMEOUT'

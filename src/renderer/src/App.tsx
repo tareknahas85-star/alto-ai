@@ -1,22 +1,28 @@
-import { Download, FolderPlus, Plug, RefreshCw, X } from 'lucide-react'
+import { Download, FolderPlus, ListChecks, Plug, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ChatView, type LiveToolCard } from './components/ChatView'
+import { DesignOptionsCard } from './components/DesignOptionsCard'
 import { McpModal } from './components/McpModal'
 import { MemoryModal } from './components/MemoryModal'
+import { OwnerAskCard } from './components/OwnerAskCard'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { SkillsModal } from './components/SkillsModal'
+import { StepsPanel } from './components/StepsPanel'
 import { harnessClient } from './lib/harness-client'
 import { applyDocumentLang, getUiStrings, loadSavedLang, saveLang, type UiLang } from './lib/i18n'
 import type {
   ApprovalDecision,
   AttachmentInput,
+  DesignOption,
   EffortLevel,
   McpServerStatus,
   ModelCatalogGroup,
   ModelTarget,
+  OrchestratorStateResponse,
   PendingApproval,
   PermissionMode,
+  ProjectNotebook,
   ProjectRecord,
   PublicProviderState,
   RoutingMode,
@@ -163,6 +169,10 @@ export function App(): ReactElement {
   const [poolRefreshing, setPoolRefreshing] = useState(false)
   const [globalNote, setGlobalNote] = useState('')
   const [restoredDraft, setRestoredDraft] = useState<{ seq: number; text: string; attachments?: AttachmentInput[] } | null>(null)
+  const [stepsOpen, setStepsOpen] = useState(false)
+  const [notebook, setNotebook] = useState<ProjectNotebook | null>(null)
+  const [designOptions, setDesignOptions] = useState<DesignOption[]>([])
+  const [orchAsk, setOrchAsk] = useState<Extract<OrchestratorStateResponse['pick'], { kind: 'ask_owner' }> | null>(null)
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId
@@ -943,6 +953,20 @@ export function App(): ReactElement {
             <button className="btn btn-sm" onClick={() => void restartHarness()} title={ui.restartHarness}>
               <RefreshCw size={12} />
             </button>
+            <button
+              className={`btn btn-sm ${stepsOpen ? 'btn-primary' : ''}`}
+              onClick={() => {
+                const next = !stepsOpen
+                setStepsOpen(next)
+                if (next && displayWorkspace) {
+                  void harnessClient.getProjectNotebook(displayWorkspace).then(setNotebook).catch(() => {})
+                }
+              }}
+              title={ui.stepsPanelTitle}
+            >
+              <ListChecks size={12} />
+              <span style={{ fontSize: 11.5 }}>{ui.stepsPanelToggle}</span>
+            </button>
             {activeSession && activeEvents.length > 0 && (
               <button
                 className="btn btn-sm"
@@ -1001,6 +1025,38 @@ export function App(): ReactElement {
           </div>
         </header>
 
+        {orchAsk && (
+          <OwnerAskCard
+            resetsAt={orchAsk.resetsAt}
+            hasFreeOption={Boolean(orchAsk.freeOption)}
+            lang={lang}
+            onWait={() => setOrchAsk(null)}
+            onUseFree={() => setOrchAsk(null)}
+            onStop={() => setOrchAsk(null)}
+          />
+        )}
+
+        {designOptions.length > 0 && displayWorkspace && (
+          <DesignOptionsCard
+            options={designOptions}
+            lang={lang}
+            onPick={(idx, dest) => {
+              void harnessClient
+                .chooseDesignOption(displayWorkspace, idx, dest)
+                .then((res) => {
+                  setDesignOptions([])
+                  setGlobalNote(ui.designChosenNote(res.chosen.name))
+                  return harnessClient.getProjectNotebook(displayWorkspace)
+                })
+                .then((nb) => {
+                  if (nb) setNotebook(nb)
+                })
+                .catch(() => {})
+            }}
+            onSkip={() => setDesignOptions([])}
+          />
+        )}
+
         <ChatView
           sessionId={activeSessionId}
           events={activeEvents}
@@ -1037,6 +1093,16 @@ export function App(): ReactElement {
           onNewSession={() => void createNewSession()}
         />
       </main>
+
+      {stepsOpen && (
+        <StepsPanel
+          cwd={displayWorkspace}
+          notebook={notebook}
+          lang={lang}
+          onNotebookChange={setNotebook}
+          onClose={() => setStepsOpen(false)}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsModal

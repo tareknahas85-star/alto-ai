@@ -2394,7 +2394,7 @@ test('v1.1.0: parseSkillMarkdown & SkillStore CRUD, atomic state persistence, an
     const store = new SkillStore(skillsRoot, statePath)
     // Starter skills exist & are disabled by default
     const listNoCwd = store.listForContext()
-    assert.equal(listNoCwd.filter((s) => s.scope === 'builtin').length, 7)
+    assert.equal(listNoCwd.filter((s) => s.scope === 'builtin').length, 10)
     assert.equal(listNoCwd.every((s) => !s.enabled), true)
 
     // Strict project isolation

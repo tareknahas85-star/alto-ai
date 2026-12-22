@@ -147,6 +147,8 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
       'get_file_contents',
       'search_code',
       'list_commits',
+      'create_repository',
+      'create_branch',
       'create_or_update_file',
       'push_files'
     ],
@@ -173,10 +175,9 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
       'browser_select_option',
       'browser_tabs',
       'browser_navigate_back',
-      'browser_evaluate',
       'browser_close'
     ],
-    notes: 'لا يحتاج أي مفتاح API — جاهز بنقرة واحدة، ويحفظ Screenshots تلقائياً داخل .alto-screenshots في مجلد العمل.'
+    notes: 'لا يحتاج أي مفتاح API — جاهز بنقرة واحدة، ويحفظ Screenshots تلقائياً داخل .alto-screenshots في مجلد العمل. تم تعطيل browser_evaluate وحجب browser_run_code_unsafe لحماية الأمان.'
   }
 ]
 

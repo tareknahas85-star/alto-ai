@@ -58,6 +58,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
       enabled: p.enabled,
       autoPool: Boolean(p.autoPool),
       role: p.role ?? 'auto',
+      ...(p.costTier ? { costTier: p.costTier } : {}),
       systemRole: p.systemRole,
       streaming: p.streaming,
       nativeTools: p.nativeTools,
@@ -506,8 +507,24 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                         onChange={(e) => update(p.id, { model: e.target.value })}
                       />
                         {p.preset === 'gemini' && (
-                          <div style={{ fontSize: 11, color: 'var(--teal)', lineHeight: 1.45, marginTop: 2 }}>
-                            {s.geminiApiCardNote}
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 }}>
+                            <div style={{ fontSize: 11, color: 'var(--teal)', lineHeight: 1.45 }}>
+                              {s.geminiApiCardNote}
+                            </div>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                              <span style={{ color: 'var(--muted)' }}>{s.costTierLabel}:</span>
+                              <select
+                                className="model-select"
+                                style={{ width: 'auto', padding: '2px 8px', fontSize: 11 }}
+                                value={p.costTier ?? 'free'}
+                                onChange={(e) =>
+                                  update(p.id, { costTier: e.target.value as 'free' | 'paid_key' })
+                                }
+                              >
+                                <option value="free">{s.costTierFree}</option>
+                                <option value="paid_key">{s.costTierPaid}</option>
+                              </select>
+                            </label>
                           </div>
                         )}
                         {fetchedModels[p.id] && fetchedModels[p.id].entries.length > 0 && (() => {

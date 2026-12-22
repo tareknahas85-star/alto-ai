@@ -75,6 +75,7 @@ export interface AttachmentInput {
 }
 
 export type ProviderRole = 'auto' | 'fast' | 'coding' | 'planning'
+export type ModelCostTier = 'free' | 'account' | 'paid_key'
 export type RoutingMode = 'auto' | 'manual' | 'plan_execute'
 export type PermissionMode = 'smart' | 'strict' | 'auto'
 export type ApprovalDecision = 'allow_once' | 'allow_session' | 'deny'
@@ -98,6 +99,7 @@ export interface PublicProviderProfile {
   enabled: boolean
   autoPool?: boolean
   role?: ProviderRole
+  costTier?: ModelCostTier
   systemRole?: boolean
   streaming?: boolean
   nativeTools?: boolean
@@ -114,6 +116,7 @@ export interface SaveProfileInput {
   enabled: boolean
   autoPool?: boolean
   role?: ProviderRole
+  costTier?: ModelCostTier
   apiKey?: string
   clearKey?: boolean
   systemRole?: boolean
@@ -505,4 +508,76 @@ export const PRESET_META: Record<
     needsKey: false,
     placeholder: 'غير مطلوب — يستخدم حسابك الرسمي'
   }
+}
+
+export type NotebookStepStatus = 'todo' | 'running' | 'interrupted' | 'failed' | 'verified' | 'blocked'
+export type StepGrade = 1 | 2 | 3 | 4
+
+export interface NotebookStepAttempt {
+  model: string
+  account: string
+  result: 'pass' | 'fail' | 'interrupted'
+  why?: string
+  evidence?: string
+  at: string
+  cost?: ModelCostTier
+}
+
+export interface NotebookStep {
+  id: string
+  title: string
+  kind: 'code' | 'ui' | 'doc' | 'image' | 'audio' | 'video' | 'research' | 'text'
+  grade: StepGrade
+  status: NotebookStepStatus
+  files: string[]
+  skill?: string
+  checks: Array<{ type: string; run?: string; path?: string; expect?: string }>
+  attempts: NotebookStepAttempt[]
+}
+
+export interface ProjectNotebook {
+  version: 1
+  project: { name: string; goal: string; confidential: boolean }
+  decisions: Array<{ at: string; text: string; by: 'owner' | 'orchestrator' | 'system' }>
+  stage: string
+  orchestrator: { model: string; since: string; freeApproved: boolean }
+  steps: NotebookStep[]
+  stoppedAt?: { step: string; reason: string; doneSoFar: string; next: string }
+  lessons: string[]
+}
+
+export interface DesignOption {
+  index: 1 | 2 | 3
+  name: string
+  tagline: string
+  htmlPath: string
+  screenshotPath?: string
+  palette: string[]
+  layoutNotes: string
+}
+
+export interface OrchestratorStateResponse {
+  pick:
+    | { kind: 'use'; card: { key: string; provider: string; modelId: string; cost: ModelCostTier } }
+    | { kind: 'ask_owner'; resetsAt?: number; freeOption?: { key: string; provider: string; modelId: string } }
+  cardsCount: number
+  activeQuotas: Array<{ key: string; accountId: string; modelId?: string; kind: string; resetsAt: number; reason: string }>
+}
+
+export interface PublishPreview {
+  ok: boolean
+  visibility: 'private'
+  repoName: string
+  fileCount: number
+  secretFindings: Array<{ file: string; line: number; label: string }>
+  willIgnore: string[]
+}
+
+export interface PublishResult {
+  ok: boolean
+  blocked?: boolean
+  reason?: string
+  repoUrl?: string
+  visibility: 'private' | 'public'
+  secretFindings: Array<{ file: string; line: number; label: string }>
 }

@@ -1,0 +1,177 @@
+import type { ModelCard } from './model-registry'
+import type { QuotaLedger } from './quota-ledger'
+
+export type StepGrade = 1 | 2 | 3 | 4
+
+export interface OrchestratorSettings {
+  minOrchestratorContext: number
+  orchestratorOrder: string[]
+  confidential?: boolean
+}
+
+export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
+  minOrchestratorContext: 200_000,
+  orchestratorOrder: ['claude', 'gemini', 'openai'],
+  confidential: false
+}
+
+export type OrchestratorPick =
+  | { kind: 'use'; card: ModelCard }
+  | { kind: 'ask_owner'; resetsAt?: number; freeOption?: ModelCard }
+
+export function isCardExpired(card: Pick<ModelCard, 'expiresAt'>, now: number = Date.now()): boolean {
+  if (!card.expiresAt) return false
+  const ts = Date.parse(card.expiresAt)
+  return Number.isFinite(ts) && ts <= now
+}
+
+function rankStrength(a: ModelCard, b: ModelCard, intent: 'orchestrator' | 'coding' | 'general' = 'orchestrator'): number {
+  // Latest Opus always leads for Claude orchestrators
+  if (intent === 'orchestrator') {
+    const aOpus = a.provider === 'claude' && /opus/i.test(a.modelId) ? 1 : 0
+    const bOpus = b.provider === 'claude' && /opus/i.test(b.modelId) ? 1 : 0
+    if (aOpus !== bOpus) return bOpus - aOpus
+  }
+
+  const primaryA =
+    intent === 'coding' ? a.scores.coding : a.scores.intelligence
+  const primaryB =
+    intent === 'coding' ? b.scores.coding : b.scores.intelligence
+  if ((primaryA ?? -1) !== (primaryB ?? -1)) return (primaryB ?? -1) - (primaryA ?? -1)
+
+  const secondaryA = a.scores.agentic ?? -1
+  const secondaryB = b.scores.agentic ?? -1
+  if (secondaryA !== secondaryB) return secondaryB - secondaryA
+
+  const examA = a.exam?.passed ? a.exam.score : -1
+  const examB = b.exam?.passed ? b.exam.score : -1
+  if (examA !== examB) return examB - examA
+
+  const relA = a.releasedAt ? Date.parse(a.releasedAt) : 0
+  const relB = b.releasedAt ? Date.parse(b.releasedAt) : 0
+  if (relA !== relB) return relB - relA
+
+  // Slight tie-breaker for known high-tier reasoning models
+  const tierHint = (m: ModelCard): number => {
+    const id = m.modelId.toLowerCase()
+    if (/opus/.test(id)) return 5
+    if (/sonnet|pro|gpt-5/.test(id)) return 4
+    if (/flash|gpt-4\.1/.test(id)) return 3
+    if (/haiku|mini/.test(id)) return 2
+    return 1
+  }
+  return tierHint(b) - tierHint(a)
+}
+
+function strongest(cards: ModelCard[], intent: 'orchestrator' | 'coding' | 'general' = 'orchestrator'): ModelCard | undefined {
+  if (cards.length === 0) return undefined
+  return [...cards].sort((a, b) => rankStrength(a, b, intent))[0]
+}
+
+export function pickOrchestrator(
+  cards: ModelCard[],
+  quota: QuotaLedger,
+  settings: OrchestratorSettings = DEFAULT_ORCHESTRATOR_SETTINGS,
+  now: number = Date.now()
+): OrchestratorPick {
+  const able = cards.filter((c) => {
+    if (c.tools !== 'yes' || c.structured !== 'yes') return false
+    if (!c.input.includes('image')) return false
+    if ((c.contextTokens ?? 0) < settings.minOrchestratorContext) return false
+    if (c.exam !== undefined && !c.exam.passed) return false
+    if (isCardExpired(c, now)) return false
+    if (!quota.isOpen(c, now)) return false
+    if (settings.confidential && (!c.confidentialOk || c.cost === 'free')) return false
+    return true
+  })
+
+  for (const provider of settings.orchestratorOrder) {
+    const paidForProvider = able.filter((c) => c.cost !== 'free' && c.provider === provider)
+    const best = strongest(paidForProvider, 'orchestrator')
+    if (best) return { kind: 'use', card: best }
+  }
+
+  // Fallback to any other open paid/account orchestrator before asking owner
+  const anyOtherPaid = able.filter(
+    (c) => c.cost !== 'free' && !settings.orchestratorOrder.includes(c.provider)
+  )
+  const bestOtherPaid = strongest(anyOtherPaid, 'orchestrator')
+  if (bestOtherPaid) return { kind: 'use', card: bestOtherPaid }
+
+  // NEVER silently fall back to free — always ask the owner!
+  return {
+    kind: 'ask_owner',
+    resetsAt: quota.nextPaidReset(cards, now),
+    freeOption: settings.confidential ? undefined : strongest(able.filter((c) => c.cost === 'free'), 'orchestrator')
+  }
+}
+
+export function pickStepExecutor(opts: {
+  grade: StepGrade
+  kind: string
+  cards: ModelCard[]
+  quota: QuotaLedger
+  confidential?: boolean
+  excludeProviders?: string[]
+  excludeKeys?: string[]
+  minGrade?: StepGrade
+  now?: number
+}): ModelCard | undefined {
+  const now = opts.now ?? Date.now()
+  const effectiveGrade = Math.max(opts.grade, opts.minGrade ?? 1) as StepGrade
+  const excludedProviders = new Set((opts.excludeProviders ?? []).map((p) => p.toLowerCase()))
+  const excludedKeys = new Set(opts.excludeKeys ?? [])
+
+  const open = opts.cards.filter((c) => {
+    if (isCardExpired(c, now)) return false
+    if (!opts.quota.isOpen(c, now)) return false
+    if (excludedProviders.has(c.provider.toLowerCase())) return false
+    if (excludedKeys.has(c.key)) return false
+    if (opts.confidential && (!c.confidentialOk || c.cost === 'free')) return false
+    if (opts.kind === 'code' || opts.kind === 'ui') {
+      if (c.tools === 'no') return false
+    }
+    return true
+  })
+
+  const intent: 'orchestrator' | 'coding' | 'general' =
+    opts.kind === 'code' || opts.kind === 'ui' ? 'coding' : 'general'
+
+  const freeCards = open.filter((c) => c.cost === 'free')
+  const paidCards = open.filter((c) => c.cost !== 'free')
+
+  if (effectiveGrade <= 2) {
+    if (!opts.confidential && freeCards.length > 0) {
+      return strongest(freeCards, intent)
+    }
+    return strongest(paidCards, intent)
+  }
+
+  if (effectiveGrade === 3) {
+    return strongest(paidCards, intent)
+  }
+
+  // Grade 4: strictly orchestrator-capable paid models (never downgrade!)
+  const orchGrade = paidCards.filter(
+    (c) => c.tools === 'yes' && c.structured === 'yes' && (c.contextTokens ?? 0) >= 128_000
+  )
+  return strongest(orchGrade, 'orchestrator') ?? strongest(paidCards, 'orchestrator')
+}
+
+export function pickCrossVendorReviewer(
+  executorProvider: string,
+  cards: ModelCard[],
+  quota: QuotaLedger,
+  confidential: boolean = false,
+  now: number = Date.now()
+): ModelCard | undefined {
+  const execVendor = executorProvider.toLowerCase()
+  const candidates = cards.filter((c) => {
+    if (c.provider.toLowerCase() === execVendor) return false
+    if (isCardExpired(c, now)) return false
+    if (!quota.isOpen(c, now)) return false
+    if (confidential && (!c.confidentialOk || c.cost === 'free')) return false
+    return true
+  })
+  return strongest(candidates.filter((c) => c.cost !== 'free'), 'orchestrator') ?? strongest(candidates, 'orchestrator')
+}

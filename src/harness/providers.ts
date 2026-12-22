@@ -3,6 +3,7 @@ import { CliProviderAdapter, detectCliStatuses, type CliEngineKind } from './cli
 import type { LoopMessage, LoopToolCall } from './compaction'
 import { HarnessError, classifyError, type LlmErrorCode } from './errors'
 import { checkNetworkOnline } from './net-health'
+import type { QuotaLedger } from './quota-ledger'
 import { sleepAbortable, withRetry, type RetryPolicy } from './retry'
 import type { ToolDefinition } from './tools'
 
@@ -103,6 +104,7 @@ export function cliKindOfPreset(preset: ProviderPreset): CliEngineKind | null {
 }
 
 export type ProviderRole = 'auto' | 'fast' | 'coding' | 'planning'
+export type ModelCostTier = 'free' | 'account' | 'paid_key'
 
 export interface ConfiguredProviderProfile {
   id: string
@@ -114,6 +116,7 @@ export interface ConfiguredProviderProfile {
   enabled: boolean
   autoPool?: boolean
   role?: ProviderRole
+  costTier?: ModelCostTier
   systemRole?: boolean
   streaming?: boolean
   nativeTools?: boolean
@@ -629,6 +632,7 @@ export interface ProviderRouterOptions {
   maxChainLength?: number
   maxRateLimitWaitMs?: number
   retryPolicy?: Partial<RetryPolicy>
+  quotaLedger?: QuotaLedger
   onEvent?: (ev: RouterEvent) => void
   random?: () => number
   now?: () => number
@@ -640,6 +644,7 @@ export class ProviderRouter {
   private readonly maxChainLength: number
   private readonly maxRateLimitWaitMs: number
   private readonly retryPolicy?: Partial<RetryPolicy>
+  private readonly quotaLedger?: QuotaLedger
   private readonly onEvent?: (ev: RouterEvent) => void
   private readonly random?: () => number
   private readonly now: () => number
@@ -649,6 +654,7 @@ export class ProviderRouter {
     this.maxChainLength = opts.maxChainLength ?? 6
     this.maxRateLimitWaitMs = opts.maxRateLimitWaitMs ?? 20_000
     this.retryPolicy = opts.retryPolicy
+    this.quotaLedger = opts.quotaLedger
     this.onEvent = opts.onEvent
     this.random = opts.random
     this.now = opts.now ?? Date.now
@@ -699,6 +705,31 @@ export class ProviderRouter {
       blockedUntil = this.now() + 5 * 60 * 1000
     } else if (consecutiveFailures >= 2 && err.retryable) {
       blockedUntil = this.now() + 60_000
+    }
+
+    if (this.quotaLedger && (err.code === 'RATE_LIMIT' || err.code === 'BILLING' || err.code === 'AUTH')) {
+      const colonIdx = key.indexOf(':')
+      const accountId = colonIdx > 0 ? key.slice(0, colonIdx) : key
+      const modelId = colonIdx > 0 ? key.slice(colonIdx + 1) : undefined
+      const kind =
+        err.code === 'AUTH'
+          ? 'auth'
+          : err.code === 'BILLING'
+            ? 'credits'
+            : /day|daily/i.test(err.message)
+              ? 'day'
+              : /week|weekly/i.test(err.message)
+                ? 'week'
+                : 'minute'
+      this.quotaLedger.recordLimit({
+        key,
+        accountId,
+        modelId,
+        kind,
+        resetsAt: blockedUntil,
+        source: err.retryAfterMs ? 'provider' : 'estimate',
+        reason: err.message
+      })
     }
 
     this.health.set(key, {
@@ -1045,6 +1076,7 @@ export interface ProviderModelEntry {
   id: string
   displayName?: string
   isFree: boolean
+  costTier?: ModelCostTier
   tier?: 'free' | 'paid' | 'account' | 'key'
   supportsTools?: boolean
 }

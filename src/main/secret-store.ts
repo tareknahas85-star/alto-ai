@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { app, safeStorage } from 'electron'
-import type { ConfiguredProviderProfile, ProviderPreset, ProviderRole } from '../harness/providers'
+import type { ConfiguredProviderProfile, ModelCostTier, ProviderPreset, ProviderRole } from '../harness/providers'
 
 interface StoredProfile {
   id: string
@@ -14,6 +14,7 @@ interface StoredProfile {
   enabled: boolean
   autoPool?: boolean
   role?: ProviderRole
+  costTier?: ModelCostTier
   systemRole?: boolean
   streaming?: boolean
   nativeTools?: boolean
@@ -33,6 +34,7 @@ export interface PublicProviderProfile {
   enabled: boolean
   autoPool?: boolean
   role?: ProviderRole
+  costTier?: ModelCostTier
   systemRole?: boolean
   streaming?: boolean
   nativeTools?: boolean
@@ -168,6 +170,7 @@ export interface SaveProfileInput {
   enabled: boolean
   autoPool?: boolean
   role?: ProviderRole
+  costTier?: ModelCostTier
   apiKey?: string
   clearKey?: boolean
   systemRole?: boolean
@@ -203,6 +206,7 @@ export function saveProviders(input: { activeId?: string; profiles: SaveProfileI
         enabled: p.enabled !== false,
         autoPool: Boolean(p.autoPool),
         role: p.role ?? 'auto',
+        ...(p.costTier ? { costTier: p.costTier } : {}),
         systemRole: p.systemRole,
         streaming: p.streaming,
         nativeTools: p.nativeTools,

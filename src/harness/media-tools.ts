@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolveSafePath } from './builtin-tools'
+import type { ModelRegistry } from './model-registry'
 import type { ConfiguredProviderProfile } from './providers'
 import type { ToolRegistry } from './tools'
 import { transcribeWithGoogleOrFallback } from './voice'
@@ -259,7 +260,7 @@ function synthesizeWindowsWav(text: string, outPath: string): Promise<void> {
 export function registerMediaTools(
   registry: ToolRegistry,
   getProfiles: () => ConfiguredProviderProfile[],
-  deps: { fetchImpl?: typeof fetch } = {}
+  deps: { fetchImpl?: typeof fetch; modelRegistry?: ModelRegistry } = {}
 ): void {
   const doFetch = deps.fetchImpl ?? fetch
 
@@ -467,11 +468,17 @@ export function registerMediaTools(
       const geminiKey = getGeminiKey(profiles)
 
       if (geminiKey) {
+        const registryImageModels = (deps.modelRegistry?.findMediaModels('image') ?? [])
+          .filter((c) => c.provider === 'gemini')
+          .map((c) => c.modelId.replace(/^models\//, ''))
         const imageModels = [
-          'gemini-3.1-flash-image',
-          'gemini-3-pro-image',
-          'gemini-2.5-flash-image',
-          'gemini-nano-banana-3'
+          ...new Set([
+            ...registryImageModels,
+            'gemini-3.1-flash-image',
+            'gemini-3-pro-image',
+            'gemini-2.5-flash-image',
+            'gemini-nano-banana-3'
+          ])
         ]
         for (const imgModel of imageModels) {
           try {

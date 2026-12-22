@@ -1,0 +1,607 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import ExcelJS from 'exceljs'
+import { PDFDocument } from 'pdf-lib'
+import { registerCoreTools } from '../src/harness/builtin-tools'
+import { CheckpointManager } from '../src/harness/checkpoints'
+import { getConnectorPreset } from '../src/harness/connectors'
+import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
+import { isBlockedWindowTitle, isSensitiveFieldLabel, registerDesktopTools } from '../src/harness/desktop-tools'
+import { ModelRegistry, type ModelCard } from '../src/harness/model-registry'
+import { NotebookManager } from '../src/harness/notebook'
+import { OpenAIResponsesAdapter } from '../src/harness/openai-responses'
+import { enforceStepGrades, parseStrictJson, type OrchestratorBrain } from '../src/harness/orchestrator-brain'
+import { pickCrossVendorReviewer, pickOrchestrator, pickStepExecutor } from '../src/harness/orchestrator-picker'
+import { PermissionGate } from '../src/harness/permissions'
+import { previewPublish, publishProjectToGitHub, scanWorkspaceForSecrets } from '../src/harness/publish'
+import { QuotaLedger } from '../src/harness/quota-ledger'
+import { HarnessServer } from '../src/harness/server'
+import { SkillStore } from '../src/harness/skills'
+import { StepRunner } from '../src/harness/step-runner'
+import { ToolRegistry } from '../src/harness/tools'
+import { verifyStep } from '../src/harness/verifier'
+
+function mkTmp(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+}
+
+function makeCard(overrides: Partial<ModelCard> & Pick<ModelCard, 'key' | 'accountId' | 'provider' | 'modelId' | 'cost'>): ModelCard {
+  return {
+    contextTokens: 200_000,
+    input: ['text', 'image'],
+    output: ['text'],
+    tools: 'yes',
+    structured: 'yes',
+    firstSeenAt: new Date().toISOString(),
+    scores: {},
+    params: { maxTokensName: 'max_tokens', temperature: true },
+    confidentialOk: overrides.cost !== 'free' && overrides.provider !== 'nvidia',
+    ...overrides
+  }
+}
+
+test('Stage 0: shell_exec non-zero exit sets isError: true and preserves exitCode', async () => {
+  const ws = mkTmp('alto-b3-s0-')
+  try {
+    const reg = new ToolRegistry()
+    registerCoreTools(reg)
+    const failCmd = 'exit 7'
+    const res = await reg.execute('shell_exec', { command: failCmd }, {
+      callId: 'c1',
+      cwd: ws,
+      sessionId: 's0',
+      spillDir: path.join(ws, '.spill')
+    })
+    assert.equal(res.isError, true)
+    assert.equal(res.exitCode, 7)
+
+    const okCmd = 'echo ok'
+    const okRes = await reg.execute('shell_exec', { command: okCmd }, {
+      callId: 'c2',
+      cwd: ws,
+      sessionId: 's0',
+      spillDir: path.join(ws, '.spill')
+    })
+    assert.equal(okRes.isError, false)
+    assert.equal(okRes.exitCode, 0)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('Stage 1: ModelRegistry sync, confidential NIM rule, mini-exam & media lookup', async () => {
+  const dir = mkTmp('alto-b3-s1-')
+  try {
+    const reg = new ModelRegistry(path.join(dir, 'models.json'))
+    reg.syncFromProfiles(
+      [
+        { id: 'gem', label: 'Gemini', preset: 'gemini', baseURL: '', apiKey: 'k', model: 'gemini-3.5-flash', enabled: true, costTier: 'paid_key' },
+        { id: 'nv', label: 'NVIDIA', preset: 'nvidia', baseURL: '', apiKey: 'k', model: 'qwen/qwen3-coder', enabled: true }
+      ],
+      [
+        {
+          providerId: 'gem',
+          preset: 'gemini',
+          isCli: false,
+          models: [
+            { id: 'gemini-3.5-flash', isFree: false },
+            { id: 'gemini-3.1-flash-image', isFree: false }
+          ]
+        },
+        {
+          providerId: 'nv',
+          preset: 'nvidia',
+          isCli: false,
+          models: [{ id: 'qwen/qwen3-coder', isFree: true }]
+        }
+      ]
+    )
+    assert.equal(reg.getCard('gem:gemini-3.5-flash')?.confidentialOk, true)
+    assert.equal(reg.getCard('nv:qwen/qwen3-coder')?.confidentialOk, false)
+    assert.equal(reg.findMediaModels('image').some((c) => c.modelId === 'gemini-3.1-flash-image'), true)
+
+    const passExam = await reg.runMiniExam('gem:gemini-3.5-flash', {
+      id: 'fake',
+      name: 'fake',
+      capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 200_000 },
+      complete: async () => ({ text: '{"ok":true,"sum":42}', toolCalls: [], model: 'm', provider: 'p' })
+    })
+    assert.equal(passExam.passed, true)
+    assert.equal(passExam.score, 100)
+
+    const failExam = await reg.runMiniExam('nv:qwen/qwen3-coder', {
+      id: 'fake2',
+      name: 'fake2',
+      capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 200_000 },
+      complete: async () => ({ text: 'not json', toolCalls: [], model: 'm', provider: 'p' })
+    })
+    assert.equal(failExam.passed, false)
+    assert.equal(failExam.score, 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Stage 2: QuotaLedger persists limits, computes nextPaidReset, prunes expired', () => {
+  const dir = mkTmp('alto-b3-s2-')
+  try {
+    let clock = 1_000_000
+    const fp = path.join(dir, 'quota.json')
+    const q = new QuotaLedger(fp, { now: () => clock })
+    q.recordLimit({ key: 'claude:opus', accountId: 'claude', kind: 'minute', resetsAt: clock + 60_000 })
+    assert.equal(q.isOpen({ key: 'claude:opus', accountId: 'claude' }), false)
+
+    const reloaded = new QuotaLedger(fp, { now: () => clock })
+    assert.equal(reloaded.isOpen({ key: 'claude:opus', accountId: 'claude' }), false)
+    const reset = reloaded.nextPaidReset([
+      { key: 'claude:opus', accountId: 'claude', cost: 'account' },
+      { key: 'or:free', accountId: 'or', cost: 'free' }
+    ])
+    assert.equal(reset, clock + 60_000)
+
+    clock += 120_000
+    assert.equal(reloaded.isOpen({ key: 'claude:opus', accountId: 'claude' }), true)
+    assert.equal(reloaded.pruneExpired(clock), 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Stage 3 & 10: Orchestrator picker enforces order, confidential mode, no silent free fallback, and cross-vendor review', () => {
+  const dir = mkTmp('alto-b3-s3-')
+  try {
+    const q = new QuotaLedger(path.join(dir, 'q.json'))
+    const cards: ModelCard[] = [
+      makeCard({ key: 'c:opus', accountId: 'c', provider: 'claude', modelId: 'claude-opus-4-6', cost: 'account' }),
+      makeCard({ key: 'g:pro', accountId: 'g', provider: 'gemini', modelId: 'gemini-3-pro', cost: 'paid_key' }),
+      makeCard({ key: 'f:or', accountId: 'or', provider: 'openrouter', modelId: 'openrouter/free', cost: 'free' }),
+      makeCard({ key: 'n:qwen', accountId: 'nv', provider: 'nvidia', modelId: 'qwen3-coder', cost: 'free' })
+    ]
+
+    const p1 = pickOrchestrator(cards, q)
+    assert.equal(p1.kind, 'use')
+    if (p1.kind === 'use') assert.equal(p1.card.provider, 'claude')
+
+    q.recordLimit({ key: 'c:opus', accountId: 'c', kind: 'day' })
+    const p2 = pickOrchestrator(cards, q)
+    assert.equal(p2.kind, 'use')
+    if (p2.kind === 'use') assert.equal(p2.card.provider, 'gemini')
+
+    // When all paid models are closed -> NEVER silently fall back to free!
+    q.recordLimit({ key: 'g:pro', accountId: 'g', kind: 'credits' })
+    const p3 = pickOrchestrator(cards, q)
+    assert.equal(p3.kind, 'ask_owner')
+    if (p3.kind === 'ask_owner') assert.ok(p3.freeOption)
+
+    // Confidential mode hides freeOption too
+    const p4 = pickOrchestrator(cards, q, {
+      minOrchestratorContext: 200_000,
+      orchestratorOrder: ['claude', 'gemini', 'openai'],
+      confidential: true
+    })
+    assert.equal(p4.kind, 'ask_owner')
+    if (p4.kind === 'ask_owner') assert.equal(p4.freeOption, undefined)
+
+    // Grade 3 refuses downgrade to free
+    const execG3 = pickStepExecutor({ grade: 3, kind: 'code', cards, quota: q, minGrade: 3 })
+    assert.equal(execG3, undefined)
+
+    // Cross-vendor reviewer never picks same vendor
+    q.clear('g:pro')
+    const rev = pickCrossVendorReviewer('claude', cards, q, true)
+    assert.equal(rev?.provider, 'gemini')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Stage 4 & 5: NotebookManager & OrchestratorBrain grade enforcement', () => {
+  const dir = mkTmp('alto-b3-s4-')
+  try {
+    const nm = new NotebookManager()
+    const nb = nm.initOrLoad(dir, 'Build billing module', 'billing')
+    assert.equal(fs.existsSync(nm.jsonPath(dir)), true)
+    assert.equal(fs.existsSync(nm.mdPath(dir)), true)
+
+    const parsed = parseStrictJson<{ ok: boolean }>('```json\n{"ok":true}\n```', (v): v is { ok: boolean } =>
+      Boolean(v && typeof v === 'object' && (v as { ok?: unknown }).ok === true)
+    )
+    assert.equal(parsed.ok, true)
+
+    // Empty checks with no files rejected
+    assert.throws(() =>
+      enforceStepGrades([{ id: 'x', title: 'Empty', kind: 'text', grade: 1, files: [], checks: [] }])
+    )
+
+    // Upgrades only: >3 files -> >=3, security keyword -> 4, no code check -> +1
+    const upgraded = enforceStepGrades(
+      [
+        { id: 's1', title: 'Refactor auth tokens', kind: 'code', grade: 1, files: ['a.ts'], checks: [{ type: 'file_exists', path: 'a.ts' }] },
+        { id: 's2', title: 'Update pages', kind: 'ui', grade: 1, files: ['1.html', '2.html', '3.html', '4.html'], checks: [{ type: 'web_valid', path: '1.html' }] },
+        { id: 's3', title: 'Write spec', kind: 'text', grade: 1, files: ['spec.md'], checks: [{ type: 'review' }] }
+      ],
+      nb
+    )
+    assert.equal(upgraded[0].grade, 4)
+    assert.equal(upgraded[1].grade, 3)
+    assert.equal(upgraded[2].grade, 2)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Stage 6: verifier checks command, file_exists, doc_valid (XLSX #REF! & PDF), media_valid, web_valid', async () => {
+  const ws = mkTmp('alto-b3-s6-')
+  try {
+    // Bad XLSX with #REF!
+    const badWb = new ExcelJS.Workbook()
+    badWb.addWorksheet('Sheet1').getCell('A1').value = '#REF!'
+    await badWb.xlsx.writeFile(path.join(ws, 'bad.xlsx'))
+    const badDoc = await verifyStep(
+      { id: 'd1', title: 'bad', kind: 'doc', grade: 1, status: 'todo', files: ['bad.xlsx'], checks: [{ type: 'doc_valid', path: 'bad.xlsx' }], attempts: [] },
+      ws
+    )
+    assert.equal(badDoc.passed, false)
+
+    // Valid PDF
+    const pdf = await PDFDocument.create()
+    pdf.addPage([200, 200])
+    fs.writeFileSync(path.join(ws, 'ok.pdf'), await pdf.save())
+    const okDoc = await verifyStep(
+      { id: 'd2', title: 'pdf', kind: 'doc', grade: 1, status: 'todo', files: ['ok.pdf'], checks: [{ type: 'doc_valid', path: 'ok.pdf' }], attempts: [] },
+      ws
+    )
+    assert.equal(okDoc.passed, true)
+
+    // Media magic bytes check
+    fs.writeFileSync(path.join(ws, 'fake.png'), 'not a png')
+    const fakeMedia = await verifyStep(
+      { id: 'm1', title: 'img', kind: 'image', grade: 1, status: 'todo', files: ['fake.png'], checks: [{ type: 'media_valid', path: 'fake.png' }], attempts: [] },
+      ws
+    )
+    assert.equal(fakeMedia.passed, false)
+
+    // Broken local asset in HTML fails
+    fs.writeFileSync(path.join(ws, 'broken.html'), '<!doctype html><html><body><img src="missing.png"></body></html>')
+    const brokenWeb = await verifyStep(
+      { id: 'w1', title: 'web', kind: 'ui', grade: 1, status: 'todo', files: ['broken.html'], checks: [{ type: 'web_valid', path: 'broken.html' }], attempts: [] },
+      ws
+    )
+    assert.equal(brokenWeb.passed, false)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('Stages 7-9: StepRunner escalation+undo, mid-step quota handoff, and cross-vendor review', async () => {
+  const ws = mkTmp('alto-b3-s79-')
+  const metaDir = mkTmp('alto-b3-meta-')
+  try {
+    const nm = new NotebookManager()
+    const cp = new CheckpointManager(path.join(metaDir, 'sessions'))
+    const q = new QuotaLedger(path.join(metaDir, 'q.json'))
+    const cards: ModelCard[] = [
+      makeCard({ key: 'or:free', accountId: 'or', provider: 'openrouter', modelId: 'free-coder', cost: 'free' }),
+      makeCard({ key: 'g:paid', accountId: 'g', provider: 'gemini', modelId: 'gemini-3-pro', cost: 'paid_key' }),
+      makeCard({ key: 'c:paid', accountId: 'c', provider: 'claude', modelId: 'claude-opus-4-6', cost: 'account' })
+    ]
+
+    nm.initOrLoad(ws, 'Build core module')
+    nm.setSteps(ws, [
+      { id: 's1', title: 'Write app.txt', kind: 'code', grade: 1, status: 'todo', files: ['app.txt'], checks: [{ type: 'file_exists', path: 'app.txt' }], attempts: [] }
+    ])
+
+    let call = 0
+    const brain: OrchestratorBrain = {
+      triage: async () => ({ mode: 'project', needsDesign: false, reason: 'ok' }),
+      plan: async () => ({ stage: 'build', steps: [] }),
+      decide: async () => ({ action: 'escalate', reason: 'try stronger' }),
+      review: async () => ({ passed: true, reason: 'evidence verified', evidenceRefs: ['file_exists'] })
+    }
+
+    const runner = new StepRunner({
+      notebookManager: nm,
+      checkpoints: cp,
+      quota: q,
+      getCards: () => cards,
+      brain,
+      executeAttempt: async ({ turnId, card }) => {
+        call += 1
+        const fp = path.join(ws, 'app.txt')
+        // Call 1: fail on free; Call 2: quota exhausted mid-step on free -> handoff; Call 3: succeed on paid!
+        if (call === 1) {
+          cp.captureBeforeWrite('sess1', turnId, fp, ws)
+          fs.writeFileSync(fp, '')
+          cp.recordAfterWrite('sess1', turnId, fp)
+          return { ok: false, error: 'wrote empty file' }
+        }
+        if (call === 2) {
+          return { ok: false, quotaExhausted: true, limitKind: 'minute', stoppedAt: 'halfway through app.txt' }
+        }
+        assert.notEqual(card.cost, 'free', 'After quota handoff/escalation should pick paid model when free exhausted')
+        fs.writeFileSync(fp, 'hello verified world')
+        return { ok: true, summary: 'done' }
+      }
+    })
+
+    const out = await runner.runStep({ sessionId: 'sess1', cwd: ws, stepId: 's1' })
+    assert.equal(out.outcome, 'verified')
+    assert.equal(out.step.status, 'verified')
+    assert.ok(out.evidencePath)
+    assert.equal(fs.existsSync(path.join(ws, out.evidencePath!)), true)
+    assert.equal(q.isOpen({ key: 'or:free', accountId: 'or' }), false)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
+test('Stage 12/12b/12c: Playwright eval removed, desktop safety blocks, permission gates, starter skills', async () => {
+  const pw = getConnectorPreset('connector_playwright')
+  assert.ok(pw)
+  assert.equal(pw!.preferredTools.includes('browser_evaluate'), false)
+
+  const gh = getConnectorPreset('connector_github')
+  assert.ok(gh!.preferredTools.includes('create_repository'))
+  assert.ok(gh!.preferredTools.includes('create_branch'))
+
+  const gate = new PermissionGate()
+  assert.equal(gate.requiresApproval('smart', 's', 'desktop_list_windows', {}).needed, false)
+  assert.equal(gate.requiresApproval('smart', 's', 'desktop_snapshot', {}).needed, false)
+  assert.equal(gate.requiresApproval('smart', 's', 'app_open', { app: 'notepad' }).needed, true)
+  assert.equal(gate.requiresApproval('smart', 's', 'desktop_act', {}).needed, true)
+  assert.equal(gate.requiresApproval('smart', 's', 'publish_project', {}).needed, true)
+  assert.equal(gate.requiresApproval('smart', 's', 'mcp__connector_playwright__browser_run_code_unsafe', {}).needed, true)
+  assert.equal(gate.requiresApproval('smart', 's', 'mcp__connector_playwright__browser_evaluate', {}).needed, true)
+
+  assert.equal(isBlockedWindowTitle('Alto Clean - Settings'), true)
+  assert.equal(isBlockedWindowTitle('Windows PowerShell'), true)
+  assert.equal(isBlockedWindowTitle('Bitwarden'), true)
+  assert.equal(isBlockedWindowTitle('Notepad'), false)
+  assert.equal(isSensitiveFieldLabel('Enter Password'), true)
+  assert.equal(isSensitiveFieldLabel('كلمة المرور'), true)
+  assert.equal(isSensitiveFieldLabel('Search box'), false)
+
+  const reg = new ToolRegistry()
+  registerDesktopTools(reg)
+  assert.ok(reg.get('app_open'))
+  assert.ok(reg.get('desktop_list_windows'))
+  assert.ok(reg.get('desktop_snapshot'))
+  assert.ok(reg.get('desktop_act'))
+
+  const dir = mkTmp('alto-b3-skills-')
+  try {
+    const store = new SkillStore(path.join(dir, 'skills'), path.join(dir, 'state.json'))
+    const slugs = store.listForContext().map((s) => s.slug)
+    assert.ok(slugs.includes('browser-control'))
+    assert.ok(slugs.includes('desktop-control'))
+    assert.ok(slugs.includes('mind-map-mermaid'))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Stage 13: OpenAIResponsesAdapter posts to /responses and omits temperature & max_tokens', async () => {
+  let capturedUrl = ''
+  let capturedBody: Record<string, unknown> = {}
+  const adapter = new OpenAIResponsesAdapter({
+    id: 'oa',
+    name: 'OpenAI',
+    baseURL: 'https://api.openai.com/v1',
+    apiKey: 'sk-test-1234567890',
+    fetchImpl: async (url, init) => {
+      capturedUrl = String(url)
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return new Response(
+        JSON.stringify({
+          id: 'resp_1',
+          model: 'gpt-5.4',
+          status: 'completed',
+          output_text: 'All good',
+          output: [{ type: 'function_call', call_id: 'fc_1', name: 'fs_read', arguments: '{"path":"a.txt"}' }],
+          usage: { input_tokens: 12, output_tokens: 8 }
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    }
+  })
+
+  const res = await adapter.complete({
+    model: 'gpt-5.4',
+    temperature: 0.7,
+    maxTokens: 512,
+    messages: [
+      { role: 'system', content: 'Be brief' },
+      { role: 'user', content: 'Hi' }
+    ]
+  })
+  assert.equal(capturedUrl, 'https://api.openai.com/v1/responses')
+  assert.equal('temperature' in capturedBody, false)
+  assert.equal('max_tokens' in capturedBody, false)
+  assert.equal(capturedBody.max_output_tokens, 512)
+  assert.equal(res.text, 'All good')
+  assert.equal(res.toolCalls.length, 1)
+  assert.equal(res.toolCalls[0].name, 'fs_read')
+})
+
+test('Addition C (E2E Release Gate): mobile shop site -> 3 design options -> pick #2 -> verify -> secret block -> private publish', async () => {
+  const startedAt = Date.now()
+  let llmCalls = 0
+  const ws = mkTmp('alto-b3-e2e-')
+  const metaDir = mkTmp('alto-b3-e2e-meta-')
+
+  try {
+    const goal = 'ساويلي موقع لمحل موبايلات'
+    assert.equal(shouldOfferDesignOptions(goal, { mode: 'project', needsDesign: true }), true)
+    assert.equal(shouldOfferDesignOptions('بلّش دغري بدون خيارات', { mode: 'project', needsDesign: true }), false)
+
+    // 1. Generate 3 distinct script-free design options
+    const options = await generateDesignOptions({ cwd: ws, goal, personalTaNaLab: true, skipScreenshot: true })
+    assert.equal(options.length, 3)
+    const htmls = options.map((o) => fs.readFileSync(o.htmlPath, 'utf8'))
+    assert.equal(new Set(htmls).size, 3)
+    for (const h of htmls) assert.equal(/<script\b/i.test(h), false)
+
+    // 2. Choose option #2 and persist DESIGN.md + notebook decision
+    const nm = new NotebookManager()
+    nm.initOrLoad(ws, goal, 'mobile-shop')
+    const chosen = commitDesignChoice({
+      cwd: ws,
+      optionIndex: 2,
+      destination: 'github',
+      options,
+      notebookManager: nm
+    })
+    assert.equal(fs.existsSync(chosen.designMdPath), true)
+    assert.ok(fs.readFileSync(chosen.designMdPath, 'utf8').includes('Clean Light Bento'))
+
+    // 3. Reload notebook from disk and run build step through StepRunner + verifier
+    const reloadedNb = nm.load(ws)
+    assert.ok(reloadedNb)
+    assert.ok(reloadedNb!.decisions.some((d) => d.text.includes('#2')))
+
+    nm.setSteps(ws, [
+      {
+        id: 'build-ui',
+        title: 'Build landing page from DESIGN.md',
+        kind: 'ui',
+        grade: 2,
+        status: 'todo',
+        files: ['index.html'],
+        checks: [
+          { type: 'file_exists', path: 'index.html' },
+          { type: 'web_valid', path: 'index.html' }
+        ],
+        attempts: []
+      }
+    ])
+
+    const cp = new CheckpointManager(path.join(metaDir, 'sessions'))
+    const q = new QuotaLedger(path.join(metaDir, 'q.json'))
+    const runner = new StepRunner({
+      notebookManager: nm,
+      checkpoints: cp,
+      quota: q,
+      getCards: () => [
+        makeCard({ key: 'or:free', accountId: 'or', provider: 'openrouter', modelId: 'coder-free', cost: 'free' })
+      ],
+      executeAttempt: async () => {
+        llmCalls += 1
+        fs.writeFileSync(
+          path.join(ws, 'index.html'),
+          '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>محل موبايلات</title></head><body><h1>أفضل الموبايلات</h1></body></html>'
+        )
+        return { ok: true }
+      }
+    })
+
+    const runOut = await runner.runStep({ sessionId: 'e2e', cwd: ws, stepId: 'build-ui' })
+    assert.equal(runOut.outcome, 'verified')
+    assert.equal(runOut.step.status, 'verified')
+
+    // 4. Secret scan blocks fake key before publish
+    const fakeKeyFile = path.join(ws, 'config.js')
+    fs.writeFileSync(fakeKeyFile, 'export const KEY = "sk-FAKE12345678901234567890"\n')
+    const findings = scanWorkspaceForSecrets(ws)
+    assert.equal(findings.length > 0, true)
+    const blocked = await publishProjectToGitHub({ cwd: ws, repoName: 'mobile-shop', dryRun: true })
+    assert.equal(blocked.ok, false)
+    assert.equal(blocked.blocked, true)
+
+    // 5. Remove secret -> clean private publish passes & ignores .alto/
+    fs.rmSync(fakeKeyFile, { force: true })
+    const preview = previewPublish(ws, 'mobile-shop')
+    assert.equal(preview.ok, true)
+    assert.equal(preview.visibility, 'private')
+    assert.ok(preview.willIgnore.includes('.alto/'))
+
+    const pub = await publishProjectToGitHub({ cwd: ws, repoName: 'mobile-shop', dryRun: true })
+    assert.equal(pub.ok, true)
+    assert.equal(pub.visibility, 'private')
+    assert.ok(fs.readFileSync(path.join(ws, '.gitignore'), 'utf8').includes('.alto/'))
+
+    const elapsedMs = Date.now() - startedAt
+    console.log(`[E2E Release Gate] PASS elapsed=${elapsedMs}ms llmCalls=${llmCalls}`)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
+test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
+  const metaDir = mkTmp('alto-b3-http-meta-')
+  const ws = mkTmp('alto-b3-http-ws-')
+  const server = new HarnessServer({ sessionsRoot: path.join(metaDir, 'sessions'), port: 0 })
+  try {
+    const started = await server.start()
+    const headers = {
+      authorization: `Bearer ${started.token}`,
+      'content-type': 'application/json'
+    }
+
+    const stateRes = await fetch(`${started.url}/v1/orchestrator/state`, { headers })
+    assert.equal(stateRes.status, 200)
+    const stateJson = (await stateRes.json()) as { pick: { kind: string } }
+    assert.equal(stateJson.pick.kind, 'ask_owner')
+
+    const confRes = await fetch(`${started.url}/v1/projects/confidential`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: ws, confidential: true })
+    })
+    assert.equal(confRes.status, 200)
+    const confJson = (await confRes.json()) as { notebook: { project: { confidential: boolean } } }
+    assert.equal(confJson.notebook.project.confidential, true)
+
+    const nbRes = await fetch(`${started.url}/v1/projects/notebook?cwd=${encodeURIComponent(ws)}`, { headers })
+    assert.equal(nbRes.status, 200)
+    const nbJson = (await nbRes.json()) as { notebook: { project: { confidential: boolean } } | null }
+    assert.equal(nbJson.notebook?.project.confidential, true)
+
+    const optRes = await fetch(`${started.url}/v1/projects/design-options`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: ws, goal: 'متجر موبايلات', skipScreenshot: true })
+    })
+    assert.equal(optRes.status, 200)
+    const optJson = (await optRes.json()) as { options: Array<{ index: number }> }
+    assert.equal(optJson.options.length, 3)
+
+    const chooseRes = await fetch(`${started.url}/v1/projects/design-choose`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: ws, optionIndex: 2, destination: 'local' })
+    })
+    assert.equal(chooseRes.status, 200)
+    const chooseJson = (await chooseRes.json()) as { designMdPath: string }
+    assert.equal(fs.existsSync(chooseJson.designMdPath), true)
+
+    fs.writeFileSync(path.join(ws, 'index.html'), '<!doctype html><html><body>OK</body></html>')
+    const prevRes = await fetch(`${started.url}/v1/projects/publish/preview`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: ws, repoName: 'my-test-app' })
+    })
+    assert.equal(prevRes.status, 200)
+    const prevJson = (await prevRes.json()) as { ok: boolean; visibility: string }
+    assert.equal(prevJson.ok, true)
+    assert.equal(prevJson.visibility, 'private')
+
+    const pubRes = await fetch(`${started.url}/v1/projects/publish`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: ws, repoName: 'my-test-app', dryRun: true })
+    })
+    assert.equal(pubRes.status, 200)
+    const pubJson = (await pubRes.json()) as { ok: boolean; visibility: string }
+    assert.equal(pubJson.ok, true)
+    assert.equal(pubJson.visibility, 'private')
+  } finally {
+    await server.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})

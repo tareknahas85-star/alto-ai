@@ -11,15 +11,21 @@ import { CheckpointManager } from './checkpoints'
 import { createVirtualCliProfiles, detectCliStatuses, detectCliStatusesAsync, launchCliLogin, type CliEngineKind } from './cli-providers'
 import type { LoopAttachment } from './compaction'
 import { configureConnector, listConnectorStatuses, removeConnector, type ConnectorConfigureInput } from './connectors'
+import { commitDesignChoice, generateDesignOptions, type DesignOption } from './design-options'
+import { registerDesktopTools } from './desktop-tools'
 import { HarnessError } from './errors'
 import { BackgroundJobManager, registerJobTools } from './jobs'
 import { McpManager, type McpServerSaveInput } from './mcp'
 import { registerMediaTools } from './media-tools'
 import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
+import { ModelRegistry } from './model-registry'
+import { NotebookManager } from './notebook'
 import { registerOfficeTools } from './office-tools'
 import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
+import { pickOrchestrator } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ProjectStore } from './projects'
+import { previewPublish, publishProjectToGitHub } from './publish'
 import {
   formatModelDisplayName,
   listProviderModels,
@@ -29,6 +35,7 @@ import {
   type EffortLevel,
   type ProviderCandidate
 } from './providers'
+import { QuotaLedger } from './quota-ledger'
 import { SessionStore } from './session-store'
 import { parseGeneratedSkillDraft, registerSkillTools, SkillStore } from './skills'
 import { ToolRegistry } from './tools'
@@ -137,6 +144,9 @@ export class HarnessServer {
   readonly skills: SkillStore
   readonly projects: ProjectStore
   readonly checkpoints: CheckpointManager
+  readonly modelRegistry: ModelRegistry
+  readonly quotaLedger: QuotaLedger
+  readonly notebook: NotebookManager
   readonly jobs = new BackgroundJobManager()
   readonly loop: AgentLoop
   readonly token: string
@@ -145,6 +155,7 @@ export class HarnessServer {
   private readonly startedAt = Date.now()
   private readonly candidatesResolver?: (body: Record<string, unknown>) => ProviderCandidate[]
   private readonly lastIntentBySession = new Map<string, TaskIntentKind>()
+  private readonly designOptionsCache = new Map<string, DesignOption[]>()
   private profiles: ConfiguredProviderProfile[] = []
   private activeProfileId: string | undefined
   private server: http.Server | null = null
@@ -158,11 +169,14 @@ export class HarnessServer {
     this.token = opts.token ?? randomBytes(32).toString('hex')
     this.host = opts.host ?? '127.0.0.1'
     this.requestedPort = opts.port ?? 0
+    const dataDir = path.dirname(opts.sessionsRoot)
+    this.quotaLedger = new QuotaLedger(path.join(dataDir, 'quota.json'))
+    this.modelRegistry = new ModelRegistry(path.join(dataDir, 'models.json'))
+    this.notebook = new NotebookManager()
     this.sessions = new SessionStore(opts.sessionsRoot)
     this.registry = opts.registry ?? new ToolRegistry()
-    this.router = opts.router ?? new ProviderRouter()
+    this.router = opts.router ?? new ProviderRouter({ quotaLedger: this.quotaLedger })
     this.candidatesResolver = opts.candidatesResolver
-    const dataDir = path.dirname(opts.sessionsRoot)
     this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'), opts.mcpSecretKeyHex)
     registerJobTools(this.registry, this.jobs)
     this.memory = new MemoryStore(path.join(dataDir, 'memory.json'))
@@ -171,8 +185,9 @@ export class HarnessServer {
     this.checkpoints = new CheckpointManager(opts.sessionsRoot)
     registerMemoryTools(this.registry, this.memory)
     registerSkillTools(this.registry, this.skills)
-    registerMediaTools(this.registry, () => this.profiles)
+    registerMediaTools(this.registry, () => this.profiles, { modelRegistry: this.modelRegistry })
     registerOfficeTools(this.registry)
+    registerDesktopTools(this.registry)
     this.loop = new AgentLoop({
       sessions: this.sessions,
       tools: this.registry,
@@ -272,9 +287,15 @@ export class HarnessServer {
       })
     )
     this.lastCatalogUpdatedAt = Date.now()
+    const filteredGroups = groups.filter((g) => g.models.length > 0)
+    try {
+      this.modelRegistry.syncFromProfiles(effective, filteredGroups)
+    } catch {
+      /* keep catalog serving even if registry write fails */
+    }
     return {
       updatedAt: this.lastCatalogUpdatedAt,
-      groups: groups.filter((g) => g.models.length > 0)
+      groups: filteredGroups
     }
   }
 
@@ -1092,6 +1113,121 @@ export class HarnessServer {
         } catch (err) {
           sendJson(req, res, 500, { error: err instanceof Error ? err.message : 'Failed to open path' })
         }
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/orchestrator/state') {
+        const confidential = url.searchParams.get('confidential') === '1'
+        const cards = this.modelRegistry.listCards()
+        const pick = pickOrchestrator(cards, this.quotaLedger, {
+          minOrchestratorContext: 200_000,
+          orchestratorOrder: ['claude', 'gemini', 'openai'],
+          confidential
+        })
+        sendJson(req, res, 200, {
+          pick,
+          cardsCount: cards.length,
+          cards: cards.slice(0, 120),
+          activeQuotas: this.quotaLedger.listActive()
+        })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/projects/notebook') {
+        const cwd = url.searchParams.get('cwd')?.trim()
+        if (!cwd) {
+          sendJson(req, res, 400, { error: 'cwd query parameter is required' })
+          return
+        }
+        const notebook = this.notebook.load(cwd)
+        sendJson(req, res, 200, { notebook })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/projects/confidential') {
+        const body = await readJsonBody(req)
+        const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
+        if (!cwd) {
+          sendJson(req, res, 400, { error: 'cwd is required' })
+          return
+        }
+        const notebook = this.notebook.setConfidential(cwd, body.confidential === true)
+        sendJson(req, res, 200, { notebook })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/projects/design-options') {
+        const body = await readJsonBody(req)
+        const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
+        const goal = typeof body.goal === 'string' ? body.goal.trim() : ''
+        if (!cwd) {
+          sendJson(req, res, 400, { error: 'cwd is required' })
+          return
+        }
+        const options = await generateDesignOptions({
+          cwd,
+          goal,
+          personalTaNaLab: body.personalTaNaLab !== false,
+          skipScreenshot: body.skipScreenshot === true
+        })
+        this.designOptionsCache.set(path.resolve(cwd), options)
+        sendJson(req, res, 200, { options })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/projects/design-choose') {
+        const body = await readJsonBody(req)
+        const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
+        const optionIndex = body.optionIndex === 2 ? 2 : body.optionIndex === 3 ? 3 : 1
+        const destination = body.destination === 'github' ? 'github' : 'local'
+        if (!cwd) {
+          sendJson(req, res, 400, { error: 'cwd is required' })
+          return
+        }
+        const resolved = path.resolve(cwd)
+        let options = this.designOptionsCache.get(resolved)
+        if (!options || options.length === 0) {
+          options = await generateDesignOptions({ cwd: resolved, goal: '', skipScreenshot: true })
+        }
+        const out = commitDesignChoice({
+          cwd: resolved,
+          optionIndex,
+          destination,
+          options,
+          notebookManager: this.notebook
+        })
+        sendJson(req, res, 200, out)
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/projects/publish/preview') {
+        const body = await readJsonBody(req)
+        const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
+        if (!cwd) {
+          sendJson(req, res, 400, { error: 'cwd is required' })
+          return
+        }
+        const repoName = typeof body.repoName === 'string' ? body.repoName : undefined
+        sendJson(req, res, 200, previewPublish(cwd, repoName))
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/projects/publish') {
+        const body = await readJsonBody(req)
+        const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
+        if (!cwd) {
+          sendJson(req, res, 400, { error: 'cwd is required' })
+          return
+        }
+        const out = await publishProjectToGitHub({
+          cwd,
+          repoName: typeof body.repoName === 'string' ? body.repoName : undefined,
+          visibility: body.visibility === 'public' ? 'public' : 'private',
+          confirmPublic: body.confirmPublic === true,
+          githubToken: typeof body.githubToken === 'string' ? body.githubToken : undefined,
+          dryRun: body.dryRun === true
+        })
+        sendJson(req, res, out.blocked ? 409 : out.ok ? 200 : 400, out)
         return
       }
 

@@ -352,6 +352,36 @@ export interface UiStrings {
   mcpSaveCustomBtn: string
   mcpLoadConnectorsFail: string
   mcpSavedCustomOk: string
+
+  // Batch 3: Steps, Design Options, Owner Ask, Cost Tier
+  costTierLabel: string
+  costTierFree: string
+  costTierPaid: string
+  stepsPanelTitle: string
+  stepsPanelToggle: string
+  stepsEmpty: string
+  stepsConfidentialLabel: string
+  stepsConfidentialHint: string
+  stepsStageLabel: string
+  stepsOrchLabel: string
+  stepsStoppedTitle: string
+  stepsPublishBtn: string
+  stepsPublishPrivateOnly: string
+  stepsSecretBlocked: (count: number) => string
+  stepsPublishOk: (url: string) => string
+  designTitle: string
+  designSub: string
+  designPickBtn: (idx: number) => string
+  designSkipBtn: string
+  designDestLocal: string
+  designDestGithub: string
+  designChosenNote: (name: string) => string
+  ownerAskTitle: string
+  ownerAskSub: string
+  ownerAskResetHint: (ts: string) => string
+  ownerAskWaitBtn: string
+  ownerAskFreeBtn: string
+  ownerAskStopBtn: string
 }
 
 const AR: UiStrings = {
@@ -672,7 +702,36 @@ const AR: UiStrings = {
   mcpConnectTestBtn: 'وصّل وافحص',
   mcpSaveCustomBtn: 'احفظ السيرفرات المخصصة',
   mcpLoadConnectorsFail: 'ما قدرنا نحمّل قائمة الموصلات الجاهزة.',
-  mcpSavedCustomOk: 'انحفظت سيرفرات MCP المخصصة (مع الإبقاء على الموصلات الجاهزة).'
+  mcpSavedCustomOk: 'انحفظت سيرفرات MCP المخصصة (مع الإبقاء على الموصلات الجاهزة).',
+
+  costTierLabel: 'نوع المفتاح',
+  costTierFree: 'مجاني (Free Tier)',
+  costTierPaid: 'مدفوع (Paid Key)',
+  stepsPanelTitle: 'دفتر المشروع والخطوات',
+  stepsPanelToggle: 'الخطوات',
+  stepsEmpty: 'ما في خطوات مسجّلة لهالمشروع بعد. بس تبلّش مهمة كبيرة بتنكتب هون تلقائياً.',
+  stepsConfidentialLabel: 'مشروع سرّي (مدفوع بس)',
+  stepsConfidentialHint: 'بيمنع كل الموديلات المجانية (بما فيها NVIDIA NIM) عن هالمشروع.',
+  stepsStageLabel: 'المرحلة',
+  stepsOrchLabel: 'الأوركستريتور',
+  stepsStoppedTitle: 'وين وقف الشغل',
+  stepsPublishBtn: 'نشر خاص على GitHub',
+  stepsPublishPrivateOnly: 'النشر بيكون خاص (Private) تلقائياً وبيفحص الأسرار قبل الرفع.',
+  stepsSecretBlocked: (count) => `انحجب النشر: لقينا ${count} سر/مفتاح محتمل جوا الملفات.`,
+  stepsPublishOk: (url) => `انرفع المشروع بشكل خاص: ${url}`,
+  designTitle: 'اختار شكل التصميم قبل ما نبلّش',
+  designSub: 'عملنالك 3 خيارات HTML نظيفة ومختلفة بدون سكربتات. اختار يلي بيعجبك أو بلّش دغري.',
+  designPickBtn: (idx) => `اختار #${idx}`,
+  designSkipBtn: 'بلّش دغري',
+  designDestLocal: 'محلي عالجهاز',
+  designDestGithub: 'GitHub خاص',
+  designChosenNote: (name) => `انحفظ اختيار "${name}" بملف DESIGN.md`,
+  ownerAskTitle: 'الأوركستريتور المدفوع مو متاح هلأ',
+  ownerAskSub: 'البرنامج ما بينزل لموديل مجاني من حالو — قرارك فوق كل شي.',
+  ownerAskResetHint: (ts) => `أقرب تجديد متوقّع: ${ts}`,
+  ownerAskWaitBtn: 'استنى',
+  ownerAskFreeBtn: 'كمّل على أقوى مجاني',
+  ownerAskStopBtn: 'وقّف'
 }
 
 const EN: UiStrings = {
@@ -993,7 +1052,36 @@ const EN: UiStrings = {
   mcpConnectTestBtn: 'Connect & Test',
   mcpSaveCustomBtn: 'Save Custom Servers',
   mcpLoadConnectorsFail: 'Failed to load built-in connectors.',
-  mcpSavedCustomOk: 'Custom MCP servers saved (built-in connectors preserved).'
+  mcpSavedCustomOk: 'Custom MCP servers saved (built-in connectors preserved).',
+
+  costTierLabel: 'Key tier',
+  costTierFree: 'Free Tier',
+  costTierPaid: 'Paid Key',
+  stepsPanelTitle: 'Project Notebook & Steps',
+  stepsPanelToggle: 'Steps',
+  stepsEmpty: 'No steps recorded for this project yet. Larger builds will populate this notebook automatically.',
+  stepsConfidentialLabel: 'Confidential (paid only)',
+  stepsConfidentialHint: 'Blocks all free models (including NVIDIA NIM) for this project.',
+  stepsStageLabel: 'Stage',
+  stepsOrchLabel: 'Orchestrator',
+  stepsStoppedTitle: 'Stopped At',
+  stepsPublishBtn: 'Publish private to GitHub',
+  stepsPublishPrivateOnly: 'Always defaults to Private and runs a secret scan before pushing.',
+  stepsSecretBlocked: (count) => `Publish blocked: detected ${count} potential secret(s) in workspace files.`,
+  stepsPublishOk: (url) => `Published privately: ${url}`,
+  designTitle: 'Pick a design direction before building',
+  designSub: 'Generated 3 distinct, script-free HTML options. Pick your favorite or skip straight to coding.',
+  designPickBtn: (idx) => `Choose #${idx}`,
+  designSkipBtn: 'Start directly',
+  designDestLocal: 'Local folder',
+  designDestGithub: 'Private GitHub',
+  designChosenNote: (name) => `Saved "${name}" to DESIGN.md`,
+  ownerAskTitle: 'Paid orchestrator is currently unavailable',
+  ownerAskSub: 'Alto Clean never silently downgrades to a free orchestrator — you decide.',
+  ownerAskResetHint: (ts) => `Earliest expected reset: ${ts}`,
+  ownerAskWaitBtn: 'Wait',
+  ownerAskFreeBtn: 'Continue on strongest free',
+  ownerAskStopBtn: 'Stop'
 }
 
 export function getUiStrings(lang: UiLang): UiStrings {

@@ -737,6 +737,66 @@ class HarnessClient {
     const { status, data } = await this.req<{ tools?: Array<{ name: string; description: string; category: string }> }>('/v1/tools')
     return status === 200 && Array.isArray(data.tools) ? data.tools : []
   }
+
+  async getOrchestratorState(confidential: boolean = false): Promise<import('../types').OrchestratorStateResponse | null> {
+    const qs = confidential ? '?confidential=1' : ''
+    const { status, data } = await this.req<import('../types').OrchestratorStateResponse>(`/v1/orchestrator/state${qs}`)
+    return status === 200 ? data : null
+  }
+
+  async getProjectNotebook(cwd: string): Promise<import('../types').ProjectNotebook | null> {
+    const { status, data } = await this.req<{ notebook?: import('../types').ProjectNotebook | null }>(
+      `/v1/projects/notebook?cwd=${encodeURIComponent(cwd)}`
+    )
+    return status === 200 ? data.notebook ?? null : null
+  }
+
+  async setProjectConfidential(cwd: string, confidential: boolean): Promise<import('../types').ProjectNotebook | null> {
+    const { status, data } = await this.req<{ notebook?: import('../types').ProjectNotebook }>(
+      '/v1/projects/confidential',
+      { method: 'POST', body: JSON.stringify({ cwd, confidential }) }
+    )
+    return status === 200 ? data.notebook ?? null : null
+  }
+
+  async generateDesignOptions(cwd: string, goal: string, opts?: { personalTaNaLab?: boolean; skipScreenshot?: boolean }): Promise<import('../types').DesignOption[]> {
+    const { status, data } = await this.req<{ options?: import('../types').DesignOption[]; error?: string }>(
+      '/v1/projects/design-options',
+      { method: 'POST', body: JSON.stringify({ cwd, goal, ...opts }) }
+    )
+    if (status !== 200 || !Array.isArray(data.options)) {
+      throw new Error(data.error ?? `Failed to generate design options (${status})`)
+    }
+    return data.options
+  }
+
+  async chooseDesignOption(cwd: string, optionIndex: 1 | 2 | 3, destination: 'local' | 'github'): Promise<{ designMdPath: string; chosen: import('../types').DesignOption }> {
+    const { status, data } = await this.req<{ designMdPath?: string; chosen?: import('../types').DesignOption; error?: string }>(
+      '/v1/projects/design-choose',
+      { method: 'POST', body: JSON.stringify({ cwd, optionIndex, destination }) }
+    )
+    if (status !== 200 || !data.designMdPath || !data.chosen) {
+      throw new Error(data.error ?? `Failed to save design choice (${status})`)
+    }
+    return { designMdPath: data.designMdPath, chosen: data.chosen }
+  }
+
+  async previewPublish(cwd: string, repoName?: string): Promise<import('../types').PublishPreview> {
+    const { status, data } = await this.req<import('../types').PublishPreview & { error?: string }>(
+      '/v1/projects/publish/preview',
+      { method: 'POST', body: JSON.stringify({ cwd, repoName }) }
+    )
+    if (status !== 200) throw new Error(data.error ?? `Publish preview failed (${status})`)
+    return data
+  }
+
+  async publishProject(input: { cwd: string; repoName?: string; visibility?: 'private' | 'public'; confirmPublic?: boolean; dryRun?: boolean }): Promise<import('../types').PublishResult> {
+    const { data } = await this.req<import('../types').PublishResult>(
+      '/v1/projects/publish',
+      { method: 'POST', body: JSON.stringify(input) }
+    )
+    return data
+  }
 }
 
 export const harnessClient = new HarnessClient()

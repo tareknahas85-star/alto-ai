@@ -443,7 +443,7 @@ export function registerCoreTools(registry: ToolRegistry): void {
             : process.cwd()
       const timeoutMs = Math.min(Math.max(typeof args.timeoutMs === 'number' ? args.timeoutMs : 60_000, 500), 300_000)
 
-      return new Promise<string>((resolve, reject) => {
+      return new Promise<{ content: string; isError: boolean; exitCode: number; errorCode?: 'TOOL_ERROR' }>((resolve, reject) => {
         const isWin = process.platform === 'win32'
         const safeEnv = buildChildEnv()
         const winShell = isWin ? resolveWindowsShell() : ''
@@ -542,10 +542,16 @@ export function registerCoreTools(registry: ToolRegistry): void {
           settled = true
           if (!stdoutTruncated) stdout += stdoutDec.end()
           if (!stderrTruncated) stderr += stderrDec.end()
-          const parts = [`exitCode: ${String(code ?? -1)}`]
+          const exitCode = code ?? -1
+          const parts = [`exitCode: ${String(exitCode)}`]
           if (stdout.trim()) parts.push(`stdout:\n${stdout.trimEnd()}`)
           if (stderr.trim()) parts.push(`stderr:\n${stderr.trimEnd()}`)
-          resolve(parts.join('\n\n'))
+          resolve({
+            content: parts.join('\n\n'),
+            exitCode,
+            isError: exitCode !== 0,
+            ...(exitCode !== 0 ? { errorCode: 'TOOL_ERROR' as const } : {})
+          })
         })
       })
     }

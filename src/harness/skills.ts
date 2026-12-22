@@ -158,6 +158,45 @@ const STARTER_SKILLS: readonly BuiltinSkillDef[] = [
 3. Support full RTL for Arabic UIs (\`dir="rtl"\`) while keeping code, URLs, and numbers cleanly LTR (\`dir="ltr"\`).
 4. Use \`media_generate_image\` for original illustrations/icons or \`web_image_search\` for real photos (with \`referrerpolicy="no-referrer"\`).
 5. When building interactive web UIs, verify rendering and layout visually using the Browser/Playwright connector if enabled.`
+  },
+  {
+    slug: 'browser-control',
+    name: 'التحكم الآمن بالمتصفح (Playwright)',
+    description: 'Drive web pages safely with Playwright navigation, snapshot, click, type, and screenshots without unsafe eval.',
+    tags: ['browser', 'playwright', 'web'],
+    body: `# Safe Browser Control
+
+## Workflow
+1. Always start with \`browser_navigate\` and \`browser_snapshot\` to inspect accessible controls.
+2. Prefer semantic element references from the snapshot for \`browser_click\`, \`browser_type\`, and \`browser_select_option\`.
+3. Capture verification screenshots with \`browser_take_screenshot\`.
+4. Never attempt \`browser_evaluate\` or \`browser_run_code_unsafe\`, and never type passwords, OTPs, or payment details.`
+  },
+  {
+    slug: 'desktop-control',
+    name: 'التحكم الحذر بسطح المكتب (Windows)',
+    description: 'Inspect visible Windows apps via UI Automation and execute guarded click/type actions with strict safety blocks.',
+    tags: ['desktop', 'windows', 'automation'],
+    body: `# Guarded Desktop Control
+
+## Workflow
+1. Use \`desktop_list_windows\` and \`desktop_snapshot\` (read-only) first to locate the exact control name or AutomationId.
+2. Request \`app_open\` only for allowlisted apps (notepad, calc, explorer, edge, chrome, code, paint).
+3. Never target Alto Clean, PowerShell, cmd, password managers, Registry Editor, or Windows Security windows.
+4. Never type into password, OTP, PIN, or card fields. Stay well under the 25-action step cap.`
+  },
+  {
+    slug: 'mind-map-mermaid',
+    name: 'خرائط ذهنية ومخططات Mermaid',
+    description: 'Create clean architectural flowcharts, sequence diagrams, state machines, and mind maps using valid Mermaid syntax.',
+    tags: ['diagram', 'mermaid', 'planning'],
+    body: `# Mind Maps & Mermaid Diagrams
+
+## Workflow
+1. Choose the clearest diagram type: \`flowchart TD/LR\`, \`sequenceDiagram\`, \`stateDiagram-v2\`, or \`mindmap\`.
+2. Quote labels containing parentheses, slashes, brackets, or Arabic punctuation to avoid syntax errors.
+3. Keep node count crisp (6–18 nodes) and group complex flows into subgraphs.
+4. Pair every diagram with a short 2–3 bullet summary of the key decisions or bottlenecks.`
   }
 ]
 
