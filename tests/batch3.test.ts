@@ -9,7 +9,8 @@ import { registerCoreTools } from '../src/harness/builtin-tools'
 import { CheckpointManager } from '../src/harness/checkpoints'
 import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
-import { isBlockedWindowTitle, isSensitiveFieldLabel, registerDesktopTools } from '../src/harness/desktop-tools'
+import { isBlockedWindowTitle, isSensitiveFieldLabel, registerDesktopTools, resetUiActionCount } from '../src/harness/desktop-tools'
+import { McpManager } from '../src/harness/mcp'
 import { ModelRegistry, type ModelCard } from '../src/harness/model-registry'
 import { NotebookManager } from '../src/harness/notebook'
 import { OpenAIResponsesAdapter } from '../src/harness/openai-responses'
@@ -17,6 +18,7 @@ import { enforceStepGrades, parseStrictJson, type OrchestratorBrain } from '../s
 import { pickCrossVendorReviewer, pickOrchestrator, pickStepExecutor } from '../src/harness/orchestrator-picker'
 import { PermissionGate } from '../src/harness/permissions'
 import { previewPublish, publishProjectToGitHub, scanWorkspaceForSecrets } from '../src/harness/publish'
+import { createAdapterForProfile } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
 import { HarnessServer } from '../src/harness/server'
 import { SkillStore } from '../src/harness/skills'
@@ -599,6 +601,154 @@ test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design op
     const pubJson = (await pubRes.json()) as { ok: boolean; visibility: string }
     assert.equal(pubJson.ok, true)
     assert.equal(pubJson.visibility, 'private')
+  } finally {
+    await server.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
+test('Regression fixes (#1-#6, #9): confidential enforcement, needs_design & ask_owner preflight, OpenAIResponsesAdapter routing, skills-state quarantine, MCP getDecryptedEnv, resetUiActionCount', async () => {
+  // #3: createAdapterForProfile uses OpenAIResponsesAdapter for gpt-5 on api.openai.com
+  const oaAdapter = createAdapterForProfile({
+    id: 'oa1',
+    label: 'OpenAI',
+    preset: 'openai',
+    baseURL: 'https://api.openai.com/v1',
+    apiKey: 'sk-test-1234567890123456',
+    model: 'gpt-5.4',
+    enabled: true
+  })
+  assert.equal(oaAdapter instanceof OpenAIResponsesAdapter, true)
+
+  const gpt4Adapter = createAdapterForProfile({
+    id: 'oa2',
+    label: 'OpenAI',
+    preset: 'openai',
+    baseURL: 'https://api.openai.com/v1',
+    apiKey: 'sk-test-1234567890123456',
+    model: 'gpt-4.1',
+    enabled: true
+  })
+  assert.equal(gpt4Adapter instanceof OpenAIResponsesAdapter, false)
+
+  // #4: corrupt skills-state.json quarantined
+  const skDir = mkTmp('alto-reg-sk-')
+  try {
+    const stPath = path.join(skDir, 'skills-state.json')
+    fs.writeFileSync(stPath, '{corrupt json!!!')
+    new SkillStore(path.join(skDir, 'skills'), stPath)
+    const files = fs.readdirSync(skDir)
+    assert.equal(files.some((f) => f.startsWith('skills-state.json.corrupt-')), true)
+  } finally {
+    fs.rmSync(skDir, { recursive: true, force: true })
+  }
+
+  // #5: McpManager.getDecryptedEnv returns decrypted env copy
+  const mcpDir = mkTmp('alto-reg-mcp-')
+  try {
+    const keyHex = 'a'.repeat(64)
+    const mcp = new McpManager(path.join(mcpDir, 'mcp.json'), keyHex)
+    await mcp.saveServers([
+      {
+        id: 'connector_github',
+        name: 'GitHub',
+        command: 'npx',
+        args: [],
+        enabled: false,
+        env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'ghp_FAKE1234567890123456' }
+      }
+    ])
+    const reloaded = new McpManager(path.join(mcpDir, 'mcp.json'), keyHex)
+    assert.equal(reloaded.getDecryptedEnv('connector_github')?.GITHUB_PERSONAL_ACCESS_TOKEN, 'ghp_FAKE1234567890123456')
+  } finally {
+    fs.rmSync(mcpDir, { recursive: true, force: true })
+  }
+
+  // #6: resetUiActionCount does not throw
+  resetUiActionCount('test-sess')
+
+  // #1 & #2: confidential block + needs_design + ask_owner preflight on HarnessServer
+  const metaDir = mkTmp('alto-reg-srv-')
+  const ws = mkTmp('alto-reg-ws-')
+  const server = new HarnessServer({ sessionsRoot: path.join(metaDir, 'sessions'), port: 0 })
+  try {
+    const started = await server.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+
+    const sRes = await fetch(`${started.url}/v1/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'reg', cwd: ws })
+    })
+    const sid = ((await sRes.json()) as { session: { id: string } }).session.id
+
+    // Configure ONLY a free NVIDIA profile
+    await fetch(`${started.url}/v1/config/providers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        activeId: 'nv-free',
+        profiles: [
+          {
+            id: 'nv-free',
+            label: 'NVIDIA',
+            preset: 'nvidia',
+            baseURL: 'https://integrate.api.nvidia.com/v1',
+            apiKey: 'nvapi-FAKE1234567890123456',
+            model: 'qwen/qwen3-coder',
+            enabled: true
+          }
+        ]
+      })
+    })
+
+    // Mark project confidential -> must return 400 CONFIDENTIAL_BLOCKED
+    await fetch(`${started.url}/v1/projects/confidential`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: ws, confidential: true })
+    })
+    const confTurn = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'build something', mode: 'manual', providerId: 'nv-free', modelId: 'qwen/qwen3-coder', cwd: ws })
+    })
+    assert.equal(confTurn.status, 400)
+    const confJson = (await confTurn.json()) as { code?: string }
+    assert.equal(confJson.code, 'CONFIDENTIAL_BLOCKED')
+
+    // Unmark confidential -> checkDesign: true returns needs_design with 3 options
+    await fetch(`${started.url}/v1/projects/confidential`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: ws, confidential: false })
+    })
+    const designTurn = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'ساويلي موقع لمحل موبايلات', mode: 'plan_execute', checkDesign: true, cwd: ws })
+    })
+    assert.equal(designTurn.status, 200)
+    const designJson = (await designTurn.json()) as { status?: string; options?: unknown[] }
+    assert.equal(designJson.status, 'needs_design')
+    assert.equal(designJson.options?.length, 3)
+
+    // Stage 3 ask_owner preflight when paid orchestrator exists & is quota-limited
+    server.modelRegistry.upsertCard(
+      makeCard({ key: 'c:opus', accountId: 'c', provider: 'claude', modelId: 'claude-opus-4-6', cost: 'account' })
+    )
+    server.quotaLedger.recordLimit({ key: 'c:opus', accountId: 'c', kind: 'day' })
+    const askTurn = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'explain closures', mode: 'auto', checkDesign: false, cwd: ws })
+    })
+    assert.equal(askTurn.status, 200)
+    const askJson = (await askTurn.json()) as { status?: string; pick?: { kind: string; resetsAt?: number } }
+    assert.equal(askJson.status, 'ask_owner')
+    assert.equal(askJson.pick?.kind, 'ask_owner')
+    assert.ok(askJson.pick?.resetsAt)
   } finally {
     await server.stop()
     fs.rmSync(ws, { recursive: true, force: true })

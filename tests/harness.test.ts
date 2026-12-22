@@ -12,6 +12,7 @@ import { detectCliStatuses } from '../src/harness/cli-providers'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
 import { configureConnector, CONNECTOR_PRESETS, detectGoogleWorkspaceEmails, listConnectorStatuses, removeConnector } from '../src/harness/connectors'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
+import { APP_VERSION } from '../src/harness/version'
 import { McpManager, prioritizeTools, relocateMcpScreenshotLinks, type McpDiscoveredTool } from '../src/harness/mcp'
 import { createWavBufferFromPcm16, registerMediaTools } from '../src/harness/media-tools'
 import { MemoryStore, parseAutoLearnedMemories, projectKeyOf, registerMemoryTools } from '../src/harness/memory'
@@ -2243,7 +2244,7 @@ test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELET
   try {
     const hRes = await fetch(`${info.url}/health`)
     const hJson = (await hRes.json()) as { version: string }
-    assert.equal(hJson.version, '1.3.0')
+    assert.equal(hJson.version, APP_VERSION)
 
     const listRes = await fetch(`${info.url}/v1/connectors`, { headers })
     assert.equal(listRes.status, 200)

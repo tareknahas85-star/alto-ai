@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { writeAtomicText } from './atomic-write'
+import { quarantineCorruptFile, writeAtomicText } from './atomic-write'
 import { resolveSafePath } from './builtin-tools'
 import type { ToolRegistry } from './tools'
 import { APP_VERSION } from './version'
@@ -583,6 +583,9 @@ export class SkillStore {
           : []
       }
     } catch {
+      if (fs.existsSync(this.statePath)) {
+        quarantineCorruptFile(this.statePath)
+      }
       this.state = { enabledIds: [], disabledProjectIds: [] }
     }
   }

@@ -147,34 +147,34 @@ export async function generateDesignOptions(opts: {
   const designDir = path.join(ensureProjectAltoDir(opts.cwd), 'design')
   fs.mkdirSync(designDir, { recursive: true })
   const browser = opts.skipScreenshot ? null : findHeadlessBrowser()
-  const options: DesignOption[] = []
-
-  for (const index of [1, 2, 3] as const) {
-    const built = buildOptionHtml({
-      index,
-      goal: opts.goal,
-      personalTaNaLab: opts.personalTaNaLab !== false
+  const options = await Promise.all(
+    ([1, 2, 3] as const).map(async (index): Promise<DesignOption> => {
+      const built = buildOptionHtml({
+        index,
+        goal: opts.goal,
+        personalTaNaLab: opts.personalTaNaLab !== false
+      })
+      const htmlPath = path.join(designDir, `option-${index}.html`)
+      writeAtomicText(htmlPath, built.html)
+      let screenshotPath: string | undefined
+      if (browser) {
+        const pngPath = path.join(designDir, `option-${index}.png`)
+        const ok = await captureScreenshot(browser, htmlPath, pngPath)
+        if (ok) screenshotPath = pngPath
+      }
+      return {
+        index,
+        name: built.name,
+        tagline: built.tagline,
+        htmlPath,
+        ...(screenshotPath ? { screenshotPath } : {}),
+        palette: built.palette,
+        layoutNotes: built.layoutNotes
+      }
     })
-    const htmlPath = path.join(designDir, `option-${index}.html`)
-    writeAtomicText(htmlPath, built.html)
-    let screenshotPath: string | undefined
-    if (browser) {
-      const pngPath = path.join(designDir, `option-${index}.png`)
-      const ok = await captureScreenshot(browser, htmlPath, pngPath)
-      if (ok) screenshotPath = pngPath
-    }
-    options.push({
-      index,
-      name: built.name,
-      tagline: built.tagline,
-      htmlPath,
-      ...(screenshotPath ? { screenshotPath } : {}),
-      palette: built.palette,
-      layoutNotes: built.layoutNotes
-    })
-  }
+  )
 
-  return options
+  return options.sort((a, b) => a.index - b.index)
 }
 
 export function commitDesignChoice(opts: {

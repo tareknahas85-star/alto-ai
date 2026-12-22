@@ -173,6 +173,7 @@ export function App(): ReactElement {
   const [notebook, setNotebook] = useState<ProjectNotebook | null>(null)
   const [designOptions, setDesignOptions] = useState<DesignOption[]>([])
   const [orchAsk, setOrchAsk] = useState<Extract<OrchestratorStateResponse['pick'], { kind: 'ask_owner' }> | null>(null)
+  const [pendingPrompt, setPendingPrompt] = useState<{ text: string; attachments?: AttachmentInput[] } | null>(null)
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId
@@ -550,7 +551,11 @@ export function App(): ReactElement {
     return harnessClient.uploadSessionFile(sid, { ...file, cwd: targetCwd })
   }
 
-  const sendMessage = async (text: string, attachments?: AttachmentInput[]): Promise<void> => {
+  const sendMessage = async (
+    text: string,
+    attachments?: AttachmentInput[],
+    opts?: { skipDesignCheck?: boolean; allowFreeOrchestrator?: boolean }
+  ): Promise<void> => {
     let sid = activeSessionId
     const targetCwd = sid
       ? sessions.find((s) => s.id === sid)?.cwd ?? undefined
@@ -678,7 +683,7 @@ export function App(): ReactElement {
     }))
 
     try {
-      await harnessClient.runTurn(runSid, {
+      const turnResp = await harnessClient.runTurn(runSid, {
         text,
         providerId: selectedModel?.providerId ?? providers.activeId,
         modelId: selectedModel?.modelId,
@@ -689,8 +694,19 @@ export function App(): ReactElement {
         attachments,
         mode: routingMode,
         permissionMode,
-        mcpServerIds: activeMcpIds
+        mcpServerIds: activeMcpIds,
+        checkDesign: !opts?.skipDesignCheck && Boolean(targetCwd),
+        allowFreeOrchestrator: opts?.allowFreeOrchestrator === true
       })
+      if (turnResp.status === 'needs_design') {
+        setDesignOptions(turnResp.options)
+        setPendingPrompt({ text, attachments })
+      } else if (turnResp.status === 'ask_owner') {
+        setOrchAsk(turnResp.pick)
+        setPendingPrompt({ text, attachments })
+      } else {
+        setPendingPrompt(null)
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setGlobalNote(ui.noteSendFail(msg))
@@ -700,6 +716,9 @@ export function App(): ReactElement {
       patchRunState(runSid, () => EMPTY_RUN_STATE)
       await loadSessionEvents(runSid)
       await refreshSessions()
+      if (targetCwd) {
+        void harnessClient.getProjectNotebook(targetCwd).then(setNotebook).catch(() => {})
+      }
     }
   }
 
@@ -853,6 +872,24 @@ export function App(): ReactElement {
       alive = false
     }
   }, [health.ok, displayWorkspace])
+
+  useEffect(() => {
+    if (!displayWorkspace) {
+      setNotebook(null)
+      return
+    }
+    if (!health.ok) return
+    let alive = true
+    void harnessClient
+      .getProjectNotebook(displayWorkspace)
+      .then((nb) => {
+        if (alive) setNotebook(nb)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [health.ok, displayWorkspace, stepsOpen])
 
   const exportSessionMarkdown = (): void => {
     if (!activeSession || activeEvents.length === 0) return
@@ -1031,8 +1068,21 @@ export function App(): ReactElement {
             hasFreeOption={Boolean(orchAsk.freeOption)}
             lang={lang}
             onWait={() => setOrchAsk(null)}
-            onUseFree={() => setOrchAsk(null)}
-            onStop={() => setOrchAsk(null)}
+            onUseFree={() => {
+              const p = pendingPrompt
+              setOrchAsk(null)
+              setPendingPrompt(null)
+              if (p) {
+                void sendMessage(p.text, p.attachments, {
+                  allowFreeOrchestrator: true,
+                  skipDesignCheck: true
+                })
+              }
+            }}
+            onStop={() => {
+              setOrchAsk(null)
+              setPendingPrompt(null)
+            }}
           />
         )}
 
@@ -1041,19 +1091,31 @@ export function App(): ReactElement {
             options={designOptions}
             lang={lang}
             onPick={(idx, dest) => {
+              const p = pendingPrompt
               void harnessClient
                 .chooseDesignOption(displayWorkspace, idx, dest)
                 .then((res) => {
                   setDesignOptions([])
+                  setPendingPrompt(null)
                   setGlobalNote(ui.designChosenNote(res.chosen.name))
                   return harnessClient.getProjectNotebook(displayWorkspace)
                 })
                 .then((nb) => {
                   if (nb) setNotebook(nb)
+                  if (p) {
+                    void sendMessage(p.text, p.attachments, { skipDesignCheck: true })
+                  }
                 })
                 .catch(() => {})
             }}
-            onSkip={() => setDesignOptions([])}
+            onSkip={() => {
+              const p = pendingPrompt
+              setDesignOptions([])
+              setPendingPrompt(null)
+              if (p) {
+                void sendMessage(p.text, p.attachments, { skipDesignCheck: true })
+              }
+            }}
           />
         )}
 
@@ -1100,6 +1162,7 @@ export function App(): ReactElement {
           notebook={notebook}
           lang={lang}
           onNotebookChange={setNotebook}
+          onDesignOptions={(opts) => setDesignOptions(opts)}
           onClose={() => setStepsOpen(false)}
         />
       )}

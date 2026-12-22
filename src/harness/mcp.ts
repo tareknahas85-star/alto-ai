@@ -653,6 +653,12 @@ export class McpManager {
     return this.toStatus(nextCfg)
   }
 
+  getDecryptedEnv(serverId: string): Record<string, string> | undefined {
+    const cfg = this.configs.find((c) => c.id === serverId)
+    if (!cfg?.env) return undefined
+    return { ...cfg.env }
+  }
+
   async removeServer(id: string): Promise<boolean> {
     const idx = this.configs.findIndex((c) => c.id === id)
     if (idx < 0) return false

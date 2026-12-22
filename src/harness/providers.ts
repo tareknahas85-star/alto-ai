@@ -3,6 +3,7 @@ import { CliProviderAdapter, detectCliStatuses, type CliEngineKind } from './cli
 import type { LoopMessage, LoopToolCall } from './compaction'
 import { HarnessError, classifyError, type LlmErrorCode } from './errors'
 import { checkNetworkOnline } from './net-health'
+import { OpenAIResponsesAdapter } from './openai-responses'
 import type { QuotaLedger } from './quota-ledger'
 import { sleepAbortable, withRetry, type RetryPolicy } from './retry'
 import type { ToolDefinition } from './tools'
@@ -935,6 +936,14 @@ export function createAdapterForProfile(p: ConfiguredProviderProfile): LlmProvid
     return new CliProviderAdapter({ id: p.id, name: p.label, kind: cliKind })
   }
   const baseURL = (p.baseURL.trim() || PROVIDER_PRESETS[p.preset]?.baseURL || '').replace(/\/+$/, '')
+  if (p.preset === 'openai' && /api\.openai\.com/i.test(baseURL) && isReasoningOrGpt5Model(p.model)) {
+    return new OpenAIResponsesAdapter({
+      id: p.id,
+      name: p.label,
+      baseURL: baseURL || 'https://api.openai.com/v1',
+      apiKey: p.apiKey.trim()
+    })
+  }
   return new OpenAICompatAdapter({
     id: p.id,
     name: p.label,

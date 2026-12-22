@@ -506,17 +506,19 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                         placeholder={meta.defaultModel}
                         onChange={(e) => update(p.id, { model: e.target.value })}
                       />
-                        {p.preset === 'gemini' && (
+                        {(p.preset === 'gemini' || p.preset === 'custom') && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 }}>
-                            <div style={{ fontSize: 11, color: 'var(--teal)', lineHeight: 1.45 }}>
-                              {s.geminiApiCardNote}
-                            </div>
+                            {p.preset === 'gemini' && (
+                              <div style={{ fontSize: 11, color: 'var(--teal)', lineHeight: 1.45 }}>
+                                {s.geminiApiCardNote}
+                              </div>
+                            )}
                             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
                               <span style={{ color: 'var(--muted)' }}>{s.costTierLabel}:</span>
                               <select
                                 className="model-select"
                                 style={{ width: 'auto', padding: '2px 8px', fontSize: 11 }}
-                                value={p.costTier ?? 'free'}
+                                value={p.costTier ?? (p.preset === 'gemini' ? 'free' : 'paid_key')}
                                 onChange={(e) =>
                                   update(p.id, { costTier: e.target.value as 'free' | 'paid_key' })
                                 }

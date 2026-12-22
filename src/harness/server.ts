@@ -11,8 +11,8 @@ import { CheckpointManager } from './checkpoints'
 import { createVirtualCliProfiles, detectCliStatuses, detectCliStatusesAsync, launchCliLogin, type CliEngineKind } from './cli-providers'
 import type { LoopAttachment } from './compaction'
 import { configureConnector, listConnectorStatuses, removeConnector, type ConnectorConfigureInput } from './connectors'
-import { commitDesignChoice, generateDesignOptions, type DesignOption } from './design-options'
-import { registerDesktopTools } from './desktop-tools'
+import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions, type DesignOption } from './design-options'
+import { registerDesktopTools, resetUiActionCount } from './desktop-tools'
 import { HarnessError } from './errors'
 import { BackgroundJobManager, registerJobTools } from './jobs'
 import { McpManager, type McpServerSaveInput } from './mcp'
@@ -290,6 +290,8 @@ export class HarnessServer {
     const filteredGroups = groups.filter((g) => g.models.length > 0)
     try {
       this.modelRegistry.syncFromProfiles(effective, filteredGroups)
+      const orKey = effective.find((p) => p.preset === 'openrouter' && p.apiKey.trim())?.apiKey.trim()
+      void this.modelRegistry.refreshOpenRouterBenchmarks(orKey).catch(() => {})
     } catch {
       /* keep catalog serving even if registry write fails */
     }
@@ -512,7 +514,67 @@ export class HarnessServer {
             : undefined
         const effort: EffortLevel =
           body.effort === 'low' || body.effort === 'high' ? body.effort : 'medium'
-        const effectiveProfiles = this.getEffectiveProfiles()
+        const effectiveCwd =
+          (typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined) ??
+          this.sessions.getSession(sessionId)?.cwd ??
+          undefined
+        resetUiActionCount(sessionId)
+        const projectNb = effectiveCwd ? this.notebook.load(effectiveCwd) : null
+        const isConfidential = projectNb?.project.confidential === true
+
+        let effectiveProfiles = this.getEffectiveProfiles()
+        if (isConfidential) {
+          effectiveProfiles = effectiveProfiles.filter(
+            (p) =>
+              p.preset !== 'nvidia' &&
+              p.preset !== 'openrouter' &&
+              p.preset !== 'apinex' &&
+              p.preset !== 'ollama' &&
+              !(p.preset === 'gemini' && (p.costTier ?? 'free') === 'free') &&
+              !(p.preset === 'custom' && p.costTier === 'free')
+          )
+          if (!effectiveProfiles.some((p) => p.enabled)) {
+            sendJson(req, res, 400, {
+              error: 'المشروع سرّي (مدفوع بس) وما في أي مزوّد مدفوع أو حساب شخصي مفعّل حالياً.',
+              code: 'CONFIDENTIAL_BLOCKED'
+            })
+            return
+          }
+        }
+
+        // Addition A: offer 3 design direction options before first UI build if DESIGN.md does not exist
+        if (
+          body.checkDesign === true &&
+          effectiveCwd &&
+          !fs.existsSync(path.join(path.resolve(effectiveCwd), '.alto', 'design', 'DESIGN.md')) &&
+          shouldOfferDesignOptions(userText, { mode: mode === 'plan_execute' ? 'project' : 'one_step' })
+        ) {
+          const options = await generateDesignOptions({
+            cwd: effectiveCwd,
+            goal: userText,
+            personalTaNaLab: true
+          })
+          this.designOptionsCache.set(path.resolve(effectiveCwd), options)
+          sendJson(req, res, 200, { status: 'needs_design', options })
+          return
+        }
+
+        // Stage 3: never silently fall back to free orchestrator when paid orchestrators exist & are quota-limited
+        if (
+          (mode === 'auto' || mode === 'plan_execute') &&
+          body.allowFreeOrchestrator !== true &&
+          !this.candidatesResolver
+        ) {
+          const orchPick = pickOrchestrator(this.modelRegistry.listCards(), this.quotaLedger, {
+            minOrchestratorContext: 200_000,
+            orchestratorOrder: ['claude', 'gemini', 'openai'],
+            confidential: isConfidential
+          })
+          if (orchPick.kind === 'ask_owner' && orchPick.resetsAt !== undefined) {
+            sendJson(req, res, 200, { status: 'ask_owner', pick: orchPick })
+            return
+          }
+        }
 
         let candidates: ProviderCandidate[]
         let plannerCandidates: ProviderCandidate[] | undefined
@@ -580,8 +642,10 @@ export class HarnessServer {
 
         if (candidates.length === 0) {
           sendJson(req, res, 400, {
-            error: 'لا يوجد مزوّد ذكاء اصطناعي مفعّل. افتح الإعدادات وأضف مزوّداً مع مفتاح API صالح.',
-            code: 'AUTH'
+            error: isConfidential
+              ? 'المشروع سرّي (مدفوع بس) وما في أي مزوّد مدفوع أو حساب شخصي مفعّل حالياً.'
+              : 'لا يوجد مزوّد ذكاء اصطناعي مفعّل. افتح الإعدادات وأضف مزوّداً مع مفتاح API صالح.',
+            code: isConfidential ? 'CONFIDENTIAL_BLOCKED' : 'AUTH'
           })
           return
         }
@@ -593,7 +657,6 @@ export class HarnessServer {
           : []
         const extraTools = mcpServerIds.length > 0 ? await this.mcp.getToolsForSession(mcpServerIds) : undefined
 
-        const effectiveCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
         const result = await this.loop.runTurn({
           sessionId,
           userText,
@@ -609,6 +672,37 @@ export class HarnessServer {
           maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
           cwd: effectiveCwd
         })
+        if (effectiveCwd && (projectNb || mode === 'plan_execute')) {
+          try {
+            const nb = this.notebook.initOrLoad(effectiveCwd, userText.slice(0, 200))
+            nb.orchestrator = {
+              model: result.model,
+              since: nb.orchestrator.since || new Date().toISOString(),
+              freeApproved: body.allowFreeOrchestrator === true || nb.orchestrator.freeApproved
+            }
+            nb.stage = mode === 'plan_execute' ? 'build' : nb.stage || 'build'
+            nb.steps.push({
+              id: result.turnId.slice(0, 24),
+              title: userText.trim().slice(0, 80) || 'Turn',
+              kind: routingMeta?.intent === 'coding' ? 'code' : 'text',
+              grade: mode === 'plan_execute' ? 3 : 2,
+              status: 'verified',
+              files: [],
+              checks: [],
+              attempts: [
+                {
+                  model: result.model,
+                  account: result.provider,
+                  result: 'pass',
+                  at: new Date().toISOString()
+                }
+              ]
+            })
+            this.notebook.save(effectiveCwd, nb)
+          } catch {
+            /* keep turn response clean even if notebook write fails */
+          }
+        }
         // Non-blocking interactive self-learning memory extraction
         if (this.memory.getAutoLearnEnabled() && result.text.trim() && userText.trim().length >= 18) {
           const sessionObj = this.sessions.getSession(sessionId)
@@ -1219,12 +1313,16 @@ export class HarnessServer {
           sendJson(req, res, 400, { error: 'cwd is required' })
           return
         }
+        const connectorGhToken = this.mcp.getDecryptedEnv('connector_github')?.GITHUB_PERSONAL_ACCESS_TOKEN
         const out = await publishProjectToGitHub({
           cwd,
           repoName: typeof body.repoName === 'string' ? body.repoName : undefined,
           visibility: body.visibility === 'public' ? 'public' : 'private',
           confirmPublic: body.confirmPublic === true,
-          githubToken: typeof body.githubToken === 'string' ? body.githubToken : undefined,
+          githubToken:
+            typeof body.githubToken === 'string' && body.githubToken.trim()
+              ? body.githubToken.trim()
+              : connectorGhToken,
           dryRun: body.dryRun === true
         })
         sendJson(req, res, out.blocked ? 409 : out.ok ? 200 : 400, out)
@@ -1245,6 +1343,10 @@ export class HarnessServer {
       sendJson(req, res, 404, { error: 'Not found' })
     } catch (err) {
       if (err instanceof HarnessError) {
+        if (err.code === 'ABORTED' || /Request was aborted|aborted by user/i.test(err.message)) {
+          sendJson(req, res, 499, { aborted: true, error: err.message, code: 'ABORTED' })
+          return
+        }
         sendJson(req, res, err.status ?? 500, { error: err.message, code: err.code })
         return
       }

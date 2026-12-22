@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import {
@@ -36,6 +36,40 @@ interface InternalJob extends BackgroundJobSummary {
 
 export class BackgroundJobManager {
   private readonly jobs = new Map<string, InternalJob>()
+  private exitHookRegistered = false
+
+  constructor() {
+    if (!this.exitHookRegistered) {
+      this.exitHookRegistered = true
+      process.once('exit', () => {
+        this.killAllSync()
+      })
+    }
+  }
+
+  killAllSync(): void {
+    for (const job of this.jobs.values()) {
+      if (job.status !== 'running' || !job.pid) continue
+      try {
+        if (process.platform === 'win32') {
+          execFileSync('taskkill', ['/PID', String(job.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true
+          })
+        } else {
+          process.kill(-job.pid, 'SIGKILL')
+        }
+      } catch {
+        try {
+          job.child.kill('SIGKILL')
+        } catch {
+          /* ignore */
+        }
+      }
+      job.status = 'stopped'
+      job.endedAt = Date.now()
+    }
+  }
 
   private appendLog(job: InternalJob, chunk: string): void {
     if (!chunk) return
@@ -160,6 +194,9 @@ export class BackgroundJobManager {
       job.endedAt = Date.now()
       if (job.pid) {
         await killProcessTree(job.pid)
+        if (process.platform === 'win32') {
+          await new Promise((r) => setTimeout(r, 150))
+        }
       } else {
         try {
           job.child.kill('SIGKILL')

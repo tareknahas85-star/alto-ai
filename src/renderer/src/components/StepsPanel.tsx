@@ -1,14 +1,15 @@
-import { CheckCircle2, Clock, Lock, PlayCircle, ShieldAlert, UploadCloud, X, XCircle } from 'lucide-react'
+import { CheckCircle2, Clock, Lock, Palette, PlayCircle, ShieldAlert, UploadCloud, X, XCircle } from 'lucide-react'
 import { useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import { getUiStrings, type UiLang } from '../lib/i18n'
-import type { NotebookStep, ProjectNotebook } from '../types'
+import type { DesignOption, NotebookStep, ProjectNotebook } from '../types'
 
 interface StepsPanelProps {
   cwd: string | null
   notebook: ProjectNotebook | null
   lang: UiLang
   onNotebookChange: (next: ProjectNotebook | null) => void
+  onDesignOptions?: (opts: DesignOption[]) => void
   onClose: () => void
 }
 
@@ -20,7 +21,7 @@ function StatusIcon({ status }: { status: NotebookStep['status'] }): ReactElemen
   return <Clock size={14} style={{ color: 'var(--muted)' }} />
 }
 
-export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onClose }: StepsPanelProps): ReactElement {
+export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOptions, onClose }: StepsPanelProps): ReactElement {
   const s = getUiStrings(lang)
   const [busy, setBusy] = useState(false)
   const [pubMsg, setPubMsg] = useState('')
@@ -187,6 +188,26 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onClose }: S
 
       {cwd && (
         <div style={{ padding: 12, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {onDesignOptions && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ width: '100%', justifyContent: 'center', gap: 6 }}
+              disabled={busy}
+              onClick={() => {
+                setBusy(true)
+                setPubError('')
+                void harnessClient
+                  .generateDesignOptions(cwd, notebook?.project.goal || 'UI Design')
+                  .then((opts) => onDesignOptions(opts))
+                  .catch((err) => setPubError(err instanceof Error ? err.message : String(err)))
+                  .finally(() => setBusy(false))
+              }}
+            >
+              <Palette size={13} />
+              {s.stepsDesignBtn}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-sm"

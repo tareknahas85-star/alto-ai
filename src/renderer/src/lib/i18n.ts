@@ -366,6 +366,7 @@ export interface UiStrings {
   stepsOrchLabel: string
   stepsStoppedTitle: string
   stepsPublishBtn: string
+  stepsDesignBtn: string
   stepsPublishPrivateOnly: string
   stepsSecretBlocked: (count: number) => string
   stepsPublishOk: (url: string) => string
@@ -716,6 +717,7 @@ const AR: UiStrings = {
   stepsOrchLabel: 'الأوركستريتور',
   stepsStoppedTitle: 'وين وقف الشغل',
   stepsPublishBtn: 'نشر خاص على GitHub',
+  stepsDesignBtn: 'اقترح 3 تصاميم',
   stepsPublishPrivateOnly: 'النشر بيكون خاص (Private) تلقائياً وبيفحص الأسرار قبل الرفع.',
   stepsSecretBlocked: (count) => `انحجب النشر: لقينا ${count} سر/مفتاح محتمل جوا الملفات.`,
   stepsPublishOk: (url) => `انرفع المشروع بشكل خاص: ${url}`,
@@ -1066,6 +1068,7 @@ const EN: UiStrings = {
   stepsOrchLabel: 'Orchestrator',
   stepsStoppedTitle: 'Stopped At',
   stepsPublishBtn: 'Publish private to GitHub',
+  stepsDesignBtn: 'Suggest 3 designs',
   stepsPublishPrivateOnly: 'Always defaults to Private and runs a secret scan before pushing.',
   stepsSecretBlocked: (count) => `Publish blocked: detected ${count} potential secret(s) in workspace files.`,
   stepsPublishOk: (url) => `Published privately: ${url}`,

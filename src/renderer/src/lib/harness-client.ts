@@ -210,9 +210,18 @@ class HarnessClient {
       mode?: RoutingMode
       permissionMode?: PermissionMode
       mcpServerIds?: string[]
+      checkDesign?: boolean
+      allowFreeOrchestrator?: boolean
     }
-  ): Promise<{ turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }> {
+  ): Promise<
+    | { status: 'completed'; result: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number } }
+    | { status: 'needs_design'; options: import('../types').DesignOption[] }
+    | { status: 'ask_owner'; pick: Extract<import('../types').OrchestratorStateResponse['pick'], { kind: 'ask_owner' }> }
+  > {
     const { status, data } = await this.req<{
+      status?: 'needs_design' | 'ask_owner'
+      options?: import('../types').DesignOption[]
+      pick?: Extract<import('../types').OrchestratorStateResponse['pick'], { kind: 'ask_owner' }>
       result?: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }
       error?: string
       code?: string
@@ -220,12 +229,18 @@ class HarnessClient {
       method: 'POST',
       body: JSON.stringify(payload)
     })
+    if (status === 200 && data.status === 'needs_design' && Array.isArray(data.options)) {
+      return { status: 'needs_design', options: data.options }
+    }
+    if (status === 200 && data.status === 'ask_owner' && data.pick) {
+      return { status: 'ask_owner', pick: data.pick }
+    }
     if (status !== 200 || !data.result) {
       const err = new Error(data.error ?? `Request failed (${status})`) as Error & { code?: string }
       err.code = data.code
       throw err
     }
-    return data.result
+    return { status: 'completed', result: data.result }
   }
 
   async abort(sessionId: string): Promise<boolean> {
