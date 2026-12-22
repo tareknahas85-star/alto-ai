@@ -269,7 +269,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.0.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.0.1' })
       return
     }
 

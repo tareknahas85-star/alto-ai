@@ -9,7 +9,7 @@ import { isBlockedShellCommand, registerCoreTools, resolveSafePath } from '../sr
 import { buildSimpleDiff, CheckpointManager } from '../src/harness/checkpoints'
 import { detectCliStatuses } from '../src/harness/cli-providers'
 import { compactMessages, estimateMessageChars, findBalancedCutPoints, type LoopMessage } from '../src/harness/compaction'
-import { configureConnector, listConnectorStatuses, removeConnector } from '../src/harness/connectors'
+import { configureConnector, detectGoogleWorkspaceEmails, listConnectorStatuses, removeConnector } from '../src/harness/connectors'
 import { classifyError, HarnessError, parseRetryAfterMs } from '../src/harness/errors'
 import { McpManager, prioritizeTools, type McpDiscoveredTool } from '../src/harness/mcp'
 import { MemoryStore, projectKeyOf, registerMemoryTools } from '../src/harness/memory'
@@ -2213,7 +2213,7 @@ test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELET
   try {
     const hRes = await fetch(`${info.url}/health`)
     const hJson = (await hRes.json()) as { version: string }
-    assert.equal(hJson.version, '1.0.0')
+    assert.equal(hJson.version, '1.0.1')
 
     const listRes = await fetch(`${info.url}/v1/connectors`, { headers })
     assert.equal(listRes.status, 200)
@@ -2255,6 +2255,88 @@ test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELET
     assert.equal(gate.requiresApproval('smart', 's1', 'mcp__connector_google_workspace__send_gmail_message', { to: 'a@b.com' }).needed, true)
   } finally {
     await srv.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.0.1: Google Workspace detects local credentials, connects without OAuth Client ID/Secret, and auto-injects user_google_email', async () => {
+  const root = tmp('alto-gw-101-')
+  const credDir = path.join(root, 'credentials')
+  const serverScript = path.join(root, 'fake-gw-mcp.cjs')
+  try {
+    // Prepare temp creds dir (email JSON + non-email oauth_states.json)
+    const fs = await import('node:fs')
+    fs.mkdirSync(credDir, { recursive: true })
+    writeFileSync(path.join(credDir, 'oauth_states.json'), '{}', 'utf8')
+    writeFileSync(path.join(credDir, 'alice@gmail.com.json'), '{"token":"secret-should-never-be-read"}', 'utf8')
+
+    const detected = detectGoogleWorkspaceEmails(credDir)
+    assert.deepEqual(detected, ['alice@gmail.com'])
+
+    // Connecting Google Workspace with empty env succeeds and auto-stores detected USER_GOOGLE_EMAIL
+    const mcp = new McpManager(path.join(root, 'mcp-servers.json'))
+    const listed = listConnectorStatuses(mcp, {
+      checkBinary: () => true,
+      checkGhLoggedIn: () => false,
+      detectGoogleEmails: () => detected
+    })
+    const gw = listed.find((c) => c.id === 'connector_google_workspace')
+    assert.ok(gw)
+    assert.deepEqual(gw.detectedGoogleEmails, ['alice@gmail.com'])
+    assert.equal(gw.fields.every((f) => !f.required), true)
+
+    const configured = await configureConnector(
+      mcp,
+      'connector_google_workspace',
+      { autoConnect: false },
+      {
+        checkBinary: () => true,
+        checkGhLoggedIn: () => false,
+        detectGoogleEmails: () => detected
+      }
+    )
+    assert.equal(configured.connector.installed, true)
+    assert.deepEqual(configured.connector.configuredKeys, ['USER_GOOGLE_EMAIL'])
+    assert.ok(!JSON.stringify(configured).includes('secret-should-never-be-read'))
+
+    // Verify McpManager removes user_google_email from required and auto-injects it on call
+    writeFileSync(
+      serverScript,
+      `
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'fake-gw', version: '1.0' } } }) + '\\n');
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'list_calendars', description: 'List calendars', inputSchema: { type: 'object', properties: { user_google_email: { type: 'string' } }, required: ['user_google_email'] } }] } }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'CAL_FOR:' + msg.params.arguments.user_google_email }] } }) + '\\n');
+  }
+});
+`,
+      'utf8'
+    )
+
+    await mcp.upsertServer({
+      id: 'fake_gw',
+      name: 'Fake GW',
+      command: process.execPath,
+      args: [serverScript],
+      env: { USER_GOOGLE_EMAIL: 'alice@gmail.com' },
+      enabled: true
+    })
+    const tools = await mcp.getToolsForSession(['fake_gw'])
+    assert.equal(tools.length, 1)
+    assert.equal(tools[0].parameters.required, undefined)
+    assert.ok(tools[0].description.includes('alice@gmail.com'))
+    const callOut = await tools[0].execute({}, { sessionId: 's1', callId: 'c1' })
+    assert.equal(callOut, 'CAL_FOR:alice@gmail.com')
+
+    await mcp.disconnectAll()
+  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })

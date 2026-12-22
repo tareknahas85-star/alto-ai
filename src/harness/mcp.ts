@@ -246,7 +246,7 @@ class McpStdioConnection {
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'alto-clean', version: '1.0.0' }
+        clientInfo: { name: 'alto-clean', version: '1.0.1' }
       },
       60_000
     )
@@ -563,15 +563,39 @@ export class McpManager {
       const rt = this.runtimes.get(id)
       if (status.status !== 'connected' || !rt?.conn) continue
       const conn = rt.conn
+      const defaultGoogleEmail = cfg.env?.USER_GOOGLE_EMAIL?.trim()
       for (const discovered of prioritizeTools(rt.tools, cfg.preferredTools).slice(0, maxPerServer)) {
         if (tools.length >= maxTotal) break
+        const hasGoogleEmailParam =
+          Boolean(defaultGoogleEmail) && Object.hasOwn(discovered.inputSchema.properties, 'user_google_email')
+        const parameters = hasGoogleEmailParam
+          ? {
+              ...discovered.inputSchema,
+              ...(discovered.inputSchema.required
+                ? { required: discovered.inputSchema.required.filter((r) => r !== 'user_google_email') }
+                : {})
+            }
+          : discovered.inputSchema
+        if (hasGoogleEmailParam && parameters.required && parameters.required.length === 0) {
+          delete parameters.required
+        }
+        const description = hasGoogleEmailParam
+          ? `[MCP:${cfg.name}] ${discovered.description} (default user_google_email: ${defaultGoogleEmail})`
+          : `[MCP:${cfg.name}] ${discovered.description}`
         tools.push({
           name: discovered.fullName,
-          description: `[MCP:${cfg.name}] ${discovered.description}`,
+          description,
           category: 'mcp',
-          parameters: discovered.inputSchema,
+          parameters,
           timeoutMs: 60_000,
-          execute: async (args, ctx) => conn.callTool(discovered.name, args, ctx.signal, ctx.cwd)
+          execute: async (args, ctx) => {
+            const effectiveArgs =
+              hasGoogleEmailParam &&
+              !(typeof args.user_google_email === 'string' && args.user_google_email.trim())
+                ? { ...args, user_google_email: defaultGoogleEmail! }
+                : args
+            return conn.callTool(discovered.name, effectiveArgs, ctx.signal, ctx.cwd)
+          }
         })
       }
     }

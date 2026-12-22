@@ -329,6 +329,7 @@ export interface ConnectorFieldSpec {
   placeholder: string
   secret?: boolean
   required: boolean
+  advanced?: boolean
 }
 
 export interface ConnectorStatus {
@@ -343,6 +344,7 @@ export interface ConnectorStatus {
   setupUrlLabel?: string
   supportsGhCliImport?: boolean
   ghLoggedIn?: boolean
+  detectedGoogleEmails?: string[]
   fields: ConnectorFieldSpec[]
   notes: string
   installed: boolean

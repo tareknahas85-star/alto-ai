@@ -136,6 +136,7 @@ export function McpModal({
   const [connectorDraftEnv, setConnectorDraftEnv] = useState<Record<string, Record<string, string>>>({})
   const [connectorBusy, setConnectorBusy] = useState<Record<string, boolean>>({})
   const [connectorMsg, setConnectorMsg] = useState<Record<string, { kind: 'ok' | 'err'; text: string }>>({})
+  const [showAdvanced, setShowAdvanced] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [saving, setSaving] = useState(false)
   const [note, setNote] = useState('')
@@ -409,6 +410,10 @@ export function McpModal({
                   const msg = connectorMsg[c.id]
                   const inChat = activeMcpIds.includes(c.id)
                   const draftValues = connectorDraftEnv[c.id] ?? {}
+                  const basicFields = c.fields.filter((f) => !f.advanced)
+                  const advancedFields = c.fields.filter((f) => f.advanced)
+                  const isOneClick = c.fields.every((f) => !f.required)
+                  const advOpen = Boolean(showAdvanced[c.id])
                   return (
                     <div
                       key={c.id}
@@ -455,6 +460,12 @@ export function McpModal({
                               <span className={`connector-badge ${c.runtimeInstalled ? 'badge-runtime-ok' : 'badge-err'}`}>
                                 {c.runtimeBinary} {c.runtimeInstalled ? 'جاهز' : 'غير مثبّت'}
                               </span>
+                              {c.detectedGoogleEmails && c.detectedGoogleEmails.length > 0 && (
+                                <span className="connector-badge badge-ok" dir="ltr">
+                                  <CheckCircle2 size={11} />
+                                  حساب Google جاهز: {c.detectedGoogleEmails[0]}
+                                </span>
+                              )}
                               {inChat && (
                                 <span className="connector-badge badge-in-chat">
                                   <CheckCircle2 size={11} />
@@ -466,7 +477,7 @@ export function McpModal({
                           </div>
                         </div>
 
-                        {c.setupUrl && (
+                        {c.setupUrl && advancedFields.length === 0 && (
                           <button
                             type="button"
                             className="btn btn-sm"
@@ -483,10 +494,12 @@ export function McpModal({
                         <div className="connector-warn">{c.runtimeInstallHint}</div>
                       )}
 
-                      {c.fields.length > 0 && (
+                      {basicFields.length > 0 && (
                         <div className="field-grid">
-                          {c.fields.map((f) => {
+                          {basicFields.map((f) => {
                             const saved = c.configuredKeys.includes(f.key)
+                            const detectedEmail =
+                              f.key === 'USER_GOOGLE_EMAIL' ? c.detectedGoogleEmails?.[0] : undefined
                             return (
                               <div key={f.key} className="field">
                                 <label>
@@ -498,12 +511,77 @@ export function McpModal({
                                   type={f.secret ? 'password' : 'text'}
                                   className="ltr"
                                   value={draftValues[f.key] ?? ''}
-                                  placeholder={saved ? 'اتركه فارغاً للإبقاء على القيمة المحفوظة' : f.placeholder}
+                                  placeholder={
+                                    saved
+                                      ? 'اتركه فارغاً للإبقاء على القيمة المحفوظة'
+                                      : detectedEmail
+                                        ? `${detectedEmail} (مكتشف تلقائياً)`
+                                        : f.placeholder
+                                  }
                                   onChange={(e) => setFieldValue(c.id, f.key, e.target.value)}
                                 />
                               </div>
                             )
                           })}
+                        </div>
+                      )}
+
+                      {advancedFields.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ alignSelf: 'flex-start', opacity: 0.85 }}
+                            onClick={() => setShowAdvanced((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
+                          >
+                            ⚙️ إعدادات OAuth متقدمة (اختياري) {advOpen ? '▲' : '▼'}
+                          </button>
+                          {advOpen && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 8,
+                                padding: 10,
+                                borderRadius: 9,
+                                border: '1px dashed var(--border)',
+                                background: 'var(--bg)'
+                              }}
+                            >
+                              <div className="field-grid">
+                                {advancedFields.map((f) => {
+                                  const saved = c.configuredKeys.includes(f.key)
+                                  return (
+                                    <div key={f.key} className="field">
+                                      <label>
+                                        {f.label}{' '}
+                                        {saved ? <span style={{ color: 'var(--ok)', fontWeight: 700 }}>(محفوظ)</span> : null}
+                                      </label>
+                                      <input
+                                        type={f.secret ? 'password' : 'text'}
+                                        className="ltr"
+                                        value={draftValues[f.key] ?? ''}
+                                        placeholder={saved ? 'اتركه فارغاً للإبقاء على القيمة المحفوظة' : f.placeholder}
+                                        onChange={(e) => setFieldValue(c.id, f.key, e.target.value)}
+                                      />
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                              {c.setupUrl && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  style={{ alignSelf: 'flex-start' }}
+                                  onClick={() => void window.altoClean.openExternal(c.setupUrl!)}
+                                  title={c.setupUrl}
+                                >
+                                  <ExternalLink size={12} />
+                                  {c.setupUrlLabel ?? 'إعداد'}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -517,7 +595,7 @@ export function McpModal({
                           <Plug size={13} />
                           {isBusy
                             ? 'جاري التوصيل...'
-                            : c.fields.length === 0
+                            : isOneClick
                               ? c.status === 'connected'
                                 ? 'إعادة التحقق'
                                 : 'توصيل بنقرة واحدة'

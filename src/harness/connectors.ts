@@ -1,4 +1,7 @@
 import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { HarnessError } from './errors'
 import type { McpManager, McpServerStatus } from './mcp'
 
@@ -10,6 +13,7 @@ export interface ConnectorFieldSpec {
   placeholder: string
   secret?: boolean
   required: boolean
+  advanced?: boolean
 }
 
 export interface ConnectorPreset {
@@ -41,6 +45,7 @@ export interface ConnectorStatus {
   setupUrlLabel?: string
   supportsGhCliImport?: boolean
   ghLoggedIn?: boolean
+  detectedGoogleEmails?: string[]
   fields: ConnectorFieldSpec[]
   notes: string
   installed: boolean
@@ -73,40 +78,42 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     setupUrlLabel: 'إنشاء OAuth Client ID',
     fields: [
       {
+        key: 'USER_GOOGLE_EMAIL',
+        label: 'بريد Google (اختياري — يُكتشف تلقائياً)',
+        placeholder: 'name@gmail.com',
+        required: false
+      },
+      {
         key: 'GOOGLE_OAUTH_CLIENT_ID',
-        label: 'OAuth Client ID',
+        label: 'OAuth Client ID (اختياري)',
         placeholder: '123456-xxxx.apps.googleusercontent.com',
-        required: true
+        required: false,
+        advanced: true
       },
       {
         key: 'GOOGLE_OAUTH_CLIENT_SECRET',
-        label: 'OAuth Client Secret',
+        label: 'OAuth Client Secret (اختياري)',
         placeholder: 'GOCSPX-...',
         secret: true,
-        required: true
-      },
-      {
-        key: 'USER_GOOGLE_EMAIL',
-        label: 'بريد Google (اختياري)',
-        placeholder: 'name@gmail.com',
-        required: false
+        required: false,
+        advanced: true
       }
     ],
     preferredTools: [
-      'start_google_auth',
       'search_gmail_messages',
       'get_gmail_message_content',
       'send_gmail_message',
-      'draft_gmail_message',
       'search_drive_files',
       'get_drive_file_content',
+      'create_drive_file',
       'list_calendars',
       'get_events',
       'manage_event',
       'get_doc_content',
-      'read_sheet_values'
+      'read_sheet_values',
+      'modify_sheet_values'
     ],
-    notes: 'عند أول استدعاء، يفتح المتصفح تلقائياً لإكمال تسجيل الدخول الرسمي عبر Google OAuth.'
+    notes: 'يكتشف حساب Google المسجّل محلياً تلقائياً ويتصل بنقرة واحدة بدون إعدادات معقدة. يمكنك فتح الإعدادات المتقدمة فقط إذا أردت استخدام Google OAuth Client مخصص.'
   },
   {
     id: 'connector_github',
@@ -230,14 +237,35 @@ export function importGhCliToken(): string | null {
   }
 }
 
+const GOOGLE_EMAIL_FILE_RE = /^([^@\s]+@[^@\s]+\.[^@\s]+)\.json$/i
+
+export function detectGoogleWorkspaceEmails(credDir?: string): string[] {
+  const targetDir =
+    credDir ?? process.env.GOOGLE_MCP_CREDENTIALS_DIR ?? path.join(os.homedir(), '.google_workspace_mcp', 'credentials')
+  try {
+    if (!fs.existsSync(targetDir)) return []
+    const files = fs.readdirSync(targetDir)
+    const emails: string[] = []
+    for (const file of files) {
+      const match = file.match(GOOGLE_EMAIL_FILE_RE)
+      if (match?.[1]) emails.push(match[1])
+    }
+    return emails.sort((a, b) => a.localeCompare(b))
+  } catch {
+    return []
+  }
+}
+
 function buildConnectorStatus(
   preset: ConnectorPreset,
   server: McpServerStatus | undefined,
   checkBinary: (bin: string) => boolean,
-  checkGhLoggedIn: () => boolean
+  checkGhLoggedIn: () => boolean,
+  detectGoogleEmails: () => string[]
 ): ConnectorStatus {
   const runtimeInstalled = checkBinary(preset.runtimeBinary)
   const ghLoggedIn = preset.supportsGhCliImport ? checkGhLoggedIn() : undefined
+  const detectedGoogleEmails = preset.id === 'connector_google_workspace' ? detectGoogleEmails() : undefined
   return {
     id: preset.id,
     name: preset.name,
@@ -249,6 +277,7 @@ function buildConnectorStatus(
     ...(preset.setupUrl ? { setupUrl: preset.setupUrl } : {}),
     ...(preset.setupUrlLabel ? { setupUrlLabel: preset.setupUrlLabel } : {}),
     ...(preset.supportsGhCliImport ? { supportsGhCliImport: true, ghLoggedIn } : {}),
+    ...(detectedGoogleEmails !== undefined ? { detectedGoogleEmails } : {}),
     fields: preset.fields,
     notes: preset.notes,
     installed: Boolean(server),
@@ -263,12 +292,19 @@ function buildConnectorStatus(
 
 export function listConnectorStatuses(
   mcp: McpManager,
-  deps?: { checkBinary?: (bin: string) => boolean; checkGhLoggedIn?: () => boolean }
+  deps?: {
+    checkBinary?: (bin: string) => boolean
+    checkGhLoggedIn?: () => boolean
+    detectGoogleEmails?: () => string[]
+  }
 ): ConnectorStatus[] {
   const checkBin = deps?.checkBinary ?? isBinaryInstalled
   const checkGh = deps?.checkGhLoggedIn ?? isGhCliLoggedIn
+  const detectGoogle = deps?.detectGoogleEmails ?? (() => detectGoogleWorkspaceEmails())
   const serverMap = new Map(mcp.listServers().map((s) => [s.id, s]))
-  return CONNECTOR_PRESETS.map((preset) => buildConnectorStatus(preset, serverMap.get(preset.id), checkBin, checkGh))
+  return CONNECTOR_PRESETS.map((preset) =>
+    buildConnectorStatus(preset, serverMap.get(preset.id), checkBin, checkGh, detectGoogle)
+  )
 }
 
 export async function configureConnector(
@@ -279,6 +315,7 @@ export async function configureConnector(
     importGhToken?: () => string | null
     checkBinary?: (bin: string) => boolean
     checkGhLoggedIn?: () => boolean
+    detectGoogleEmails?: () => string[]
   }
 ): Promise<{ connector: ConnectorStatus; servers: McpServerStatus[] }> {
   const preset = getConnectorPreset(id)
@@ -311,6 +348,14 @@ export async function configureConnector(
   const enabled = input.enabled !== false
   const existing = mcp.listServers().find((s) => s.id === preset.id)
   const existingKeys = new Set(existing?.envKeys ?? [])
+  const detectGoogle = deps?.detectGoogleEmails ?? (() => detectGoogleWorkspaceEmails())
+
+  if (preset.id === 'connector_google_workspace' && !cleanEnv.USER_GOOGLE_EMAIL && !existingKeys.has('USER_GOOGLE_EMAIL')) {
+    const detected = detectGoogle()
+    if (detected.length > 0) {
+      cleanEnv.USER_GOOGLE_EMAIL = detected[0]
+    }
+  }
 
   if (enabled) {
     for (const field of preset.fields) {
@@ -342,7 +387,7 @@ export async function configureConnector(
   const checkBin = deps?.checkBinary ?? isBinaryInstalled
   const checkGh = deps?.checkGhLoggedIn ?? isGhCliLoggedIn
   return {
-    connector: buildConnectorStatus(preset, server, checkBin, checkGh),
+    connector: buildConnectorStatus(preset, server, checkBin, checkGh, detectGoogle),
     servers: mcp.listServers()
   }
 }
