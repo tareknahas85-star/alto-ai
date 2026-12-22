@@ -12,6 +12,7 @@ import type {
   PublicProviderProfile,
   RoutingMode,
   SessionEvent,
+  SkillSummary,
   TurnChangesSummary,
   TurnDiffView
 } from '../types'
@@ -55,6 +56,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; label: string; desc: string; 
   { cmd: '/plan', label: 'خطة ← تنفيذ', desc: 'تخطيط منظم ثم تنفيذ تلقائي', template: 'خطط ثم نفّذ: ' },
   { cmd: '/fix', label: 'إصلاح خطأ', desc: 'تشخيص جذر المشكلة وإصلاحها مع التحقق', template: 'شخّص وأصلح المشكلة التالية وتحقق بالاختبارات: ' },
   { cmd: '/review', label: 'مراجعة الكود', desc: 'فحص الجودة والأمان في المشروع', template: 'راجع الكود في المشروع الحالي وأبلغني عن أي أخطاء أو مشاكل أمان مع الأدلة.' },
+  { cmd: '/skills', label: 'السكيلز', desc: 'فتح مكتبة السكيلز وإدارتها' },
   { cmd: '/memory', label: 'الذاكرة', desc: 'فتح إدارة الذاكرة المعزولة' },
   { cmd: '/clear', label: 'محادثة جديدة', desc: 'بدء جلسة نظيفة جديدة' }
 ]
@@ -253,6 +255,8 @@ interface ChatViewProps {
   statusNote: string
   pendingApproval: PendingApproval | null
   activeMcpCount?: number
+  skills?: SkillSummary[]
+  activeSkillsCount?: number
   hasProvider: boolean
   profiles: PublicProviderProfile[]
   catalog: ModelCatalogGroup[]
@@ -271,6 +275,7 @@ interface ChatViewProps {
   onApprovalDecision: (approvalId: string, decision: ApprovalDecision) => void
   onOpenSettings: () => void
   onOpenMemory: () => void
+  onOpenSkills?: () => void
   onNewSession: () => void
 }
 
@@ -321,6 +326,8 @@ export function ChatView({
   statusNote,
   pendingApproval,
   activeMcpCount = 0,
+  skills = [],
+  activeSkillsCount = 0,
   hasProvider,
   profiles,
   catalog,
@@ -339,6 +346,7 @@ export function ChatView({
   onApprovalDecision,
   onOpenSettings,
   onOpenMemory,
+  onOpenSkills,
   onNewSession
 }: ChatViewProps): ReactElement {
   const [input, setInput] = useState('')
@@ -501,10 +509,26 @@ export function ChatView({
   const slashMatches = useMemo(() => {
     if (running || !input.startsWith('/') || input.includes(' ') || input.includes('\n')) return []
     const needle = input.toLowerCase()
-    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(needle))
-  }, [input, running])
+    const base = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(needle))
+    const skillCmds = skills
+      .filter((s) => s.enabled || needle.length > 1)
+      .map((s) => ({
+        cmd: `/${s.slug}`,
+        label: s.name,
+        desc: s.description.slice(0, 65),
+        template: `/${s.slug} `
+      }))
+      .filter((c) => c.cmd.toLowerCase().startsWith(needle) || c.label.toLowerCase().includes(needle.slice(1)))
+      .slice(0, 8)
+    return [...base, ...skillCmds]
+  }, [input, running, skills])
 
-  const applySlashCommand = (cmd: (typeof SLASH_COMMANDS)[number]): void => {
+  const applySlashCommand = (cmd: { cmd: string; label: string; desc: string; template?: string }): void => {
+    if (cmd.cmd === '/skills') {
+      setInput('')
+      onOpenSkills?.()
+      return
+    }
     if (cmd.cmd === '/memory') {
       setInput('')
       onOpenMemory()
@@ -885,7 +909,11 @@ export function ChatView({
 
           <div className="composer-hint">
             <span>{voiceNote || 'التخزين: Append-Only JSONL + ذاكرة معزولة لكل مشروع'}</span>
-            <span>الأدوات: 15 أساسية{activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}</span>
+            <span>
+              الأدوات: 16 أساسية
+              {activeSkillsCount > 0 ? ` + سكيلز (${activeSkillsCount})` : ''}
+              {activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}
+            </span>
           </div>
         </div>
       </div>

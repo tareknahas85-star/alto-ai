@@ -7,6 +7,7 @@ import type { CheckpointManager, TurnChangesSummary } from './checkpoints'
 import { compactMessages, type LoopAttachment, type LoopMessage } from './compaction'
 import { classifyError, HarnessError, type LlmErrorCode } from './errors'
 import type { MemoryStore } from './memory'
+import type { SkillStore } from './skills'
 import {
   PermissionGate,
   type ApprovalRequestEvent,
@@ -107,6 +108,7 @@ export interface AgentLoopOptions {
   router: ProviderRouter
   permissions?: PermissionGate
   memory?: MemoryStore
+  skills?: SkillStore
   checkpoints?: CheckpointManager
   defaultSystemPrompt?: string
   maxSteps?: number
@@ -209,6 +211,7 @@ export class AgentLoop {
   private readonly router: ProviderRouter
   private readonly permissions: PermissionGate
   private readonly memory?: MemoryStore
+  private readonly skills?: SkillStore
   private readonly checkpoints?: CheckpointManager
   private readonly defaultSystemPrompt: string
   private readonly maxSteps: number
@@ -233,6 +236,7 @@ export class AgentLoop {
     this.router = opts.router
     this.permissions = opts.permissions ?? new PermissionGate()
     this.memory = opts.memory
+    this.skills = opts.skills
     this.checkpoints = opts.checkpoints
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
@@ -337,7 +341,9 @@ export class AgentLoop {
       const basePrompt = opts.systemPrompt ?? this.defaultSystemPrompt
       const osLabel = process.platform === 'win32' ? 'Windows (PowerShell)' : process.platform
       const memoryBlock = this.memory?.buildPromptBlock(effectiveCwd) ?? ''
-      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${memoryBlock ? `\n\n${memoryBlock}` : ''}`
+      const explicitSkillSlugs = this.skills?.extractExplicitSkillSlugs(opts.userText, effectiveCwd) ?? []
+      const skillsBlock = this.skills?.buildPromptBlock(effectiveCwd, explicitSkillSlugs) ?? ''
+      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
       let messages = rebuildMessagesFromEvents(events, systemPrompt)
       const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 18), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)

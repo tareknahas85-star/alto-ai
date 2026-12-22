@@ -1,4 +1,4 @@
-import { Brain, Folder, FolderPlus, Layers, MessageSquare, MessageSquarePlus, Moon, Plug, Search, Settings, Sun, Trash2 } from 'lucide-react'
+import { Brain, Folder, FolderPlus, Layers, MessageSquare, MessageSquarePlus, Moon, Plug, Search, Settings, Sparkles, Sun, Trash2 } from 'lucide-react'
 import type { ReactElement } from 'react'
 import type { ProjectRecord, SessionMeta, ThemeMode } from '../types'
 
@@ -11,6 +11,7 @@ interface SidebarProps {
   searchQuery: string
   theme: ThemeMode
   version: string
+  skillsCount: number
   mcpCount: number
   onToggleTheme: () => void
   onSelectProject: (projectId: string | null) => void
@@ -21,6 +22,7 @@ interface SidebarProps {
   onNew: () => void
   onDelete: (id: string) => void
   onOpenMemory: () => void
+  onOpenSkills: () => void
   onOpenMcp: () => void
   onOpenSettings: () => void
 }
@@ -34,6 +36,7 @@ export function Sidebar({
   searchQuery,
   theme,
   version,
+  skillsCount,
   mcpCount,
   onToggleTheme,
   onSelectProject,
@@ -44,6 +47,7 @@ export function Sidebar({
   onNew,
   onDelete,
   onOpenMemory,
+  onOpenSkills,
   onOpenMcp,
   onOpenSettings
 }: SidebarProps): ReactElement {
@@ -172,6 +176,10 @@ export function Sidebar({
           <button type="button" className="sidebar-action-btn" onClick={onOpenMemory} title="الذاكرة المعزولة">
             <Brain size={16} />
             <span>الذاكرة</span>
+          </button>
+          <button type="button" className="sidebar-action-btn" onClick={onOpenSkills} title="مكتبة السكيلز (Lazy Skills)">
+            <Sparkles size={16} />
+            <span>السكيلز{skillsCount > 0 ? ` (${skillsCount})` : ''}</span>
           </button>
           <button type="button" className="sidebar-action-btn" onClick={onOpenMcp} title="الموصلات وخوادم MCP">
             <Plug size={16} />

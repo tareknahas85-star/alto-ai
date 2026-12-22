@@ -31,7 +31,8 @@ const READ_ONLY_TOOLS = new Set([
   'web_image_search',
   'memory_list',
   'memory_save',
-  'memory_delete'
+  'memory_delete',
+  'skill_read'
 ])
 
 const SAFE_SHELL_PREFIXES = [

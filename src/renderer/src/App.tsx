@@ -5,6 +5,7 @@ import { McpModal } from './components/McpModal'
 import { MemoryModal } from './components/MemoryModal'
 import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
+import { SkillsModal } from './components/SkillsModal'
 import { harnessClient } from './lib/harness-client'
 import type {
   ApprovalDecision,
@@ -20,6 +21,7 @@ import type {
   RoutingMode,
   SessionEvent,
   SessionMeta,
+  SkillSummary,
   ThemeMode
 } from './types'
 
@@ -142,6 +144,8 @@ export function App(): ReactElement {
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
+  const [skillsOpen, setSkillsOpen] = useState(false)
+  const [skills, setSkills] = useState<SkillSummary[]>([])
   const [mcpOpen, setMcpOpen] = useState(false)
   const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false)
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([])
@@ -740,6 +744,21 @@ export function App(): ReactElement {
 
   const activeSession = sessions.find((s) => s.id === activeSessionId)
   const displayWorkspace = activeSession ? activeSession.cwd ?? null : activeProject?.path ?? workspace
+  const enabledSkillsCount = useMemo(() => skills.filter((s) => s.enabled).length, [skills])
+
+  useEffect(() => {
+    if (!health.ok) return
+    let alive = true
+    void harnessClient
+      .listSkills(displayWorkspace ?? undefined)
+      .then((list) => {
+        if (alive) setSkills(list)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [health.ok, displayWorkspace])
 
   const exportSessionMarkdown = (): void => {
     if (!activeSession || activeEvents.length === 0) return
@@ -777,7 +796,8 @@ export function App(): ReactElement {
         activeProjectId={activeProjectId}
         searchQuery={searchQuery}
         theme={theme}
-        version={health.version ?? '1.0.1'}
+        version={health.version ?? '1.1.0'}
+        skillsCount={enabledSkillsCount}
         mcpCount={enabledMcpServers.length}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectProject={(id) => void selectProject(id)}
@@ -788,6 +808,7 @@ export function App(): ReactElement {
         onNew={() => void createNewSession()}
         onDelete={(id) => void deleteSession(id)}
         onOpenMemory={() => setMemoryOpen(true)}
+        onOpenSkills={() => setSkillsOpen(true)}
         onOpenMcp={() => setMcpOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -903,6 +924,8 @@ export function App(): ReactElement {
           statusNote={activeRunState.statusNote || globalNote}
           pendingApproval={activeRunState.pendingApproval}
           activeMcpCount={activeMcpIds.length}
+          skills={skills}
+          activeSkillsCount={enabledSkillsCount}
           hasProvider={hasProvider}
           profiles={providers.profiles}
           catalog={catalog}
@@ -921,6 +944,7 @@ export function App(): ReactElement {
           onApprovalDecision={decideApproval}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenMemory={() => setMemoryOpen(true)}
+          onOpenSkills={() => setSkillsOpen(true)}
           onNewSession={() => void createNewSession()}
         />
       </main>
@@ -943,6 +967,21 @@ export function App(): ReactElement {
         <MemoryModal
           workspace={displayWorkspace}
           onClose={() => setMemoryOpen(false)}
+        />
+      )}
+
+      {skillsOpen && (
+        <SkillsModal
+          workspace={displayWorkspace}
+          initialSkills={skills}
+          onUpdated={(next) => setSkills(next)}
+          onClose={() => {
+            setSkillsOpen(false)
+            void harnessClient
+              .listSkills(displayWorkspace ?? undefined)
+              .then(setSkills)
+              .catch(() => {})
+          }}
         />
       )}
 

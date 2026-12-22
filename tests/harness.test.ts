@@ -43,6 +43,11 @@ import {
 import { computeLocalDelay, decideRetry, DEFAULT_RETRY_POLICY, withRetry } from '../src/harness/retry'
 import { HarnessServer } from '../src/harness/server'
 import { SessionStore } from '../src/harness/session-store'
+import {
+  parseSkillMarkdown,
+  registerSkillTools,
+  SkillStore
+} from '../src/harness/skills'
 import { readVerifiedSpill, retainOrSpill, safeSliceHead, safeSliceTail } from '../src/harness/spill'
 import { ToolRegistry } from '../src/harness/tools'
 
@@ -2213,7 +2218,7 @@ test('v1.0.0: HarnessServer /v1/connectors lifecycle (GET, POST configure, DELET
   try {
     const hRes = await fetch(`${info.url}/health`)
     const hJson = (await hRes.json()) as { version: string }
-    assert.equal(hJson.version, '1.0.1')
+    assert.equal(hJson.version, '1.1.0')
 
     const listRes = await fetch(`${info.url}/v1/connectors`, { headers })
     assert.equal(listRes.status, 200)
@@ -2337,6 +2342,202 @@ rl.on('line', (line) => {
 
     await mcp.disconnectAll()
   } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.1.0: parseSkillMarkdown & SkillStore CRUD, atomic state persistence, and project isolation', async () => {
+  const root = tmp('alto-skills-crud-')
+  const fs = await import('node:fs')
+  try {
+    const skillsRoot = path.join(root, 'user-skills')
+    const statePath = path.join(root, 'skills-state.json')
+    const projA = path.join(root, 'projA')
+    const projB = path.join(root, 'projB')
+    fs.mkdirSync(path.join(projA, '.alto', 'skills', 'proj-only'), { recursive: true })
+    writeFileSync(
+      path.join(projA, '.alto', 'skills', 'proj-only', 'SKILL.md'),
+      '---\nname: "Project A Only"\ndescription: "Runs only in Project A"\ntags: [alpha, beta]\n---\n\n# Step 1\nUse projA rules.\n',
+      'utf8'
+    )
+    fs.mkdirSync(projB, { recursive: true })
+
+    const parsed = parseSkillMarkdown('# Title\n\nFirst real description line.\nMore text.', 'my-fallback')
+    assert.equal(parsed.name, 'my-fallback')
+    assert.equal(parsed.description, 'First real description line.')
+
+    const store = new SkillStore(skillsRoot, statePath)
+    // Starter skills exist & are disabled by default
+    const listNoCwd = store.listForContext()
+    assert.equal(listNoCwd.filter((s) => s.scope === 'builtin').length, 6)
+    assert.equal(listNoCwd.every((s) => !s.enabled), true)
+
+    // Strict project isolation
+    assert.ok(store.listForContext(projA).some((s) => s.slug === 'proj-only' && s.enabled))
+    assert.ok(!store.listForContext(projB).some((s) => s.slug === 'proj-only'))
+
+    // Save user skill & toggle builtin skill
+    const saved = store.saveUserSkill({
+      name: 'Sales Report Writer',
+      description: 'Write weekly sales summaries.',
+      body: '# Steps\n1. Read CSV\n2. Summarize KPIs',
+      enable: true
+    })
+    assert.equal(saved.slug, 'sales-report-writer')
+    store.setEnabled('builtin:landing-page-craft', true)
+
+    // Re-load from disk to verify atomic persistence
+    const reloaded = new SkillStore(skillsRoot, statePath)
+    const afterReload = reloaded.listForContext()
+    assert.ok(afterReload.some((s) => s.id === 'user:sales-report-writer' && s.enabled))
+    assert.ok(afterReload.some((s) => s.id === 'builtin:landing-page-craft' && s.enabled))
+
+    // Delete user skill cleanly
+    assert.equal(reloaded.deleteUserSkill('sales-report-writer'), true)
+    assert.equal(reloaded.deleteUserSkill('sales-report-writer'), false)
+    assert.ok(!reloaded.listForContext().some((s) => s.id === 'user:sales-report-writer'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.1.0: SkillStore external scan, single & batch folder import with references, and path-traversal safety', async () => {
+  const root = tmp('alto-skills-imp-')
+  const fs = await import('node:fs')
+  try {
+    const store = new SkillStore(path.join(root, 'user-skills'), path.join(root, 'state.json'))
+    const extRoot = path.join(root, 'ext-claude')
+    const singleDir = path.join(extRoot, 'api-helper')
+    fs.mkdirSync(path.join(singleDir, 'references'), { recursive: true })
+    writeFileSync(
+      path.join(singleDir, 'SKILL.md'),
+      '---\nname: API Helper\ndescription: Helps build REST endpoints\n---\n\n# Guide\nCheck status codes.\n',
+      'utf8'
+    )
+    writeFileSync(path.join(singleDir, 'references', 'checklist.md'), 'Always validate JSON.', 'utf8')
+    const otherDir = path.join(extRoot, 'doc-writer')
+    fs.mkdirSync(otherDir, { recursive: true })
+    writeFileSync(path.join(otherDir, 'SKILL.md'), '---\nname: Doc Writer\ndescription: Writes clean docs\n---\n\nUse headings.', 'utf8')
+
+    // External scan + search
+    const scanAll = store.scanExternalSkills({ roots: [{ source: 'claude', dir: extRoot }] })
+    assert.equal(scanAll.total, 2)
+    const scanFiltered = store.scanExternalSkills({ query: 'rest', roots: [{ source: 'claude', dir: extRoot }] })
+    assert.equal(scanFiltered.items.length, 1)
+    assert.equal(scanFiltered.items[0].slug, 'api-helper')
+    assert.equal(scanFiltered.items[0].alreadyImported, false)
+
+    // Batch import whole parent folder
+    const batch = store.importFromFolder(extRoot, { enable: true })
+    assert.equal(batch.imported.length, 2)
+    assert.equal(store.readSkillReference('api-helper', 'checklist.md'), 'Always validate JSON.')
+
+    // Path traversal strictly blocked
+    assert.throws(() => store.readSkillReference('api-helper', '../../state.json'))
+
+    // alreadyImported flips to true
+    const afterImport = store.scanExternalSkills({ roots: [{ source: 'claude', dir: extRoot }] })
+    assert.ok(afterImport.items.every((i) => i.alreadyImported))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.1.0: Progressive Disclosure prompt index, explicit /slug injection, and skill_read tool', async () => {
+  const root = tmp('alto-skills-pd-')
+  try {
+    const store = new SkillStore(path.join(root, 'user-skills'), path.join(root, 'state.json'))
+    // Zero overhead when no skills enabled
+    assert.equal(store.buildPromptBlock(), '')
+
+    store.saveUserSkill({
+      slug: 'rtl-copy',
+      name: 'RTL Copywriter',
+      description: 'Write crisp Arabic landing copy.',
+      body: 'Use direct Arabic verbs and short cards.',
+      enable: true
+    })
+    store.setEnabled('builtin:node-tdd-engineer', true)
+
+    // Normal turn: compact 1-line index only (NO full body injected!)
+    const indexBlock = store.buildPromptBlock()
+    assert.ok(indexBlock.includes('AVAILABLE SKILLS'))
+    assert.ok(indexBlock.includes('`rtl-copy`'))
+    assert.ok(!indexBlock.includes('Use direct Arabic verbs'))
+
+    // Explicit /rtl-copy turn: full body injected immediately
+    const explicit = store.extractExplicitSkillSlugs('/rtl-copy اكتب صفحة هبوط')
+    assert.deepEqual(explicit, ['rtl-copy'])
+    const explicitBlock = store.buildPromptBlock(undefined, explicit)
+    assert.ok(explicitBlock.includes('[ACTIVE SKILL: RTL Copywriter (rtl-copy)]'))
+    assert.ok(explicitBlock.includes('Use direct Arabic verbs and short cards.'))
+
+    // skill_read tool works cleanly
+    const reg = new ToolRegistry()
+    registerSkillTools(reg, store)
+    const out = await reg.execute('skill_read', JSON.stringify({ slug: 'rtl-copy' }), {
+      sessionId: 's1',
+      callId: 'c1'
+    })
+    assert.equal(out.isError, false)
+    assert.ok(out.content.includes('Use direct Arabic verbs and short cards.'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v1.1.0: HarnessServer /v1/skills routes (CRUD, toggle, import, external) + PermissionGate allows skill_read', async () => {
+  const root = tmp('alto-srv-skills-')
+  const sessionsRoot = path.join(root, 'sessions')
+  const srv = new HarnessServer({ sessionsRoot, token: 'test-token-110' })
+  const info = await srv.start()
+  const headers = { authorization: `Bearer ${info.token}`, 'content-type': 'application/json' }
+  try {
+    const createRes = await fetch(`${info.url}/v1/skills`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug: 'deploy-check',
+        name: 'Deploy Check',
+        description: 'Pre-flight deploy verification.',
+        body: '# Check\n1. Run tests\n2. Verify build'
+      })
+    })
+    assert.equal(createRes.status, 201)
+    const created = (await createRes.json()) as { skill: { id: string; slug: string } }
+    assert.equal(created.skill.slug, 'deploy-check')
+
+    const listRes = await fetch(`${info.url}/v1/skills`, { headers })
+    assert.equal(listRes.status, 200)
+    const listJson = (await listRes.json()) as { skills: Array<{ id: string; enabled: boolean }> }
+    assert.ok(listJson.skills.some((s) => s.id === 'user:deploy-check' && s.enabled))
+
+    const toggleRes = await fetch(`${info.url}/v1/skills/user%3Adeploy-check/toggle`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ enabled: false })
+    })
+    assert.equal(toggleRes.status, 200)
+    const toggled = (await toggleRes.json()) as { skills: Array<{ id: string; enabled: boolean }> }
+    assert.ok(toggled.skills.some((s) => s.id === 'user:deploy-check' && !s.enabled))
+
+    const detailRes = await fetch(`${info.url}/v1/skills/deploy-check`, { headers })
+    assert.equal(detailRes.status, 200)
+    const detailJson = (await detailRes.json()) as { skill: { body: string } }
+    assert.ok(detailJson.skill.body.includes('Verify build'))
+
+    const delRes = await fetch(`${info.url}/v1/skills/deploy-check`, { method: 'DELETE', headers })
+    assert.equal(delRes.status, 200)
+
+    const delAgain = await fetch(`${info.url}/v1/skills/deploy-check`, { method: 'DELETE', headers })
+    assert.equal(delAgain.status, 404)
+
+    // PermissionGate treats skill_read as safe read-only in strict & smart modes
+    const gate = new PermissionGate()
+    assert.equal(gate.requiresApproval('strict', 's1', 'skill_read', { slug: 'deploy-check' }).needed, false)
+    assert.equal(gate.requiresApproval('smart', 's1', 'skill_read', { slug: 'deploy-check' }).needed, false)
+  } finally {
+    await srv.stop()
     rmSync(root, { recursive: true, force: true })
   }
 })

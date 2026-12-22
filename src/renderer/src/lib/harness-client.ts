@@ -5,6 +5,7 @@ import type {
   ConnectorConfigureInput,
   ConnectorStatus,
   EffortLevel,
+  ExternalSkillEntry,
   HarnessEvent,
   McpServerInput,
   McpServerStatus,
@@ -19,6 +20,8 @@ import type {
   RoutingMode,
   SessionEvent,
   SessionMeta,
+  SkillDetail,
+  SkillSummary,
   TurnDiffView,
   VoiceTranscribeResult
 } from '../types'
@@ -383,6 +386,123 @@ class HarnessClient {
       method: 'DELETE'
     })
     return status === 200
+  }
+
+  async listSkills(cwd?: string): Promise<SkillSummary[]> {
+    const qs = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+    const { status, data } = await this.req<{ skills?: SkillSummary[] }>(`/v1/skills${qs}`)
+    return status === 200 && Array.isArray(data.skills) ? data.skills : []
+  }
+
+  async getSkill(id: string, cwd?: string): Promise<SkillDetail | null> {
+    const qs = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+    const { status, data } = await this.req<{ skill?: SkillDetail }>(
+      `/v1/skills/${encodeURIComponent(id)}${qs}`
+    )
+    return status === 200 ? data.skill ?? null : null
+  }
+
+  async saveSkill(input: {
+    slug?: string
+    name?: string
+    description?: string
+    body?: string
+    tags?: string[]
+    rawMarkdown?: string
+    enable?: boolean
+    cwd?: string
+  }): Promise<{ skill: SkillDetail; skills: SkillSummary[] }> {
+    const { status, data } = await this.req<{
+      skill?: SkillDetail
+      skills?: SkillSummary[]
+      error?: string
+    }>('/v1/skills', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+    if ((status !== 200 && status !== 201) || !data.skill) {
+      throw new Error(data.error ?? `فشل حفظ السكيل (${status})`)
+    }
+    return {
+      skill: data.skill,
+      skills: Array.isArray(data.skills) ? data.skills : []
+    }
+  }
+
+  async toggleSkill(id: string, enabled: boolean, cwd?: string): Promise<SkillSummary[]> {
+    const { status, data } = await this.req<{ skills?: SkillSummary[] }>(
+      `/v1/skills/${encodeURIComponent(id)}/toggle`,
+      { method: 'PATCH', body: JSON.stringify({ enabled, cwd }) }
+    )
+    return status === 200 && Array.isArray(data.skills) ? data.skills : []
+  }
+
+  async deleteSkill(slug: string, cwd?: string): Promise<{ ok: boolean; skills: SkillSummary[] }> {
+    const qs = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+    const { status, data } = await this.req<{ ok?: boolean; skills?: SkillSummary[] }>(
+      `/v1/skills/${encodeURIComponent(slug)}${qs}`,
+      { method: 'DELETE' }
+    )
+    return {
+      ok: status === 200 && data.ok === true,
+      skills: Array.isArray(data.skills) ? data.skills : []
+    }
+  }
+
+  async scanExternalSkills(
+    query?: string,
+    limit: number = 40
+  ): Promise<{ total: number; items: ExternalSkillEntry[] }> {
+    const qs = new URLSearchParams()
+    if (query?.trim()) qs.set('q', query.trim())
+    qs.set('limit', String(limit))
+    const { status, data } = await this.req<{ total?: number; items?: ExternalSkillEntry[] }>(
+      `/v1/skills/external?${qs.toString()}`
+    )
+    return {
+      total: status === 200 && typeof data.total === 'number' ? data.total : 0,
+      items: status === 200 && Array.isArray(data.items) ? data.items : []
+    }
+  }
+
+  async importSkillsFromFolder(
+    sourcePath: string,
+    enable: boolean = true,
+    cwd?: string
+  ): Promise<{ imported: SkillSummary[]; skipped: number; skills: SkillSummary[] }> {
+    const { status, data } = await this.req<{
+      imported?: SkillSummary[]
+      skipped?: number
+      skills?: SkillSummary[]
+      error?: string
+    }>('/v1/skills/import', {
+      method: 'POST',
+      body: JSON.stringify({ sourcePath, enable, cwd })
+    })
+    if (status !== 200) {
+      throw new Error(data.error ?? `فشل استيراد السكيلز (${status})`)
+    }
+    return {
+      imported: Array.isArray(data.imported) ? data.imported : [],
+      skipped: typeof data.skipped === 'number' ? data.skipped : 0,
+      skills: Array.isArray(data.skills) ? data.skills : []
+    }
+  }
+
+  async generateSkillDraft(
+    idea: string
+  ): Promise<{ slug: string; name: string; description: string; body: string }> {
+    const { status, data } = await this.req<{
+      draft?: { slug: string; name: string; description: string; body: string }
+      error?: string
+    }>('/v1/skills/generate', {
+      method: 'POST',
+      body: JSON.stringify({ idea })
+    })
+    if (status !== 200 || !data.draft) {
+      throw new Error(data.error ?? `فشل توليد مسودة السكيل (${status})`)
+    }
+    return data.draft
   }
 
   async listProjects(): Promise<ProjectRecord[]> {

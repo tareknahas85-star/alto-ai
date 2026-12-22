@@ -363,6 +363,36 @@ export interface ConnectorConfigureInput {
   useGhCli?: boolean
 }
 
+export type SkillScope = 'user' | 'project' | 'builtin'
+
+export interface SkillSummary {
+  id: string
+  slug: string
+  name: string
+  description: string
+  scope: SkillScope
+  sourceLabel: string
+  enabled: boolean
+  filePath?: string
+  hasReferences: boolean
+  tags?: string[]
+}
+
+export interface SkillDetail extends SkillSummary {
+  body: string
+  rawMarkdown: string
+  referenceFiles: string[]
+}
+
+export interface ExternalSkillEntry {
+  slug: string
+  name: string
+  description: string
+  source: 'claude' | 'gemini' | 'agents'
+  sourcePath: string
+  alreadyImported: boolean
+}
+
 declare global {
   interface Window {
     altoClean: {

@@ -23,6 +23,7 @@ import {
   type ProviderCandidate
 } from './providers'
 import { SessionStore } from './session-store'
+import { registerSkillTools, sanitizeSkillSlug, SkillStore } from './skills'
 import { ToolRegistry } from './tools'
 import { transcribeWithGoogleOrFallback } from './voice'
 
@@ -119,6 +120,7 @@ export class HarnessServer {
   readonly permissions = new PermissionGate()
   readonly mcp: McpManager
   readonly memory: MemoryStore
+  readonly skills: SkillStore
   readonly projects: ProjectStore
   readonly checkpoints: CheckpointManager
   readonly loop: AgentLoop
@@ -147,15 +149,18 @@ export class HarnessServer {
     const dataDir = path.dirname(opts.sessionsRoot)
     this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'))
     this.memory = new MemoryStore(path.join(dataDir, 'memory.json'))
+    this.skills = new SkillStore(path.join(dataDir, 'skills'), path.join(dataDir, 'skills-state.json'))
     this.projects = new ProjectStore(path.join(dataDir, 'projects.json'))
     this.checkpoints = new CheckpointManager(opts.sessionsRoot)
     registerMemoryTools(this.registry, this.memory)
+    registerSkillTools(this.registry, this.skills)
     this.loop = new AgentLoop({
       sessions: this.sessions,
       tools: this.registry,
       router: this.router,
       permissions: this.permissions,
       memory: this.memory,
+      skills: this.skills,
       checkpoints: this.checkpoints,
       onEvent: (sessionId, event) => this.broadcast(sessionId, event)
     })
@@ -269,7 +274,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.0.1' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.1.0' })
       return
     }
 
@@ -693,6 +698,141 @@ export class HarnessServer {
         }
         if (method === 'DELETE') {
           sendJson(req, res, this.memory.delete(memId) ? 200 : 404, { ok: true })
+          return
+        }
+      }
+
+      if (method === 'GET' && pathname === '/v1/skills') {
+        const cwd = url.searchParams.get('cwd') ?? undefined
+        sendJson(req, res, 200, { skills: this.skills.listForContext(cwd) })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/skills/external') {
+        const q = url.searchParams.get('q') ?? undefined
+        const rawLimit = Number(url.searchParams.get('limit') ?? '40')
+        const limit = Number.isFinite(rawLimit) ? rawLimit : 40
+        sendJson(req, res, 200, this.skills.scanExternalSkills({ query: q, limit }))
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/skills/import') {
+        const body = await readJsonBody(req)
+        const sourcePath = typeof body.sourcePath === 'string' ? body.sourcePath.trim() : ''
+        if (!sourcePath) {
+          sendJson(req, res, 400, { error: 'sourcePath is required' })
+          return
+        }
+        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+        const enable = body.enable !== false
+        try {
+          const out = this.skills.importFromFolder(sourcePath, { enable })
+          sendJson(req, res, 200, { ...out, skills: this.skills.listForContext(cwd) })
+        } catch (err) {
+          sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Import failed' })
+        }
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/skills/generate') {
+        const body = await readJsonBody(req)
+        const idea = typeof body.idea === 'string' ? body.idea.trim() : ''
+        if (!idea) {
+          sendJson(req, res, 400, { error: 'اكتب وصفاً لفكرة السكيل أولاً.' })
+          return
+        }
+        const effectiveProfiles = this.getEffectiveProfiles()
+        const decision = await resolveOrchestratedRoute({
+          profiles: effectiveProfiles,
+          activeId: this.activeProfileId,
+          mode: 'auto',
+          userText: `Generate skill specification: ${idea}`,
+          poolCache: this.poolCache,
+          router: this.router,
+          intentOverride: 'planning'
+        })
+        if (decision.candidates.length === 0) {
+          sendJson(req, res, 400, { error: 'لا يوجد مزوّد ذكاء اصطناعي مفعّل لتوليد السكيل.' })
+          return
+        }
+        const gen = await this.router.complete(decision.candidates, {
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You author concise, actionable SKILL.md files for an AI coding agent called Alto Clean. Respond ONLY with a valid JSON object (no markdown fences) containing: {"slug":"kebab-case-ascii-slug","name":"short title","description":"one sentence trigger description","body":"markdown instructions with clear numbered Workflow steps"}. Write name/description/body in the same language as the user idea.'
+            },
+            { role: 'user', content: idea }
+          ],
+          temperature: 0.3,
+          maxTokens: 1200
+        })
+        const cleaned = gen.text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim()
+        let parsed: { slug?: string; name?: string; description?: string; body?: string }
+        try {
+          parsed = JSON.parse(cleaned) as { slug?: string; name?: string; description?: string; body?: string }
+        } catch {
+          sendJson(req, res, 502, { error: 'تعذّر قراءة مسودة السكيل المولّدة — حاول مرة أخرى.' })
+          return
+        }
+        sendJson(req, res, 200, {
+          draft: {
+            slug: sanitizeSkillSlug(parsed.slug || idea),
+            name: String(parsed.name || idea).slice(0, 80),
+            description: String(parsed.description || idea).slice(0, 200),
+            body: String(parsed.body || '').trim()
+          }
+        })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/skills') {
+        const body = await readJsonBody(req)
+        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+        try {
+          const skill = this.skills.saveUserSkill({
+            slug: typeof body.slug === 'string' ? body.slug : undefined,
+            name: typeof body.name === 'string' ? body.name : undefined,
+            description: typeof body.description === 'string' ? body.description : undefined,
+            body: typeof body.body === 'string' ? body.body : undefined,
+            tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : undefined,
+            rawMarkdown: typeof body.rawMarkdown === 'string' ? body.rawMarkdown : undefined,
+            enable: body.enable !== false
+          })
+          sendJson(req, res, 201, { skill, skills: this.skills.listForContext(cwd) })
+        } catch (err) {
+          sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Invalid skill' })
+        }
+        return
+      }
+
+      const skillToggleMatch = pathname.match(/^\/v1\/skills\/([^/]+)\/toggle$/)
+      if (method === 'PATCH' && skillToggleMatch) {
+        const id = decodeURIComponent(skillToggleMatch[1])
+        const body = await readJsonBody(req)
+        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+        const skills = this.skills.setEnabled(id, body.enabled === true, cwd)
+        sendJson(req, res, 200, { skills })
+        return
+      }
+
+      const skillItemMatch = pathname.match(/^\/v1\/skills\/([^/]+)$/)
+      if (skillItemMatch) {
+        const idOrSlug = decodeURIComponent(skillItemMatch[1])
+        if (method === 'GET') {
+          const cwd = url.searchParams.get('cwd') ?? undefined
+          const skill = this.skills.getSkill(idOrSlug, cwd)
+          if (!skill) {
+            sendJson(req, res, 404, { error: 'Skill not found' })
+            return
+          }
+          sendJson(req, res, 200, { skill })
+          return
+        }
+        if (method === 'DELETE') {
+          const cwd = url.searchParams.get('cwd') ?? undefined
+          const ok = this.skills.deleteUserSkill(idOrSlug)
+          sendJson(req, res, ok ? 200 : 404, { ok, skills: this.skills.listForContext(cwd) })
           return
         }
       }
