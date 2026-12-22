@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
+import { getUiStrings, type UiLang } from '../lib/i18n'
 import type { ConnectorStatus, McpServerInput, McpServerStatus } from '../types'
 
 interface DraftServer {
@@ -34,6 +35,7 @@ interface DraftServer {
 interface McpModalProps {
   initial: McpServerStatus[]
   activeMcpIds: string[]
+  lang: UiLang
   onEnableMcpId: (id: string) => void
   onDisableMcpId: (id: string) => void
   onUpdated: (next: McpServerStatus[]) => void
@@ -48,19 +50,19 @@ const TEMPLATES: Array<{ label: string; name: string; command: string; args: str
     args: ['server.mjs']
   },
   {
-    label: 'Filesystem MCP (اختياري)',
+    label: 'Filesystem MCP',
     name: 'Filesystem',
     command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\Users\\tarek\\Desktop']
+    args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\path\\to\\folder']
   },
   {
-    label: 'Memory MCP (اختياري)',
+    label: 'Memory MCP',
     name: 'Memory',
     command: 'npx',
     args: ['-y', '@modelcontextprotocol/server-memory']
   },
   {
-    label: 'Fetch MCP (اختياري)',
+    label: 'Fetch MCP',
     name: 'Fetch',
     command: 'uvx',
     args: ['mcp-server-fetch']
@@ -121,11 +123,13 @@ function ConnectorIcon({ category }: { category: ConnectorStatus['category'] }):
 export function McpModal({
   initial,
   activeMcpIds,
+  lang,
   onEnableMcpId,
   onDisableMcpId,
   onUpdated,
   onClose
 }: McpModalProps): ReactElement {
+  const s = getUiStrings(lang)
   const [tab, setTab] = useState<'connectors' | 'custom'>('connectors')
   const [allServers, setAllServers] = useState<McpServerStatus[]>(initial)
   const [servers, setServers] = useState<DraftServer[]>(() =>
@@ -156,11 +160,11 @@ export function McpModal({
       const list = await harnessClient.listConnectors()
       setConnectors(list)
     } catch {
-      setNote('تعذّر تحميل قائمة الموصلات الجاهزة.')
+      setNote(s.mcpLoadConnectorsFail)
     } finally {
       setLoadingConnectors(false)
     }
-  }, [])
+  }, [s.mcpLoadConnectorsFail])
 
   useEffect(() => {
     void refreshConnectors()
@@ -208,7 +212,7 @@ export function McpModal({
           ...prev,
           [c.id]: {
             kind: 'ok',
-            text: `متصل وجاهز داخل المحادثة (${res.connector.toolCount} أداة)`
+            text: s.mcpConnectedTools(res.connector.toolCount)
           }
         }))
       } else if (res.connector.error) {
@@ -288,7 +292,8 @@ export function McpModal({
   }
 
   const remove = (id: string): void => {
-    setServers((prev) => prev.filter((s) => s.id !== id))
+    if (!window.confirm(s.confirmDeleteServer)) return
+    setServers((prev) => prev.filter((srv) => srv.id !== id))
   }
 
   // Always preserve configured connector_* servers when saving custom MCP servers.
@@ -324,9 +329,9 @@ export function McpModal({
       const merged = buildMergedInputs(servers)
       const saved = await harnessClient.saveMcpServers(merged, merged.length === 0)
       syncServerLists(saved)
-      setNote('تم حفظ خوادم MCP المخصصة (مع الإبقاء على الموصلات الجاهزة).')
+      setNote(s.mcpSavedCustomOk)
     } catch (err) {
-      setNote('فشل الحفظ: ' + (err instanceof Error ? err.message : String(err)))
+      setNote(s.saveFail(err instanceof Error ? err.message : String(err)))
     } finally {
       setSaving(false)
     }
@@ -368,7 +373,7 @@ export function McpModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>الموصلات الجاهزة وخوادم MCP</h3>
+          <h3>{s.mcpTitle}</h3>
           <button className="btn-icon" onClick={onClose}>
             <X size={18} />
           </button>
@@ -381,29 +386,28 @@ export function McpModal({
               className={`tab-btn ${tab === 'connectors' ? 'active' : ''}`}
               onClick={() => setTab('connectors')}
             >
-              <Sparkles size={13} style={{ display: 'inline', verticalAlign: '-2px', marginLeft: 5 }} />
-              الموصلات الجاهزة ({connectors.filter((c) => c.installed).length}/{connectors.length || 3})
+              <Sparkles size={13} style={{ display: 'inline', verticalAlign: '-2px', marginInlineEnd: 5 }} />
+              {s.mcpTabConnectors} ({connectors.filter((c) => c.installed).length}/{connectors.length || 3})
             </button>
             <button
               type="button"
               className={`tab-btn ${tab === 'custom' ? 'active' : ''}`}
               onClick={() => setTab('custom')}
             >
-              <Wrench size={13} style={{ display: 'inline', verticalAlign: '-2px', marginLeft: 5 }} />
-              خوادم MCP مخصصة ({servers.length})
+              <Wrench size={13} style={{ display: 'inline', verticalAlign: '-2px', marginInlineEnd: 5 }} />
+              {s.mcpTabCustom} ({servers.length})
             </button>
           </div>
 
           {tab === 'connectors' ? (
             <>
               <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
-                فعّل الموصلات الرسمية بنقرة واحدة لتعمل فوراً داخل المحادثة عبر محرك{' '}
-                <strong>Lazy MCP</strong> (لا تُشغَّل ولا تستهلك سياق الموديل إلا عند تفعيلها).
+                {s.mcpConnectorsIntro}
               </div>
 
               {loadingConnectors ? (
                 <div style={{ padding: 24, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
-                  جاري فحص الموصلات والأدوات المثبّتة على جهازك...
+                  {s.mcpConnectorsScanning}
                 </div>
               ) : (
                 connectors.map((c) => {
@@ -449,28 +453,28 @@ export function McpModal({
                                   }`}
                                 />
                                 {c.status === 'connected'
-                                  ? `متصل · ${c.toolCount} أداة`
+                                  ? s.mcpConnectedTools(c.toolCount)
                                   : c.status === 'connecting'
-                                    ? 'جاري الاتصال...'
+                                    ? s.mcpConnecting
                                     : c.status === 'error'
-                                      ? 'خطأ بالاتصال'
+                                      ? s.mcpConnError
                                       : c.installed
-                                        ? 'مهيأ (كسول)'
-                                        : 'غير مثبّت'}
+                                        ? s.mcpConfiguredLazy
+                                        : s.mcpNotInstalled}
                               </span>
                               <span className={`connector-badge ${c.runtimeInstalled ? 'badge-runtime-ok' : 'badge-err'}`}>
-                                {c.runtimeBinary} {c.runtimeInstalled ? 'جاهز' : 'غير مثبّت'}
+                                {c.runtimeBinary} {c.runtimeInstalled ? s.mcpRuntimeReady : s.mcpRuntimeMissing}
                               </span>
                               {c.detectedGoogleEmails && c.detectedGoogleEmails.length > 0 && (
                                 <span className="connector-badge badge-ok" dir="ltr">
                                   <CheckCircle2 size={11} />
-                                  حساب Google جاهز: {c.detectedGoogleEmails[0]}
+                                  {s.mcpGoogleReady} {c.detectedGoogleEmails[0]}
                                 </span>
                               )}
                               {inChat && (
                                 <span className="connector-badge badge-in-chat">
                                   <CheckCircle2 size={11} />
-                                  مفعّل في المحادثة
+                                  {s.mcpInChat}
                                 </span>
                               )}
                             </div>
@@ -486,7 +490,7 @@ export function McpModal({
                             title={c.setupUrl}
                           >
                             <ExternalLink size={12} />
-                            {c.setupUrlLabel ?? 'إعداد'}
+                            {c.setupUrlLabel ?? s.mcpSetupBtn}
                           </button>
                         )}
                       </div>
@@ -506,7 +510,7 @@ export function McpModal({
                                 <label>
                                   {f.label}
                                   {f.required ? ' *' : ''}{' '}
-                                  {saved ? <span style={{ color: 'var(--ok)', fontWeight: 700 }}>(محفوظ)</span> : null}
+                                  {saved ? <span style={{ color: 'var(--ok)', fontWeight: 700 }}>{s.mcpSavedLabel}</span> : null}
                                 </label>
                                 <input
                                   type={f.secret ? 'password' : 'text'}
@@ -514,9 +518,9 @@ export function McpModal({
                                   value={draftValues[f.key] ?? ''}
                                   placeholder={
                                     saved
-                                      ? 'اتركه فارغاً للإبقاء على القيمة المحفوظة'
+                                      ? s.mcpKeepSavedPlaceholder
                                       : detectedEmail
-                                        ? `${detectedEmail} (مكتشف تلقائياً)`
+                                        ? `${detectedEmail} ${s.mcpAutoDetected}`
                                         : f.placeholder
                                   }
                                   onChange={(e) => setFieldValue(c.id, f.key, e.target.value)}
@@ -535,7 +539,7 @@ export function McpModal({
                             style={{ alignSelf: 'flex-start', opacity: 0.85 }}
                             onClick={() => setShowAdvanced((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
                           >
-                            ⚙️ إعدادات OAuth متقدمة (اختياري) {advOpen ? '▲' : '▼'}
+                            {s.mcpAdvancedOauth} {advOpen ? '▲' : '▼'}
                           </button>
                           {advOpen && (
                             <div
@@ -556,13 +560,13 @@ export function McpModal({
                                     <div key={f.key} className="field">
                                       <label>
                                         {f.label}{' '}
-                                        {saved ? <span style={{ color: 'var(--ok)', fontWeight: 700 }}>(محفوظ)</span> : null}
+                                        {saved ? <span style={{ color: 'var(--ok)', fontWeight: 700 }}>{s.mcpSavedLabel}</span> : null}
                                       </label>
                                       <input
                                         type={f.secret ? 'password' : 'text'}
                                         className="ltr"
                                         value={draftValues[f.key] ?? ''}
-                                        placeholder={saved ? 'اتركه فارغاً للإبقاء على القيمة المحفوظة' : f.placeholder}
+                                        placeholder={saved ? s.mcpKeepSavedPlaceholder : f.placeholder}
                                         onChange={(e) => setFieldValue(c.id, f.key, e.target.value)}
                                       />
                                     </div>
@@ -578,7 +582,7 @@ export function McpModal({
                                   title={c.setupUrl}
                                 >
                                   <ExternalLink size={12} />
-                                  {c.setupUrlLabel ?? 'إعداد'}
+                                  {c.setupUrlLabel ?? s.mcpSetupBtn}
                                 </button>
                               )}
                             </div>
@@ -595,12 +599,12 @@ export function McpModal({
                         >
                           <Plug size={13} />
                           {isBusy
-                            ? 'جاري التوصيل...'
+                            ? s.mcpConnectingBtn
                             : isOneClick
                               ? c.status === 'connected'
-                                ? 'إعادة التحقق'
-                                : 'توصيل بنقرة واحدة'
-                              : 'حفظ وتوصيل'}
+                                ? s.mcpRecheckBtn
+                                : s.mcpOneClickBtn
+                              : s.mcpSaveConnectBtn}
                         </button>
 
                         {c.supportsGhCliImport && c.ghLoggedIn && (
@@ -609,10 +613,10 @@ export function McpModal({
                             className="btn btn-sm"
                             disabled={isBusy || !c.runtimeInstalled}
                             onClick={() => void handleConfigureConnector(c, { useGhCli: true })}
-                            title="يستخدم جلستك الرسمية المسجّلة في أداة GitHub CLI (gh)"
+                            title={s.mcpImportGhTitle}
                           >
                             <GitBranch size={13} />
-                            استيراد من GitHub CLI (gh) وتوصيل
+                            {s.mcpImportGhBtn}
                           </button>
                         )}
 
@@ -624,7 +628,7 @@ export function McpModal({
                             onClick={() => void handleDisconnectConnector(c.id)}
                           >
                             <PlugZap size={13} />
-                            فصل
+                            {s.mcpDisconnectBtn}
                           </button>
                         )}
 
@@ -634,10 +638,10 @@ export function McpModal({
                             className="btn btn-sm"
                             disabled={isBusy}
                             onClick={() => void handleRemoveConnector(c.id)}
-                            title="إزالة الموصل وإيقافه"
+                            title={s.mcpRemoveTitle}
                           >
                             <Trash2 size={13} />
-                            إزالة
+                            {s.mcpRemoveBtn}
                           </button>
                         )}
                       </div>
@@ -675,10 +679,7 @@ export function McpModal({
           ) : (
             <>
               <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
-                أضف أي خادم stdio MCP خارجي خاص بك. الخوادم هنا <strong>لا تُشغَّل تلقائياً</strong> إلا عند تفعيلها من زر{' '}
-                <strong>🔌 الموصلات</strong> في الشريط العلوي (بحد أقصى 12 أداة للخادم و24 أداة إجمالاً).
-                <br />
-                <strong>ملاحظة:</strong> أدوات الملفات والذاكرة وجلب الويب مدمجة أصلاً في البرنامج.
+                {s.mcpCustomIntro}
               </div>
 
               <div className="preset-row">
@@ -692,39 +693,39 @@ export function McpModal({
 
               {servers.length === 0 ? (
                 <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
-                  لا توجد خوادم MCP مخصصة بعد — يمكنك إضافة خادم stdio من القوالب أعلاه.
+                  {s.mcpCustomEmpty}
                 </div>
               ) : (
-                servers.map((s) => (
-                  <div key={s.id} className="profile-card">
+                servers.map((srv) => (
+                  <div key={srv.id} className="profile-card">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <span
                           className={`dot ${
-                            s.status === 'connected' ? 'dot-ok' : s.status === 'error' ? 'dot-err' : 'dot-warn'
+                            srv.status === 'connected' ? 'dot-ok' : srv.status === 'error' ? 'dot-err' : 'dot-warn'
                           }`}
                         />
-                        <strong>{s.name || 'MCP Server'}</strong>
+                        <strong>{srv.name || 'MCP Server'}</strong>
                         <span className="chip" style={{ fontSize: 11, padding: '2px 8px' }}>
-                          {s.status === 'connected'
-                            ? `متصل · ${s.toolCount} أدوات`
-                            : s.status === 'connecting'
-                              ? 'جاري الاتصال...'
-                              : s.status === 'error'
-                                ? 'خطأ'
-                                : 'غير متصل'}
+                          {srv.status === 'connected'
+                            ? s.mcpConnectedTools(srv.toolCount)
+                            : srv.status === 'connecting'
+                              ? s.mcpConnecting
+                              : srv.status === 'error'
+                                ? s.mcpConnError
+                                : s.disconnected}
                         </span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <label style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 4 }}>
                           <input
                             type="checkbox"
-                            checked={s.enabled}
-                            onChange={(e) => update(s.id, { enabled: e.target.checked })}
+                            checked={srv.enabled}
+                            onChange={(e) => update(srv.id, { enabled: e.target.checked })}
                           />
-                          مفعّل
+                          {s.enabled}
                         </label>
-                        <button className="btn-icon" onClick={() => remove(s.id)} title="حذف الخادم">
+                        <button className="btn-icon" onClick={() => remove(srv.id)} title={s.delete}>
                           <Trash2 size={14} />
                         </button>
                       </div>
@@ -732,70 +733,70 @@ export function McpModal({
 
                     <div className="field-grid">
                       <div className="field">
-                        <label>الاسم</label>
-                        <input value={s.name} onChange={(e) => update(s.id, { name: e.target.value })} />
+                        <label>{s.mcpServerNameLabel}</label>
+                        <input value={srv.name} onChange={(e) => update(srv.id, { name: e.target.value })} />
                       </div>
                       <div className="field">
-                        <label>الأمر (Command)</label>
+                        <label>{s.mcpCommandLabel}</label>
                         <input
                           className="ltr"
-                          value={s.command}
+                          value={srv.command}
                           placeholder="npx / node / python / uvx"
-                          onChange={(e) => update(s.id, { command: e.target.value })}
+                          onChange={(e) => update(srv.id, { command: e.target.value })}
                         />
                       </div>
                       <div className="field" style={{ gridColumn: '1 / -1' }}>
-                        <label>المعاملات (Args)</label>
+                        <label>{s.mcpArgsLabel}</label>
                         <input
                           className="ltr"
-                          value={s.argsText}
+                          value={srv.argsText}
                           placeholder="-y @modelcontextprotocol/server-memory"
-                          onChange={(e) => update(s.id, { argsText: e.target.value })}
+                          onChange={(e) => update(srv.id, { argsText: e.target.value })}
                         />
                       </div>
                       <div className="field">
-                        <label>مجلد العمل (اختياري)</label>
+                        <label>{s.mcpCwdLabel}</label>
                         <input
                           className="ltr"
-                          value={s.cwd}
-                          placeholder="اتركه فارغاً للافتراضي"
-                          onChange={(e) => update(s.id, { cwd: e.target.value })}
+                          value={srv.cwd}
+                          placeholder={s.mcpCwdPlaceholder}
+                          onChange={(e) => update(srv.id, { cwd: e.target.value })}
                         />
                       </div>
                       <div className="field">
                         <label>
-                          متغيرات البيئة KEY=VALUE {s.envKeys.length > 0 ? `(محفوظ: ${s.envKeys.join(', ')})` : ''}
+                          {s.mcpEnvLabel} {srv.envKeys.length > 0 ? s.mcpSavedEnvHint(srv.envKeys.join(', ')) : ''}
                         </label>
                         <input
                           className="ltr"
-                          value={s.envText}
+                          value={srv.envText}
                           placeholder="API_TOKEN=..."
-                          onChange={(e) => update(s.id, { envText: e.target.value })}
+                          onChange={(e) => update(srv.id, { envText: e.target.value })}
                         />
                       </div>
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                      <button className="btn btn-sm" disabled={busy[s.id]} onClick={() => void handleConnect(s)}>
+                      <button className="btn btn-sm" disabled={busy[srv.id]} onClick={() => void handleConnect(srv)}>
                         <Plug size={13} />
-                        {busy[s.id] ? 'جاري الاتصال...' : 'اتصال وفحص'}
+                        {busy[srv.id] ? s.mcpConnectingBtn : s.mcpConnectTestBtn}
                       </button>
-                      {s.status === 'connected' && (
-                        <button className="btn btn-sm" disabled={busy[s.id]} onClick={() => void handleDisconnect(s.id)}>
+                      {srv.status === 'connected' && (
+                        <button className="btn btn-sm" disabled={busy[srv.id]} onClick={() => void handleDisconnect(srv.id)}>
                           <PlugZap size={13} />
-                          فصل
+                          {s.mcpDisconnectBtn}
                         </button>
                       )}
-                      {s.error && (
+                      {srv.error && (
                         <span className="test-err" style={{ minWidth: 0 }}>
-                          {s.error}
+                          {srv.error}
                         </span>
                       )}
                     </div>
 
-                    {s.tools.length > 0 && (
+                    {srv.tools.length > 0 && (
                       <div className="mcp-tools-list" dir="ltr">
-                        {s.tools.map((t) => (
+                        {srv.tools.map((t) => (
                           <span key={t.fullName} className="mcp-tool-chip" title={t.description}>
                             {t.name}
                           </span>
@@ -813,11 +814,11 @@ export function McpModal({
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>{note}</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn" onClick={onClose}>
-              إغلاق
+              {s.close}
             </button>
             {tab === 'custom' && (
               <button className="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>
-                {saving ? 'جاري الحفظ...' : 'حفظ الخوادم المخصصة'}
+                {saving ? s.saving : s.mcpSaveCustomBtn}
               </button>
             )}
           </div>

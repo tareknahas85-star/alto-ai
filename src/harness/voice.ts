@@ -75,25 +75,31 @@ export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput
 
     for (const model of chain) {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
-      const res = await doFetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': geminiKey
-        },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: mimeType, data: base64 } }
-              ]
-            }
-          ],
-          generationConfig: { temperature: 0 }
-        }),
-        signal: AbortSignal.timeout(45_000)
-      })
+      let res: Response
+      try {
+        res = await doFetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': geminiKey
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: mimeType, data: base64 } }
+                ]
+              }
+            ],
+            generationConfig: { temperature: 0 }
+          }),
+          signal: AbortSignal.timeout(45_000)
+        })
+      } catch (err) {
+        geminiError = `فشل الاتصال بـ Google Gemini (${model}): ${err instanceof Error ? err.message : String(err)}`
+        continue
+      }
 
       if (!res.ok) {
         const errBody = await res.text().catch(() => '')

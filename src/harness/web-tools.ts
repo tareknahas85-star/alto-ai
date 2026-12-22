@@ -1,7 +1,20 @@
+import dns from 'node:dns/promises'
+import net from 'node:net'
 import type { ToolRegistry } from './tools'
+import { APP_VERSION } from './version'
 
 const MAX_RESPONSE_BYTES = 2_000_000
 const DEFAULT_MAX_CHARS = 16_000
+const MAX_REDIRECTS = 5
+
+function ipv4HexGroupsToDotted(highHex: string, lowHex: string): string | null {
+  const hi = parseInt(highHex, 16)
+  const lo = parseInt(lowHex, 16)
+  if (!Number.isFinite(hi) || !Number.isFinite(lo) || hi < 0 || hi > 0xffff || lo < 0 || lo > 0xffff) {
+    return null
+  }
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+}
 
 export function isPrivateOrBlockedHost(hostname: string): boolean {
   const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
@@ -16,9 +29,17 @@ export function isPrivateOrBlockedHost(hostname: string): boolean {
   ) {
     return true
   }
-  if (/^fe80:/i.test(clean) || /^f[cd][0-9a-f]{2}:/i.test(clean)) return true
+  // Full IPv6 link-local fe80::/10 (fe80..febf) and ULA fc00::/7 (fc00..fdff)
+  if (/^fe[89ab][0-9a-f]:/i.test(clean) || /^f[cd][0-9a-f]{2}:/i.test(clean)) return true
+  // IPv4-mapped IPv6: both dotted (::ffff:127.0.0.1) and hex (::ffff:7f00:1)
   if (clean.startsWith('::ffff:')) {
-    return isPrivateOrBlockedHost(clean.slice(7))
+    const rest = clean.slice(7)
+    const hexMatch = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
+    if (hexMatch) {
+      const dotted = ipv4HexGroupsToDotted(hexMatch[1], hexMatch[2])
+      if (dotted) return isPrivateOrBlockedHost(dotted)
+    }
+    return isPrivateOrBlockedHost(rest)
   }
   const v4 = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
   if (v4) {
@@ -31,6 +52,28 @@ export function isPrivateOrBlockedHost(hostname: string): boolean {
     if (a === 100 && b >= 64 && b <= 127) return true
   }
   return false
+}
+
+export async function assertSafePublicUrl(url: URL): Promise<void> {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`Unsupported protocol "${url.protocol}". Only http/https are allowed.`)
+  }
+  if (isPrivateOrBlockedHost(url.hostname)) {
+    throw new Error(`Blocked private or local host "${url.hostname}".`)
+  }
+  const bareHost = url.hostname.replace(/^\[|\]$/g, '')
+  if (net.isIP(bareHost)) return
+  try {
+    const records = await dns.lookup(bareHost, { all: true })
+    for (const rec of records) {
+      if (isPrivateOrBlockedHost(rec.address)) {
+        throw new Error(`Blocked private resolved IP (${rec.address}) for host "${url.hostname}".`)
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Blocked private')) throw err
+    // Let fetch surface ENOTFOUND / transient DNS errors cleanly
+  }
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -127,7 +170,15 @@ async function readLimitedText(res: Response, maxBytes: number): Promise<string>
   } finally {
     await reader.cancel().catch(() => {})
   }
-  return Buffer.concat(chunks).toString('utf8')
+  const rawBuf = Buffer.concat(chunks)
+  const ct = res.headers.get('content-type') ?? ''
+  const charsetMatch = ct.match(/charset\s*=\s*["']?([a-zA-Z0-9._-]+)["']?/i)
+  const charset = charsetMatch?.[1]?.toLowerCase() || 'utf-8'
+  try {
+    return new TextDecoder(charset, { fatal: false }).decode(rawBuf)
+  } catch {
+    return rawBuf.toString('utf8')
+  }
 }
 
 const SKIP_IMAGE_RE = /\.(svg|ico|gif)(\?|$)|icon|logo|flag|ambox|padlock|commons-logo|wiki-wordmark|poweredby|sprite|badge|button|pixel|spacer|1x1/i
@@ -234,41 +285,41 @@ export function registerWebTools(registry: ToolRegistry): void {
     timeoutMs: 15_000,
     execute: async (args, ctx) => {
       const rawUrl = String(args.url ?? '').trim()
-      let parsed: URL
+      let currentUrl: URL
       try {
-        parsed = new URL(rawUrl)
+        currentUrl = new URL(rawUrl)
       } catch {
         throw new Error(`Invalid URL: "${rawUrl}"`)
       }
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        throw new Error(`Unsupported protocol "${parsed.protocol}". Only http/https are allowed.`)
-      }
-      if (isPrivateOrBlockedHost(parsed.hostname)) {
-        throw new Error(`Blocked private or local host "${parsed.hostname}".`)
-      }
+      await assertSafePublicUrl(currentUrl)
 
       const maxChars = Math.min(Math.max(Number(args.maxChars ?? DEFAULT_MAX_CHARS) || DEFAULT_MAX_CHARS, 500), 40_000)
       const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(12_000)])
-      const res = await fetch(parsed.href, {
-        method: 'GET',
-        redirect: 'follow',
-        signal,
-        headers: {
-          'user-agent': 'AltoClean/0.4 (+desktop-agent)',
-          accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.5'
+      let res: Response | null = null
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        res = await fetch(currentUrl.href, {
+          method: 'GET',
+          redirect: 'manual',
+          signal,
+          headers: {
+            'user-agent': `AltoClean/${APP_VERSION} (+desktop-agent)`,
+            accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.5'
+          }
+        })
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('location')
+          if (!loc) break
+          if (hop === MAX_REDIRECTS) throw new Error(`Too many redirects (>${MAX_REDIRECTS}) fetching ${rawUrl}`)
+          const nextUrl = new URL(loc, currentUrl)
+          await assertSafePublicUrl(nextUrl)
+          currentUrl = nextUrl
+          continue
         }
-      })
-
-      const finalUrl = res.url || parsed.href
-      try {
-        const finalHost = new URL(finalUrl).hostname
-        if (isPrivateOrBlockedHost(finalHost)) {
-          throw new Error(`Redirect to private or local host "${finalHost}" was blocked.`)
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.includes('blocked')) throw err
+        break
       }
+      if (!res) throw new Error(`Failed to fetch ${rawUrl}`)
 
+      const finalUrl = currentUrl.href
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} fetching ${finalUrl}`)
       }

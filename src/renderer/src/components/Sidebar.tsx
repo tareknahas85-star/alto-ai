@@ -128,7 +128,7 @@ export function Sidebar({
                 type="button"
                 className="btn-icon"
                 style={{ padding: 2 }}
-                title="إزالة من القائمة (لا يحذف الملفات)"
+                title={s.removeProject}
                 onClick={(e) => {
                   e.stopPropagation()
                   onRemoveProject(p.id)
@@ -161,23 +161,23 @@ export function Sidebar({
             {searchQuery.trim() ? s.noMatchingSessions : s.noSessions}
           </div>
         ) : (
-          sessions.map((s) => (
+          sessions.map((sess) => (
             <div
-              key={s.id}
-              className={`session-item ${s.id === activeId ? 'active' : ''}`}
-              onClick={() => onSelect(s.id)}
-              title={s.title}
+              key={sess.id}
+              className={`session-item ${sess.id === activeId ? 'active' : ''}`}
+              onClick={() => onSelect(sess.id)}
+              title={sess.title}
             >
-              <span className="session-title">{s.title}</span>
-              {runningSessionIds.includes(s.id) && (
-                <span className="session-running-dot" title="جاري التنفيذ في الخلفية" />
+              <span className="session-title">{sess.title}</span>
+              {runningSessionIds.includes(sess.id) && (
+                <span className="session-running-dot" title={s.runningInBg} />
               )}
               <button
                 className="btn-icon"
-                title="حذف الجلسة"
+                title={s.deleteSessionTitle}
                 onClick={(e) => {
                   e.stopPropagation()
-                  onDelete(s.id)
+                  onDelete(sess.id)
                 }}
               >
                 <Trash2 size={13} />

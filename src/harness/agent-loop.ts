@@ -19,6 +19,37 @@ import type { SessionEvent, SessionStore } from './session-store'
 import type { ToolDefinition, ToolRegistry } from './tools'
 
 const PLANNER_IGNORE = new Set(['node_modules', '.git', 'dist', 'out', '.next', 'coverage'])
+const MAX_PROJECT_RULES_CHARS = 12_000
+
+const CHECKPOINTED_TOOLS = new Set([
+  'fs_write',
+  'fs_edit',
+  'doc_write',
+  'media_generate_image',
+  'media_generate_audio',
+  'media_generate_video'
+])
+
+function loadProjectRulesBlock(cwd: string): string {
+  for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+    try {
+      const fp = path.join(cwd, name)
+      if (!fs.existsSync(fp)) continue
+      const stat = fs.statSync(fp)
+      if (!stat.isFile()) continue
+      const raw = fs.readFileSync(fp, 'utf8').trim()
+      if (!raw) continue
+      const trimmed =
+        raw.length > MAX_PROJECT_RULES_CHARS
+          ? `${raw.slice(0, MAX_PROJECT_RULES_CHARS)}\n...(truncated)`
+          : raw
+      return `[PROJECT RULES — ${name}]\n${trimmed}`
+    } catch {
+      /* ignore unreadable rules file */
+    }
+  }
+  return ''
+}
 
 function listWorkspacePreview(cwd: string, maxItems: number = 40): string[] {
   const out: string[] = []
@@ -368,7 +399,10 @@ export class AgentLoop {
         : ''
       const explicitSkillSlugs = this.skills?.extractExplicitSkillSlugs(opts.userText, effectiveCwd) ?? []
       const skillsBlock = this.skills?.buildPromptBlock(effectiveCwd, explicitSkillSlugs) ?? ''
-      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
+      const isClaudeCliOnly =
+        opts.candidates.length > 0 && opts.candidates.every((c) => c.providerId === '__cli_claude__')
+      const projectRulesBlock = isClaudeCliOnly ? '' : loadProjectRulesBlock(effectiveCwd)
+      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${projectRulesBlock ? `\n\n${projectRulesBlock}` : ''}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
       const rebuilt = rebuildMessagesFromEvents(events, systemPrompt)
       let messages = rebuilt.messages
       let msgSeqs = rebuilt.msgSeqs
@@ -486,7 +520,28 @@ export class AgentLoop {
             cwd: effectiveCwd,
             effort: opts.effort,
             permissionMode: permMode,
-            onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta })
+            onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta }),
+            onCliToolEvent: (ev) => {
+              if (ev.phase === 'start') {
+                this.emit(sessionId, {
+                  type: 'tool/start',
+                  turnId,
+                  callId: ev.callId,
+                  name: ev.name,
+                  argsPreview: ev.summary ?? ''
+                })
+              } else {
+                this.emit(sessionId, {
+                  type: 'tool/end',
+                  turnId,
+                  callId: ev.callId,
+                  name: ev.name,
+                  isError: Boolean(ev.isError),
+                  durationMs: 0,
+                  outputPreview: ev.summary ?? ''
+                })
+              }
+            }
           },
           {
             signal: controller.signal,
@@ -504,7 +559,11 @@ export class AgentLoop {
 
         lastModel = response.model
         lastProvider = response.provider
-        const cleanText = sanitizeModelText(response.text)
+        const rawClean = sanitizeModelText(response.text)
+        const cleanText =
+          response.finishReason === 'length'
+            ? `${rawClean}\n\n[ملاحظة: وصل الرد للحد الأقصى لطول الموديل — اكتب «كمّل» لتكمل الباقي.]`
+            : rawClean
         finalText = cleanText
 
         const assistantEv = this.sessions.append(sessionId, {
@@ -527,6 +586,23 @@ export class AgentLoop {
         msgSeqs.push(assistantEv.seq)
 
         if (response.toolCalls.length === 0) {
+          // Drain late inbox messages before closing the turn (#34)
+          const lateInbox = this.drainInbox(sessionId)
+          if (lateInbox.length > 0 && step < this.maxSteps) {
+            for (const text of lateInbox) {
+              const inboxEv = this.sessions.append(sessionId, {
+                type: 'user/message',
+                id: randomUUID(),
+                text,
+                source: 'inbox'
+              })
+              messages.push({ role: 'user', content: text })
+              msgSeqs.push(inboxEv.seq)
+              for (const u of extractUrlsFromText(text)) allowedUrls.add(u)
+              this.emit(sessionId, { type: 'inbox/claimed', text })
+            }
+            continue
+          }
           this.lastWinnerBySession.set(sessionId, `${lastProvider}:${lastModel}`)
           const changes = this.checkpoints?.getSummary(sessionId, turnId)
           this.sessions.append(sessionId, {
@@ -603,15 +679,20 @@ export class AgentLoop {
           }
 
           let checkpointTarget: string | undefined
+          const rawTargetPath =
+            typeof parsedArgs.path === 'string' && parsedArgs.path.trim()
+              ? parsedArgs.path.trim()
+              : typeof parsedArgs.outputPath === 'string' && parsedArgs.outputPath.trim()
+                ? parsedArgs.outputPath.trim()
+                : undefined
           if (
             permOutcome !== 'deny' &&
             this.checkpoints &&
-            (call.name === 'fs_write' || call.name === 'fs_edit') &&
-            typeof parsedArgs.path === 'string' &&
-            parsedArgs.path.trim()
+            CHECKPOINTED_TOOLS.has(call.name) &&
+            rawTargetPath
           ) {
             try {
-              checkpointTarget = resolveSafePath(parsedArgs.path.trim(), effectiveCwd)
+              checkpointTarget = resolveSafePath(rawTargetPath, effectiveCwd)
               this.checkpoints.captureBeforeWrite(sessionId, turnId, checkpointTarget, effectiveCwd)
             } catch {
               checkpointTarget = undefined

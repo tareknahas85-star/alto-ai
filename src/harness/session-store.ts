@@ -1,7 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { writeJsonAtomic } from './atomic-write'
 import type { LoopAttachment } from './compaction'
+
+const INLINE_ATTACHMENT_EXTERNALIZE_THRESHOLD = 8 * 1024
 
 export interface SessionUsage {
   promptTokens: number
@@ -84,21 +87,7 @@ export interface SessionMeta {
 }
 
 function writeMetaAtomic(filePath: string, meta: SessionMeta): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`
-  const fd = fs.openSync(tmp, 'w', 0o600)
-  try {
-    fs.writeSync(fd, JSON.stringify(meta, null, 2), 0, 'utf8')
-    fs.fsyncSync(fd)
-  } finally {
-    fs.closeSync(fd)
-  }
-  try {
-    fs.renameSync(tmp, filePath)
-  } catch (err) {
-    fs.rmSync(tmp, { force: true })
-    throw err
-  }
+  writeJsonAtomic(filePath, meta)
 }
 
 export class SessionStore {
@@ -244,7 +233,22 @@ export class SessionStore {
 
     const existing = this.getSession(sessionId)
     const seq = existing ? existing.eventCount + 1 : 1
-    const event = { ...payload, seq, ts: Date.now() } as SessionEvent
+    let persistedPayload: SessionEventPayload = payload
+    if (payload.type === 'user/message' && payload.attachments?.length) {
+      const attDir = path.join(dir, 'attachments')
+      const externalized = payload.attachments.map((att) => {
+        if (att.data.length <= INLINE_ATTACHMENT_EXTERNALIZE_THRESHOLD) return att
+        fs.mkdirSync(attDir, { recursive: true })
+        const hash = createHash('sha256').update(att.data).digest('hex').slice(0, 24)
+        const refFile = path.join(attDir, `${hash}.att`)
+        if (!fs.existsSync(refFile)) {
+          fs.writeFileSync(refFile, att.data, 'utf8')
+        }
+        return { ...att, data: `__alto_att_ref__:${hash}` }
+      })
+      persistedPayload = { ...payload, attachments: externalized }
+    }
+    const event = { ...persistedPayload, seq, ts: Date.now() } as SessionEvent
 
     const fd = fs.openSync(eventsPath, 'a', 0o600)
     try {
@@ -281,9 +285,27 @@ export class SessionStore {
     const events: SessionEvent[] = []
     let recoveredTruncatedTail = false
 
+    const attDir = path.join(this.sessionDir(sessionId), 'attachments')
     for (let i = 0; i < lines.length; i++) {
       try {
-        events.push(JSON.parse(lines[i]) as SessionEvent)
+        const ev = JSON.parse(lines[i]) as SessionEvent
+        if (ev.type === 'user/message' && ev.attachments?.length) {
+          ev.attachments = ev.attachments.map((att) => {
+            if (!att.data.startsWith('__alto_att_ref__:')) return att
+            const hash = att.data.slice('__alto_att_ref__:'.length)
+            if (!/^[a-f0-9]{16,32}$/.test(hash)) return att
+            const refFile = path.join(attDir, `${hash}.att`)
+            try {
+              if (fs.existsSync(refFile)) {
+                return { ...att, data: fs.readFileSync(refFile, 'utf8') }
+              }
+            } catch {
+              /* leave placeholder if unreadable */
+            }
+            return att
+          })
+        }
+        events.push(ev)
       } catch {
         recoveredTruncatedTail = true
         if (i === lines.length - 1) break

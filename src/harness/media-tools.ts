@@ -145,6 +145,26 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
+function sniffImageExtension(buf: Buffer, mimeType?: string): string | null {
+  const m = (mimeType ?? '').toLowerCase()
+  if (m.includes('png')) return '.png'
+  if (m.includes('jpeg') || m.includes('jpg')) return '.jpg'
+  if (m.includes('webp')) return '.webp'
+  if (m.includes('gif')) return '.gif'
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return '.png'
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg'
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return '.webp'
+  if (buf.length >= 4 && buf.subarray(0, 3).toString('ascii') === 'GIF') return '.gif'
+  return null
+}
+
+function alignOutputExt(outPath: string, detectedExt: string | null): string {
+  if (!detectedExt) return outPath
+  const curExt = path.extname(outPath).toLowerCase()
+  if (curExt === detectedExt || (curExt === '.jpeg' && detectedExt === '.jpg')) return outPath
+  return curExt ? `${outPath.slice(0, -curExt.length)}${detectedExt}` : `${outPath}${detectedExt}`
+}
+
 async function uploadToGeminiFilesApi(
   apiKey: string,
   filePath: string,
@@ -303,18 +323,24 @@ export function registerMediaTools(
             const callSignal = ctx.signal
               ? AbortSignal.any([ctx.signal, AbortSignal.timeout(45_000)])
               : AbortSignal.timeout(45_000)
-            const res = await doFetch(endpoint, {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'x-goog-api-key': geminiKey
-              },
-              body: JSON.stringify({
-                contents: [{ parts: [{ text: userPrompt }, mediaPart] }],
-                generationConfig: { temperature: 0.2 }
-              }),
-              signal: callSignal
-            })
+            let res: Response
+            try {
+              res = await doFetch(endpoint, {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-goog-api-key': geminiKey
+                },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: userPrompt }, mediaPart] }],
+                  generationConfig: { temperature: 0.2 }
+                }),
+                signal: callSignal
+              })
+            } catch (err) {
+              errors.push(`Gemini(${model}): ${err instanceof Error ? err.message : String(err)}`)
+              continue
+            }
             if (!res.ok) {
               const errBody = await res.text().catch(() => '')
               errors.push(`Gemini(${model} ${res.status}): ${errBody.slice(0, 140)}`)
@@ -448,8 +474,49 @@ export function registerMediaTools(
           'gemini-nano-banana-3'
         ]
         for (const imgModel of imageModels) {
-          const flashRes = await doFetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${imgModel}:generateContent`,
+          try {
+            const flashRes = await doFetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${imgModel}:generateContent`,
+              {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-goog-api-key': geminiKey
+                },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: prompt }] }],
+                  generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+                }),
+                signal: ctx.signal
+              }
+            )
+            if (flashRes.ok) {
+              const json = (await flashRes.json()) as {
+                candidates?: Array<{
+                  content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string }; inline_data?: { data?: string; mime_type?: string } }> }
+                }>
+              }
+              const parts = json.candidates?.[0]?.content?.parts ?? []
+              for (const part of parts) {
+                const b64 = part.inlineData?.data ?? part.inline_data?.data
+                const mime = part.inlineData?.mimeType ?? part.inline_data?.mime_type
+                if (b64) {
+                  const buf = Buffer.from(b64, 'base64')
+                  const finalPath = alignOutputExt(outPath, sniffImageExtension(buf, mime))
+                  writeAtomicBinary(finalPath, buf)
+                  return `Generated image saved: ${finalPath} (${(buf.length / 1024).toFixed(1)} KB, engine: ${imgModel})`
+                }
+              }
+            }
+          } catch {
+            /* try next model */
+          }
+        }
+
+        // Secondary Gemini: Imagen 3
+        try {
+          const imgRes = await doFetch(
+            'https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict',
             {
               method: 'POST',
               headers: {
@@ -457,84 +524,64 @@ export function registerMediaTools(
                 'x-goog-api-key': geminiKey
               },
               body: JSON.stringify({
-                contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+                instances: [{ prompt }],
+                parameters: { sampleCount: 1, aspectRatio }
               }),
               signal: ctx.signal
             }
           )
-          if (flashRes.ok) {
-            const json = (await flashRes.json()) as {
-              candidates?: Array<{
-                content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string }; inline_data?: { data?: string; mime_type?: string } }> }
-              }>
+          if (imgRes.ok) {
+            const json = (await imgRes.json()) as {
+              predictions?: Array<{ bytesBase64Encoded?: string; mimeType?: string }>
             }
-            const parts = json.candidates?.[0]?.content?.parts ?? []
-            for (const part of parts) {
-              const b64 = part.inlineData?.data ?? part.inline_data?.data
-              if (b64) {
-                const buf = Buffer.from(b64, 'base64')
-                writeAtomicBinary(outPath, buf)
-                return `Generated image saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: ${imgModel})`
-              }
+            const b64 = json.predictions?.[0]?.bytesBase64Encoded
+            if (b64) {
+              const buf = Buffer.from(b64, 'base64')
+              const finalPath = alignOutputExt(outPath, sniffImageExtension(buf, json.predictions?.[0]?.mimeType))
+              writeAtomicBinary(finalPath, buf)
+              return `Generated image saved: ${finalPath} (${(buf.length / 1024).toFixed(1)} KB, engine: imagen-3.0)`
             }
           }
-        }
-
-        // Secondary Gemini: Imagen 3
-        const imgRes = await doFetch(
-          'https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict',
-          {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'x-goog-api-key': geminiKey
-            },
-            body: JSON.stringify({
-              instances: [{ prompt }],
-              parameters: { sampleCount: 1, aspectRatio }
-            }),
-            signal: ctx.signal
-          }
-        )
-        if (imgRes.ok) {
-          const json = (await imgRes.json()) as {
-            predictions?: Array<{ bytesBase64Encoded?: string }>
-          }
-          const b64 = json.predictions?.[0]?.bytesBase64Encoded
-          if (b64) {
-            const buf = Buffer.from(b64, 'base64')
-            writeAtomicBinary(outPath, buf)
-            return `Generated image saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: imagen-3.0)`
-          }
+        } catch {
+          /* fall through to OpenAI */
         }
       }
 
       const openai = getOpenAiProfile(profiles)
       if (openai) {
         const base = (openai.baseURL.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '')
-        const res = await doFetch(`${base}/images/generations`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${openai.apiKey.trim()}`
-          },
-          body: JSON.stringify({
-            model: 'gpt-image-1',
-            prompt,
-            size: aspectRatio === '16:9' ? '1536x1024' : aspectRatio === '9:16' ? '1024x1536' : '1024x1024',
-            response_format: 'b64_json'
-          }),
-          signal: ctx.signal
-        })
-        if (res.ok) {
-          const json = (await res.json()) as { data?: Array<{ b64_json?: string }> }
-          const b64 = json.data?.[0]?.b64_json
-          if (b64) {
-            const buf = Buffer.from(b64, 'base64')
-            writeAtomicBinary(outPath, buf)
-            return `Generated image saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: openai)`
+        const imageModel = 'gpt-image-1'
+        const reqBody: Record<string, unknown> = {
+          model: imageModel,
+          prompt,
+          size: aspectRatio === '16:9' ? '1536x1024' : aspectRatio === '9:16' ? '1024x1536' : '1024x1024'
+        }
+        // gpt-image-* rejects response_format (#30)
+        if (!/^gpt-image-/i.test(imageModel)) {
+          reqBody.response_format = 'b64_json'
+        }
+        try {
+          const res = await doFetch(`${base}/images/generations`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${openai.apiKey.trim()}`
+            },
+            body: JSON.stringify(reqBody),
+            signal: ctx.signal
+          })
+          if (res.ok) {
+            const json = (await res.json()) as { data?: Array<{ b64_json?: string }> }
+            const b64 = json.data?.[0]?.b64_json
+            if (b64) {
+              const buf = Buffer.from(b64, 'base64')
+              const finalPath = alignOutputExt(outPath, sniffImageExtension(buf))
+              writeAtomicBinary(finalPath, buf)
+              return `Generated image saved: ${finalPath} (${(buf.length / 1024).toFixed(1)} KB, engine: openai)`
+            }
           }
+        } catch {
+          /* fall through to error */
         }
       }
 

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { quarantineCorruptFile, writeJsonAtomic } from './atomic-write'
 import type { ProviderCandidate, ProviderRouter } from './providers'
 import type { ToolRegistry } from './tools'
 
@@ -19,8 +20,8 @@ export interface MemoryEntry {
   updatedAt: number
 }
 
-const SECRET_LEAK_RE =
-  /\b(sk-[a-zA-Z0-9_-]{16,}|AIza[a-zA-Z0-9_-]{20,}|AQ\.[a-zA-Z0-9_-]{20,}|gh[op]_[a-zA-Z0-9]{16,}|GOCSPX-[a-zA-Z0-9_-]{12,}|Bearer\s+[a-zA-Z0-9._-]{20,})\b/i
+export const SECRET_LEAK_RE =
+  /\b(sk-[a-zA-Z0-9_-]{16,}|AIza[a-zA-Z0-9_-]{20,}|AQ\.[a-zA-Z0-9_-]{20,}|gh[ops]_[a-zA-Z0-9]{16,}|github_pat_[a-zA-Z0-9_]{20,}|nvapi-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[a-zA-Z0-9-]{10,}|GOCSPX-[a-zA-Z0-9_-]{12,}|Bearer\s+[a-zA-Z0-9._-]{20,})\b/i
 
 function normalizeForDedupe(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').replace(/[.,;:!?؟،]+$/g, '').trim()
@@ -39,24 +40,6 @@ export function normalizeProjectPath(cwd: string): string {
 export function projectKeyOf(cwd: string): string {
   const normalized = normalizeProjectPath(cwd)
   return `proj_${createHash('sha256').update(normalized).digest('hex').slice(0, 16)}`
-}
-
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`
-  const fd = fs.openSync(tmp, 'w', 0o600)
-  try {
-    fs.writeSync(fd, JSON.stringify(data, null, 2), 0, 'utf8')
-    fs.fsyncSync(fd)
-  } finally {
-    fs.closeSync(fd)
-  }
-  try {
-    fs.renameSync(tmp, filePath)
-  } catch (err) {
-    fs.rmSync(tmp, { force: true })
-    throw err
-  }
 }
 
 export class MemoryStore {
@@ -81,6 +64,7 @@ export class MemoryStore {
       const raw = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as { autoLearnEnabled?: unknown }
       this.autoLearnEnabled = typeof raw.autoLearnEnabled === 'boolean' ? raw.autoLearnEnabled : true
     } catch {
+      quarantineCorruptFile(this.settingsPath)
       this.autoLearnEnabled = true
     }
   }
@@ -115,6 +99,7 @@ export class MemoryStore {
         this.entries = []
       }
     } catch {
+      quarantineCorruptFile(this.filePath)
       this.entries = []
     }
   }
@@ -152,8 +137,8 @@ export class MemoryStore {
     if (!trimmed) {
       throw new Error('Memory content cannot be empty.')
     }
-    if (input.source === 'auto' && SECRET_LEAK_RE.test(trimmed)) {
-      throw new Error('Refused to auto-save memory containing potential credential/secret.')
+    if (SECRET_LEAK_RE.test(trimmed)) {
+      throw new Error('Refused to save memory containing a potential credential or secret.')
     }
     const scope: MemoryScope = input.scope === 'project' ? 'project' : 'global'
     let projectKey: string | undefined
@@ -227,10 +212,17 @@ export class MemoryStore {
     return updated
   }
 
-  delete(id: string): boolean {
-    const before = this.entries.length
-    this.entries = this.entries.filter((e) => e.id !== id)
-    if (this.entries.length === before) return false
+  delete(id: string, opts?: { cwd?: string }): boolean {
+    const idx = this.entries.findIndex((e) => e.id === id)
+    if (idx < 0) return false
+    const target = this.entries[idx]
+    if (opts?.cwd && target.scope === 'project') {
+      const callerKey = projectKeyOf(opts.cwd)
+      if (target.projectKey !== callerKey) {
+        throw new Error(`Refused to delete memory [${id}] belonging to a different project.`)
+      }
+    }
+    this.entries.splice(idx, 1)
     this.persist()
     return true
   }
@@ -468,9 +460,9 @@ export function registerMemoryTools(registry: ToolRegistry, store: MemoryStore):
         additionalProperties: false
       },
       timeoutMs: 10_000,
-      execute: async (args) => {
+      execute: async (args, ctx) => {
         const id = String(args.id ?? '').trim()
-        const ok = store.delete(id)
+        const ok = store.delete(id, { cwd: ctx.cwd })
         return ok ? `Deleted memory [${id}].` : `Memory [${id}] not found.`
       }
     })

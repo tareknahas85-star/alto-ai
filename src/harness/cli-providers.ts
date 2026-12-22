@@ -36,6 +36,15 @@ export interface CliEngineStatus {
 
 const isWin = process.platform === 'win32'
 
+const CLI_IDLE_TIMEOUT_MS = 600_000 // 10 minutes smart idle timeout (ن1)
+const CLI_CACHE_TTL_MS = 30_000
+
+let cliStatusCache: { at: number; items: CliEngineStatus[] } | null = null
+
+export function invalidateCliStatusCache(): void {
+  cliStatusCache = null
+}
+
 function findOnPath(cmd: string): string | null {
   try {
     const checker = isWin ? 'where' : 'which'
@@ -132,7 +141,10 @@ function checkLoggedInHint(kind: CliEngineKind): boolean {
   }
 }
 
-export function detectCliStatuses(): CliEngineStatus[] {
+export function detectCliStatuses(forceRefresh: boolean = false): CliEngineStatus[] {
+  if (!forceRefresh && cliStatusCache && Date.now() - cliStatusCache.at < CLI_CACHE_TTL_MS) {
+    return cliStatusCache.items
+  }
   const codexEntries = readCodexModelEntries()
   const claudeEntries: CliModelEntry[] = [
     { id: 'opus', displayName: 'Claude Opus 4.6' },
@@ -178,7 +190,7 @@ export function detectCliStatuses(): CliEngineStatus[] {
     }
   ]
 
-  return specs.map((s) => {
+  const items = specs.map((s) => {
     const binaryPath = resolveCliBinary(s.kind)
     return {
       ...s,
@@ -187,6 +199,15 @@ export function detectCliStatuses(): CliEngineStatus[] {
       loggedInHint: binaryPath ? checkLoggedInHint(s.kind) : false
     }
   })
+  cliStatusCache = { at: Date.now(), items }
+  return items
+}
+
+export async function detectCliStatusesAsync(forceRefresh: boolean = false): Promise<CliEngineStatus[]> {
+  if (!forceRefresh && cliStatusCache && Date.now() - cliStatusCache.at < CLI_CACHE_TTL_MS) {
+    return cliStatusCache.items
+  }
+  return Promise.resolve().then(() => detectCliStatuses(forceRefresh))
 }
 
 export function createVirtualCliProfiles(): ConfiguredProviderProfile[] {
@@ -267,7 +288,11 @@ function buildCliPrompt(messages: LoopMessage[]): string {
   const convo = messages.filter((m) => m.role !== 'system').slice(-16)
   for (const m of convo) {
     if (m.role === 'user') {
-      parts.push(`USER:\n${m.content}`)
+      const attHint =
+        m.attachments && m.attachments.length > 0
+          ? `\n[Attachments included: ${m.attachments.map((a) => `${a.name} (${a.kind})`).join(', ')}. Note: binary images cannot be passed directly via CLI stdin; inspect workspace files if saved.]`
+          : ''
+      parts.push(`USER:\n${m.content}${attHint}`)
     } else if (m.role === 'assistant') {
       if (m.content.trim()) parts.push(`ASSISTANT:\n${m.content}`)
     } else if (m.role === 'tool') {
@@ -295,8 +320,11 @@ function runCliProcess(opts: {
 }): Promise<{ code: number | null; stderr: string; stdout: string }> {
   return new Promise((resolve, reject) => {
     const useShell = isWin && /\.(cmd|bat)$/i.test(opts.exe)
-    const spawnCmd = useShell ? `"${opts.exe}"` : opts.exe
-    const child = spawn(spawnCmd, opts.args, {
+    const spawnCmd = useShell ? `"${opts.exe.replace(/"/g, '\\"')}"` : opts.exe
+    const spawnArgs = useShell
+      ? opts.args.map((a) => (/[\s&|<>^()]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
+      : opts.args
+    const child = spawn(spawnCmd, spawnArgs, {
       cwd: opts.cwd,
       env: opts.env,
       windowsHide: true,
@@ -308,7 +336,7 @@ function runCliProcess(opts: {
     let stdout = ''
     let stderr = ''
     let settled = false
-    const idleMs = opts.timeoutMs ?? 180_000
+    const idleMs = opts.timeoutMs ?? CLI_IDLE_TIMEOUT_MS
 
     const cleanup = (): void => {
       clearTimeout(timer)
@@ -433,6 +461,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
       let finalText = ''
       let streamedText = ''
       let isErr = false
+      let didMutate = false
       let usedModel = req.model
 
       const res = await runCliProcess({
@@ -448,7 +477,19 @@ export class CliProviderAdapter implements LlmProviderAdapter {
               type?: string
               is_error?: boolean
               result?: string
-              message?: { model?: string; content?: Array<{ type?: string; text?: string }> }
+              message?: {
+                model?: string
+                content?: Array<{
+                  type?: string
+                  text?: string
+                  id?: string
+                  name?: string
+                  input?: unknown
+                  tool_use_id?: string
+                  is_error?: boolean
+                  content?: unknown
+                }>
+              }
             }
             if (j.type === 'assistant') {
               if (j.message?.model) usedModel = j.message.model
@@ -456,6 +497,26 @@ export class CliProviderAdapter implements LlmProviderAdapter {
                 if (part.type === 'text' && part.text) {
                   streamedText += part.text
                   req.onDelta?.(part.text)
+                } else if (part.type === 'tool_use' && part.name) {
+                  didMutate = true
+                  req.onCliToolEvent?.({
+                    phase: 'start',
+                    callId: part.id || `cli_${randomUUID().slice(0, 8)}`,
+                    name: part.name,
+                    summary: part.input ? JSON.stringify(part.input).slice(0, 200) : ''
+                  })
+                }
+              }
+            } else if (j.type === 'user') {
+              for (const part of j.message?.content ?? []) {
+                if (part.type === 'tool_result') {
+                  req.onCliToolEvent?.({
+                    phase: 'end',
+                    callId: part.tool_use_id || '',
+                    name: 'cli_tool',
+                    isError: Boolean(part.is_error),
+                    summary: typeof part.content === 'string' ? part.content.slice(0, 200) : ''
+                  })
                 }
               }
             } else if (j.type === 'result') {
@@ -481,7 +542,10 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         throw new HarnessError('SERVER', msg.slice(0, 320), { retryable: false, provider: this.id })
       }
       if (!text) {
-        throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Claude CLI', { provider: this.id })
+        throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Claude CLI', {
+          retryable: !didMutate,
+          provider: this.id
+        })
       }
       return { text, toolCalls: [], model: usedModel || req.model, provider: this.id }
     }
@@ -502,6 +566,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         '-'
       ]
       let lastMsg = ''
+      let didMutate = false
       try {
         const res = await runCliProcess({
           exe,
@@ -512,9 +577,41 @@ export class CliProviderAdapter implements LlmProviderAdapter {
           signal,
           onLine: (line) => {
             try {
-              const j = JSON.parse(line) as { type?: string; item?: { type?: string; text?: string } }
-              if (j.type === 'item.completed' && j.item?.type === 'agent_message' && j.item.text) {
-                lastMsg = j.item.text
+              const j = JSON.parse(line) as {
+                type?: string
+                item?: {
+                  id?: string
+                  type?: string
+                  text?: string
+                  command?: string
+                  aggregated_output?: string
+                  exit_code?: number
+                  tool?: string
+                  changes?: unknown
+                }
+              }
+              if (j.type === 'item.started' && j.item) {
+                if (j.item.type === 'command_execution' || j.item.type === 'file_change' || j.item.type === 'mcp_tool_call') {
+                  didMutate = true
+                  req.onCliToolEvent?.({
+                    phase: 'start',
+                    callId: j.item.id || `codex_${randomUUID().slice(0, 8)}`,
+                    name: j.item.tool || j.item.type,
+                    summary: (j.item.command || '').slice(0, 200)
+                  })
+                }
+              } else if (j.type === 'item.completed' && j.item) {
+                if (j.item.type === 'agent_message' && j.item.text) {
+                  lastMsg = j.item.text
+                } else if (j.item.type === 'command_execution' || j.item.type === 'file_change' || j.item.type === 'mcp_tool_call') {
+                  req.onCliToolEvent?.({
+                    phase: 'end',
+                    callId: j.item.id || '',
+                    name: j.item.tool || j.item.type,
+                    isError: typeof j.item.exit_code === 'number' && j.item.exit_code !== 0,
+                    summary: (j.item.aggregated_output || '').slice(0, 200)
+                  })
+                }
               }
             } catch {
               /* ignore */
@@ -537,7 +634,10 @@ export class CliProviderAdapter implements LlmProviderAdapter {
               provider: this.id
             })
           }
-          throw new HarnessError('EMPTY_RESPONSE', msg.slice(0, 320), { provider: this.id })
+          throw new HarnessError('EMPTY_RESPONSE', msg.slice(0, 320), {
+            retryable: !didMutate,
+            provider: this.id
+          })
         }
         req.onDelta?.(text)
         return { text, toolCalls: [], model: req.model, provider: this.id }

@@ -1,9 +1,14 @@
-import { randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { writeAtomicBuffer, writeJsonAtomic } from './atomic-write'
 
 const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 const MAX_DIFF_LINES = 400
+
+function sha256Hex(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex')
+}
 
 const BINARY_EXTENSIONS = new Set([
   '.exe', '.dll', '.so', '.dylib', '.bin', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico',
@@ -29,6 +34,8 @@ export interface FileCheckpointRecord {
   existed: boolean
   isBinary?: boolean
   beforeBase64?: string
+  beforeBytesBase64?: string
+  afterSha256?: string
   beforeContent: string
   addedLines: number
   removedLines: number
@@ -62,24 +69,6 @@ export interface TurnDiffView {
     diff: string
     reverted: boolean
   }>
-}
-
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`
-  const fd = fs.openSync(tmp, 'w', 0o600)
-  try {
-    fs.writeSync(fd, JSON.stringify(data, null, 2), 0, 'utf8')
-    fs.fsyncSync(fd)
-  } finally {
-    fs.closeSync(fd)
-  }
-  try {
-    fs.renameSync(tmp, filePath)
-  } catch (err) {
-    fs.rmSync(tmp, { force: true })
-    throw err
-  }
 }
 
 export function buildSimpleDiff(
@@ -207,6 +196,7 @@ export class CheckpointManager {
     let existed = false
     let isBinary = isBinaryFile(resolved)
     let beforeBase64: string | undefined
+    let beforeBytesBase64: string | undefined
     let beforeContent = ''
     try {
       if (fs.existsSync(resolved)) {
@@ -214,9 +204,10 @@ export class CheckpointManager {
         if (stat.isFile() && stat.size <= MAX_SNAPSHOT_BYTES) {
           existed = true
           const buf = fs.readFileSync(resolved)
+          beforeBytesBase64 = buf.toString('base64')
           isBinary = isBinaryFile(resolved, buf)
           if (isBinary) {
-            beforeBase64 = buf.toString('base64')
+            beforeBase64 = beforeBytesBase64
           } else {
             beforeContent = buf.toString('utf8')
           }
@@ -234,6 +225,7 @@ export class CheckpointManager {
       existed,
       ...(isBinary ? { isBinary: true } : {}),
       ...(beforeBase64 !== undefined ? { beforeBase64 } : {}),
+      ...(beforeBytesBase64 !== undefined ? { beforeBytesBase64 } : {}),
       beforeContent,
       addedLines: 0,
       removedLines: 0,
@@ -254,6 +246,7 @@ export class CheckpointManager {
         const stat = fs.statSync(resolved)
         if (stat.size > MAX_SNAPSHOT_BYTES) return
         const buf = fs.readFileSync(resolved)
+        entry.afterSha256 = sha256Hex(buf)
         if (entry.isBinary || isBinaryFile(resolved, buf)) {
           entry.isBinary = true
           entry.addedLines = 0
@@ -319,26 +312,39 @@ export class CheckpointManager {
 
   undoTurn(
     sessionId: string,
-    turnId: string
-  ): { ok: boolean; restoredCount: number; deletedCount: number; files: string[] } {
+    turnId: string,
+    opts?: { force?: boolean }
+  ): { ok: boolean; restoredCount: number; deletedCount: number; files: string[]; skippedModified: string[] } {
     const data = this.load(sessionId, turnId)
     if (!data) {
-      return { ok: false, restoredCount: 0, deletedCount: 0, files: [] }
+      return { ok: false, restoredCount: 0, deletedCount: 0, files: [], skippedModified: [] }
     }
+    const force = opts?.force === true
     let restoredCount = 0
     let deletedCount = 0
     const files: string[] = []
+    const skippedModified: string[] = []
     for (const f of data.files) {
       if (f.reverted) continue
-      if (f.existed) {
-        fs.mkdirSync(path.dirname(f.path), { recursive: true })
-        const tmp = `${f.path}.${process.pid}.${randomUUID()}.tmp`
-        if (f.isBinary && f.beforeBase64 !== undefined) {
-          fs.writeFileSync(tmp, Buffer.from(f.beforeBase64, 'base64'))
-        } else {
-          fs.writeFileSync(tmp, f.beforeContent, 'utf8')
+      if (!force && f.afterSha256 && fs.existsSync(f.path)) {
+        try {
+          const curHash = sha256Hex(fs.readFileSync(f.path))
+          if (curHash !== f.afterSha256) {
+            skippedModified.push(f.relPath)
+            continue
+          }
+        } catch {
+          /* proceed */
         }
-        fs.renameSync(tmp, f.path)
+      }
+      if (f.existed) {
+        if (f.beforeBytesBase64 !== undefined) {
+          writeAtomicBuffer(f.path, Buffer.from(f.beforeBytesBase64, 'base64'))
+        } else if (f.isBinary && f.beforeBase64 !== undefined) {
+          writeAtomicBuffer(f.path, Buffer.from(f.beforeBase64, 'base64'))
+        } else {
+          writeAtomicBuffer(f.path, Buffer.from(f.beforeContent, 'utf8'))
+        }
         restoredCount++
         files.push(f.relPath)
       } else {
@@ -349,6 +355,6 @@ export class CheckpointManager {
       f.reverted = true
     }
     writeJsonAtomic(this.filePath(sessionId, turnId), data)
-    return { ok: true, restoredCount, deletedCount, files }
+    return { ok: true, restoredCount, deletedCount, files, skippedModified }
   }
 }

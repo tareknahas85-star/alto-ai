@@ -1,6 +1,7 @@
-import { Check, ChevronDown, ChevronLeft, FileDiff, FileText, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Undo2, Wrench, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ExternalLink, FileDiff, FileText, FolderOpen, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Undo2, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
+import { getUiStrings, type UiLang, type UiStrings } from '../lib/i18n'
 import type {
   ApprovalDecision,
   AttachmentInput,
@@ -52,20 +53,22 @@ type TimelineItem =
   | { kind: 'tool'; key: string; tool: LiveToolCard }
   | { kind: 'error'; key: string; text: string }
 
-const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; label: string; desc: string; template?: string }> = [
-  { cmd: '/plan', label: 'خطة ← تنفيذ', desc: 'تخطيط منظم ثم تنفيذ تلقائي', template: 'خطط ثم نفّذ: ' },
-  { cmd: '/fix', label: 'إصلاح خطأ', desc: 'تشخيص جذر المشكلة وإصلاحها مع التحقق', template: 'شخّص وأصلح المشكلة التالية وتحقق بالاختبارات: ' },
-  { cmd: '/review', label: 'مراجعة الكود', desc: 'فحص الجودة والأمان في المشروع', template: 'راجع الكود في المشروع الحالي وأبلغني عن أي أخطاء أو مشاكل أمان مع الأدلة.' },
-  { cmd: '/skills', label: 'السكيلز', desc: 'فتح مكتبة السكيلز وإدارتها' },
-  { cmd: '/memory', label: 'الذاكرة', desc: 'فتح إدارة الذاكرة المعزولة' },
-  { cmd: '/clear', label: 'محادثة جديدة', desc: 'بدء جلسة نظيفة جديدة' }
-]
+function getSlashCommands(ui: UiStrings): ReadonlyArray<{ cmd: string; label: string; desc: string; template?: string }> {
+  return [
+    { cmd: '/plan', label: ui.slashPlanLabel, desc: ui.slashPlanDesc, template: ui.slashPlanTpl },
+    { cmd: '/fix', label: ui.slashFixLabel, desc: ui.slashFixDesc, template: ui.slashFixTpl },
+    { cmd: '/review', label: ui.slashReviewLabel, desc: ui.slashReviewDesc, template: ui.slashReviewTpl },
+    { cmd: '/skills', label: ui.slashSkillsLabel, desc: ui.slashSkillsDesc },
+    { cmd: '/memory', label: ui.slashMemoryLabel, desc: ui.slashMemoryDesc },
+    { cmd: '/clear', label: ui.slashClearLabel, desc: ui.slashClearDesc }
+  ]
+}
 
-function renderStatsNodes(s: TurnStats): ReactElement {
+function renderStatsNodes(s: TurnStats, ui: UiStrings): ReactElement {
   const items: Array<{ key: string; node: ReactElement | string }> = []
   if (s.routing) {
     const modeLabel =
-      s.routing.mode === 'plan_execute' ? 'خطة ← تنفيذ' : s.routing.mode === 'auto' ? 'تلقائي' : 'يدوي'
+      s.routing.mode === 'plan_execute' ? ui.planExecLabel : s.routing.mode === 'auto' ? ui.autoModeLabel : ui.manualModeLabel
     items.push({
       key: 'mode',
       node: s.routing.intentLabel && s.routing.intentLabel !== 'يدوي' ? `${modeLabel} · ${s.routing.intentLabel}` : modeLabel
@@ -75,7 +78,7 @@ function renderStatsNodes(s: TurnStats): ReactElement {
         key: 'model',
         node: (
           <span>
-            خطة (<bdi dir="ltr">{s.routing.plannerModel}</bdi>) ← تنفيذ (<bdi dir="ltr">{s.model}</bdi>)
+            <bdi dir="ltr">{s.routing.plannerModel}</bdi> → <bdi dir="ltr">{s.model}</bdi>
           </span>
         )
       })
@@ -89,7 +92,7 @@ function renderStatsNodes(s: TurnStats): ReactElement {
     items.push({ key: 'model', node: <bdi dir="ltr">{s.model}</bdi> })
   }
   if (s.steps !== undefined) {
-    items.push({ key: 'steps', node: `${s.steps} ${s.steps === 1 ? 'خطوة' : 'خطوات'}` })
+    items.push({ key: 'steps', node: `${s.steps} ${s.steps === 1 ? ui.stepOne : ui.stepMany}` })
   }
   if (s.durationMs !== undefined) {
     items.push({ key: 'dur', node: <bdi dir="ltr">{(s.durationMs / 1000).toFixed(1)}s</bdi> })
@@ -101,7 +104,7 @@ function renderStatsNodes(s: TurnStats): ReactElement {
     <>
       {items.map((it, idx) => (
         <span key={it.key}>
-          {idx > 0 && <span style={{ opacity: 0.45, marginLeft: 6 }}>·</span>}
+          {idx > 0 && <span style={{ opacity: 0.45, marginInlineStart: 6 }}>·</span>}
           {it.node}
         </span>
       ))}
@@ -109,7 +112,7 @@ function renderStatsNodes(s: TurnStats): ReactElement {
   )
 }
 
-function buildTimeline(events: SessionEvent[]): TimelineItem[] {
+function buildTimeline(events: SessionEvent[], ui: UiStrings): TimelineItem[] {
   const items: TimelineItem[] = []
   const toolMap = new Map<string, LiveToolCard>()
   const usageByTurn = new Map<string, { promptTokens: number; completionTokens: number }>()
@@ -195,13 +198,13 @@ function buildTimeline(events: SessionEvent[]): TimelineItem[] {
     } else if (ev.type === 'turn/failed') {
       items.push({ kind: 'error', key: `f-${ev.seq}`, text: `[${ev.code ?? 'ERROR'}] ${ev.message ?? ''}` })
     } else if (ev.type === 'turn/aborted') {
-      items.push({ kind: 'error', key: `ab-${ev.seq}`, text: '⏹ تم إيقاف المهمة.' })
+      items.push({ kind: 'error', key: `ab-${ev.seq}`, text: ui.abortedMsg })
     }
   }
   return items
 }
 
-function ToolCard({ tool }: { tool: LiveToolCard }): ReactElement {
+function ToolCard({ tool, ui }: { tool: LiveToolCard; ui: UiStrings }): ReactElement {
   const [open, setOpen] = useState(false)
   return (
     <div className="tool-card">
@@ -211,11 +214,11 @@ function ToolCard({ tool }: { tool: LiveToolCard }): ReactElement {
           <Wrench size={13} style={{ color: 'var(--teal)' }} />
           <span className="tool-name">{tool.name}</span>
           {!tool.done ? (
-            <span style={{ color: 'var(--warn)', fontSize: 11 }}>جاري التنفيذ...</span>
+            <span style={{ color: 'var(--warn)', fontSize: 11 }}>{ui.runningStatus}</span>
           ) : tool.isError ? (
-            <span style={{ color: 'var(--danger)', fontSize: 11 }}>فشل</span>
+            <span style={{ color: 'var(--danger)', fontSize: 11 }}>{ui.failedStatus}</span>
           ) : (
-            <span style={{ color: 'var(--ok)', fontSize: 11 }}>نجح</span>
+            <span style={{ color: 'var(--ok)', fontSize: 11 }}>{ui.okStatus}</span>
           )}
         </div>
         <span style={{ color: 'var(--muted)', fontSize: 11, direction: 'ltr' }}>
@@ -264,6 +267,7 @@ interface ChatViewProps {
   routingMode: RoutingMode
   orchestratorTarget: ModelTarget | null
   effort: EffortLevel
+  lang: UiLang
   poolRefreshing?: boolean
   onSelectManualModel: (target: ModelTarget) => void
   onSelectOrchestrator: (target: ModelTarget | null, planExecute: boolean) => void
@@ -337,6 +341,7 @@ export function ChatView({
   routingMode,
   orchestratorTarget,
   effort,
+  lang,
   poolRefreshing,
   onSelectManualModel,
   onSelectOrchestrator,
@@ -353,7 +358,10 @@ export function ChatView({
   onOpenSkills,
   onNewSession
 }: ChatViewProps): ReactElement {
+  const ui = getUiStrings(lang)
   const [input, setInput] = useState('')
+  const draftsBySessionRef = useRef<Record<string, string>>({})
+  const prevSessionIdRef = useRef<string | null>(sessionId)
   const [attachments, setAttachments] = useState<AttachmentInput[]>([])
   const [uploadedRefs, setUploadedRefs] = useState<Array<{ path: string; sizeBytes: number; name: string; mimeType: string }>>([])
   const [uploadingFile, setUploadingFile] = useState(false)
@@ -371,7 +379,17 @@ export function ChatView({
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
-  const timeline = useMemo(() => buildTimeline(events), [events])
+  const timeline = useMemo(() => buildTimeline(events, ui), [events, ui])
+
+  // Persist composer drafts per session (#36)
+  useEffect(() => {
+    const prevSid = prevSessionIdRef.current
+    if (prevSid !== sessionId) {
+      if (prevSid) draftsBySessionRef.current[prevSid] = input
+      setInput(sessionId ? draftsBySessionRef.current[sessionId] ?? '' : '')
+      prevSessionIdRef.current = sessionId
+    }
+  }, [sessionId]) // eslint-disable-line react-hooks/exhaustive-deps
   const canContinue = useMemo(() => {
     if (running || !hasProvider || events.length === 0) return false
     for (let i = events.length - 1; i >= 0; i--) {
@@ -420,7 +438,7 @@ export function ChatView({
       return
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setVoiceNote('تسجيل الصوت غير مدعوم في هذه البيئة.')
+      setVoiceNote(ui.voiceUnsupported)
       return
     }
     try {
@@ -443,19 +461,19 @@ export function ChatView({
         const blob = new Blob(recChunksRef.current, { type: rec.mimeType || 'audio/webm' })
         recChunksRef.current = []
         if (blob.size < 400) {
-          setVoiceNote('التسجيل قصير جداً.')
+          setVoiceNote(ui.voiceTooShort)
           return
         }
         setTranscribing(true)
-        setVoiceNote('جاري تفريغ الصوت عبر Google Gemini...')
+        setVoiceNote(ui.voiceTranscribing)
         const reader = new FileReader()
         reader.onload = () => {
           const dataUrl = typeof reader.result === 'string' ? reader.result : ''
           void harnessClient
-            .transcribeVoice({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm' })
+            .transcribeVoice({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm', languageHint: lang })
             .then((res) => {
               setInput((prev) => (prev.trim() ? `${prev.trim()} ${res.text}` : res.text))
-              setVoiceNote(`تم التفريغ (${res.model})`)
+              setVoiceNote(ui.voiceDone(res.model))
               setTimeout(() => setVoiceNote(''), 2500)
             })
             .catch((err) => {
@@ -465,7 +483,7 @@ export function ChatView({
         }
         reader.onerror = () => {
           setTranscribing(false)
-          setVoiceNote('فشل قراءة التسجيل الصوتي.')
+          setVoiceNote(ui.voiceReadFail)
         }
         reader.readAsDataURL(blob)
       }
@@ -473,9 +491,9 @@ export function ChatView({
       setRecSeconds(0)
       setRecording(true)
       rec.start(250)
-      recTimerRef.current = setInterval(() => setRecSeconds((s) => s + 1), 1000)
+      recTimerRef.current = setInterval(() => setRecSeconds((sec) => sec + 1), 1000)
     } catch (err) {
-      setVoiceNote('تعذّر الوصول للمايكروفون: ' + (err instanceof Error ? err.message : String(err)))
+      setVoiceNote(ui.voiceMicFail(err instanceof Error ? err.message : String(err)))
     }
   }
 
@@ -516,21 +534,23 @@ export function ChatView({
     for (const f of files.slice(0, remaining)) {
       const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
       const isLargeImage = f.type.startsWith('image/') && f.size > 3.5 * 1024 * 1024
+      const isLargeText = !f.type.startsWith('image/') && f.size > 250 * 1024
       const isHeavyOrBinary =
         f.type.startsWith('audio/') ||
         f.type.startsWith('video/') ||
         f.type === 'application/pdf' ||
         /^(mp3|wav|ogg|m4a|flac|aac|mp4|mov|webm|mkv|avi|pdf|docx|xlsx|pptx)$/.test(ext) ||
-        isLargeImage
+        isLargeImage ||
+        isLargeText
 
       if (isHeavyOrBinary) {
         if (!onUploadFile) continue
         if (f.size > 45 * 1024 * 1024) {
-          setVoiceNote(`الملف "${f.name}" يتجاوز الحد الأقصى (45MB).`)
+          setVoiceNote(ui.fileTooLarge45(f.name))
           continue
         }
         setUploadingFile(true)
-        setVoiceNote(`جاري رفع "${f.name}"...`)
+        setVoiceNote(isLargeText ? ui.largeTextWarn(f.name) : ui.uploadingFile(f.name))
         try {
           const dataBase64 = await new Promise<string>((resolve, reject) => {
             const reader = new FileReader()
@@ -556,10 +576,10 @@ export function ChatView({
               })
             }
           }
-          setVoiceNote(`تم إرفاق "${res.name}" (${(res.sizeBytes / 1024).toFixed(0)} KB)`)
-          setTimeout(() => setVoiceNote(''), 2500)
+          setVoiceNote(isLargeText ? ui.largeTextWarn(res.name) : ui.attachedFileOk(res.name, (res.sizeBytes / 1024).toFixed(0)))
+          setTimeout(() => setVoiceNote(''), 3500)
         } catch (err) {
-          setVoiceNote('فشل رفع الملف: ' + (err instanceof Error ? err.message : String(err)))
+          setVoiceNote(ui.uploadFail(err instanceof Error ? err.message : String(err)))
         } finally {
           setUploadingFile(false)
         }
@@ -595,12 +615,13 @@ export function ChatView({
     const hasUploaded = uploadedRefs.length > 0
     if (!raw && (running || (attachments.length === 0 && !hasUploaded))) return
     setInput('')
+    if (sessionId) delete draftsBySessionRef.current[sessionId]
     if (running) {
       onInbox(raw)
     } else {
       const refsBlock = hasUploaded
         ? uploadedRefs
-            .map((r) => `[مرفق محفوظ على القرص: ${r.path} (${r.mimeType}, ${(r.sizeBytes / 1024).toFixed(1)} KB)]`)
+            .map((r) => `[Saved attachment on disk: ${r.path} (${r.mimeType}, ${(r.sizeBytes / 1024).toFixed(1)} KB)]`)
             .join('\n')
         : ''
       const combined = [raw, refsBlock].filter(Boolean).join('\n\n')
@@ -614,19 +635,19 @@ export function ChatView({
   const slashMatches = useMemo(() => {
     if (running || !input.startsWith('/') || input.includes(' ') || input.includes('\n')) return []
     const needle = input.toLowerCase()
-    const base = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(needle))
+    const base = getSlashCommands(ui).filter((c) => c.cmd.startsWith(needle))
     const skillCmds = skills
-      .filter((s) => s.enabled || needle.length > 1)
-      .map((s) => ({
-        cmd: `/${s.slug}`,
-        label: s.name,
-        desc: s.description.slice(0, 65),
-        template: `/${s.slug} `
+      .filter((sk) => sk.enabled || needle.length > 1)
+      .map((sk) => ({
+        cmd: `/${sk.slug}`,
+        label: sk.name,
+        desc: sk.description.slice(0, 65),
+        template: `/${sk.slug} `
       }))
       .filter((c) => c.cmd.toLowerCase().startsWith(needle) || c.label.toLowerCase().includes(needle.slice(1)))
       .slice(0, 8)
     return [...base, ...skillCmds]
-  }, [input, running, skills])
+  }, [input, running, skills, ui])
 
   const applySlashCommand = (cmd: { cmd: string; label: string; desc: string; template?: string }): void => {
     if (cmd.cmd === '/skills') {
@@ -665,12 +686,37 @@ export function ChatView({
 
   const undoTurnChanges = async (turnId: string): Promise<void> => {
     if (!sessionId) return
-    const res = await harnessClient.undoTurn(sessionId, turnId).catch(() => null)
+    let res = await harnessClient.undoTurn(sessionId, turnId).catch(() => null)
+    if (res?.ok && res.skippedModified.length > 0) {
+      const confirmed = window.confirm(ui.undoConfirmModified(res.skippedModified.join('\n')))
+      if (confirmed) {
+        res = await harnessClient.undoTurn(sessionId, turnId, { force: true }).catch(() => null)
+      }
+    }
     if (res?.ok) {
-      setUndoneTurns((prev) => ({ ...prev, [turnId]: true }))
-      setVoiceNote(`↩ تم التراجع عن ${res.restoredCount + res.deletedCount} ملف`)
+      if (res.skippedModified.length === 0) {
+        setUndoneTurns((prev) => ({ ...prev, [turnId]: true }))
+      }
+      setVoiceNote(ui.undoSuccess(res.restoredCount + res.deletedCount))
       setTimeout(() => setVoiceNote(''), 3000)
     }
+  }
+
+  const openChangedPath = async (turnId: string, folderOnly: boolean): Promise<void> => {
+    if (!sessionId) return
+    let data = diffMap[turnId]
+    if (!data) {
+      const fetched = await harnessClient.getTurnDiff(sessionId, turnId).catch(() => null)
+      if (fetched) {
+        data = fetched
+        setDiffMap((prev) => ({ ...prev, [turnId]: fetched }))
+      }
+    }
+    const target = data?.files.find((f) => /\.(html?|pdf|docx|xlsx|pptx|png|jpe?g|webp)$/i.test(f.relPath)) ?? data?.files[0]
+    await harnessClient.openSessionPath(sessionId, {
+      path: target?.relPath,
+      folder: folderOnly
+    }).catch(() => {})
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -703,16 +749,16 @@ export function ChatView({
         <div className="chat-inner">
           {!hasProvider && timeline.length === 0 ? (
             <div className="empty-state">
-              <h2>أهلاً في Alto Clean</h2>
-              <p>مساحة عمل ذكية بهوية نظيفة، ذاكرة معزولة لكل مشروع، واختيار مباشر للأوركستريتور والموديل.</p>
+              <h2>{ui.emptyNoProviderTitle}</h2>
+              <p>{ui.emptyNoProviderSub}</p>
               <button className="btn btn-primary" onClick={onOpenSettings}>
-                أضف مزوّد الذكاء الاصطناعي للبدء
+                {ui.emptyNoProviderBtn}
               </button>
             </div>
           ) : timeline.length === 0 && !running ? (
             <div className="empty-state">
-              <h2>جاهز للتنفيذ</h2>
-              <p>اختر مشروعاً من القائمة الجانبية أو ابدأ مباشرة، وحدّد الموديل والأوركستريتور من الشريط بالأسفل.</p>
+              <h2>{ui.emptyReadyTitle}</h2>
+              <p>{ui.emptyReadySub}</p>
             </div>
           ) : (
             timeline.map((item) => {
@@ -734,7 +780,7 @@ export function ChatView({
                     )}
                     {item.text}
                     {item.source === 'inbox' && (
-                      <div className="msg-meta">↪ رسالة وسط التشغيل (Inbox)</div>
+                      <div className="msg-meta">{ui.inboxBadge}</div>
                     )}
                   </div>
                 )
@@ -753,13 +799,21 @@ export function ChatView({
                         <div className="changes-bar">
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                             <FileDiff size={14} style={{ color: 'var(--teal)' }} />
-                            <span>{changes.fileCount} {changes.fileCount === 1 ? 'ملف معدّل' : 'ملفات معدّلة'}</span>
+                            <span>{changes.fileCount} {changes.fileCount === 1 ? ui.fileModifiedOne : ui.fileModifiedMany}</span>
                             <span className="diff-add">+{changes.addedLines}</span>
                             <span className="diff-del">-{changes.removedLines}</span>
                           </span>
-                          <span style={{ display: 'inline-flex', gap: 6 }}>
+                          <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button type="button" className="btn btn-sm" onClick={() => void openChangedPath(tid, false)} title={ui.openFile}>
+                              <ExternalLink size={12} />
+                              {ui.openFile}
+                            </button>
+                            <button type="button" className="btn btn-sm" onClick={() => void openChangedPath(tid, true)} title={ui.openFolder}>
+                              <FolderOpen size={12} />
+                              {ui.openFolder}
+                            </button>
                             <button type="button" className="btn btn-sm" onClick={() => void toggleTurnDiff(tid)}>
-                              {isDiffOpen ? 'إخفاء الفروقات' : 'عرض الفروقات'}
+                              {isDiffOpen ? ui.hideDiff : ui.showDiff}
                             </button>
                             <button
                               type="button"
@@ -768,7 +822,7 @@ export function ChatView({
                               onClick={() => void undoTurnChanges(tid)}
                             >
                               <Undo2 size={12} />
-                              {isReverted ? 'تم التراجع' : 'تراجع'}
+                              {isReverted ? ui.undone : ui.undo}
                             </button>
                           </span>
                         </div>
@@ -777,7 +831,7 @@ export function ChatView({
                             {diffData.files.map((f) => (
                               <div key={f.path} className="diff-viewer">
                                 <div className="diff-file-head">
-                                  <span>{f.relPath}{!f.existed ? ' (جديد)' : ''}{f.reverted ? ' · reverted' : ''}</span>
+                                  <span>{f.relPath}{!f.existed ? ui.newFileTag : ''}{f.reverted ? ' · reverted' : ''}</span>
                                   <span>
                                     <span className="diff-add">+{f.addedLines}</span>{' '}
                                     <span className="diff-del">-{f.removedLines}</span>
@@ -807,14 +861,14 @@ export function ChatView({
                     )}
                     {(item.stats || item.meta) && (
                       <div className="msg-stats">
-                        {item.stats ? renderStatsNodes(item.stats) : <bdi dir="ltr">{item.meta}</bdi>}
+                        {item.stats ? renderStatsNodes(item.stats, ui) : <bdi dir="ltr">{item.meta}</bdi>}
                       </div>
                     )}
                   </div>
                 )
               }
               if (item.kind === 'tool') {
-                return <ToolCard key={item.key} tool={item.tool} />
+                return <ToolCard key={item.key} tool={item.tool} ui={ui} />
               }
               return (
                 <div key={item.key} className="msg msg-error">
@@ -824,7 +878,7 @@ export function ChatView({
             })
           )}
 
-          {running && liveTools.map((t) => <ToolCard key={`live-${t.callId}`} tool={t} />)}
+          {running && liveTools.map((t) => <ToolCard key={`live-${t.callId}`} tool={t} ui={ui} />)}
           {running && streamText && (
             <div className="msg msg-assistant">
               <MarkdownView text={streamText} />
@@ -842,7 +896,7 @@ export function ChatView({
               </div>
               {pendingApproval.details.length > 600 && (
                 <div style={{ fontSize: 11, color: 'var(--warn)', marginBottom: 4, fontWeight: 600 }}>
-                  ⚠️ أمر طويل ({pendingApproval.details.length} حرف) — مرّر للآخر لمراجعة كامل الأمر قبل الموافقة.
+                  {ui.longCmdWarn(pendingApproval.details.length)}
                 </div>
               )}
               <pre className="approval-details" dir="ltr" style={{ maxHeight: 220, overflow: 'auto' }}>{pendingApproval.details}</pre>
@@ -853,14 +907,14 @@ export function ChatView({
                   onClick={() => onApprovalDecision(pendingApproval.approvalId, 'allow_once')}
                 >
                   <Check size={13} />
-                  سماح مرة واحدة
+                  {ui.allowOnce}
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => onApprovalDecision(pendingApproval.approvalId, 'allow_session')}
                 >
-                  ✔✔ سماح لهذه الجلسة
+                  {ui.allowSession}
                 </button>
                 <button
                   type="button"
@@ -868,7 +922,7 @@ export function ChatView({
                   onClick={() => onApprovalDecision(pendingApproval.approvalId, 'deny')}
                 >
                   <X size={13} />
-                  رفض
+                  {ui.deny}
                 </button>
               </div>
             </div>
@@ -877,10 +931,10 @@ export function ChatView({
             <div style={{ display: 'flex', justifyContent: 'flex-start', paddingTop: 4 }}>
               <button
                 className="btn btn-primary btn-sm"
-                onClick={() => onSend('كمل من وين وقفت، تحقّق من آخر خطوة وأكمل المهمة حتى النهاية.')}
+                onClick={() => onSend(ui.continuePrompt)}
               >
                 <Play size={13} />
-                كمل من وين وقفت
+                {ui.continueBtn}
               </button>
             </div>
           )}
@@ -926,7 +980,7 @@ export function ChatView({
                       className="btn-icon"
                       style={{ padding: 1 }}
                       onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== idx))}
-                      title="إزالة المرفق"
+                      title={ui.removeAttachment}
                     >
                       <X size={12} />
                     </button>
@@ -943,7 +997,7 @@ export function ChatView({
                       className="btn-icon"
                       style={{ padding: 1 }}
                       onClick={() => setUploadedRefs((prev) => prev.filter((_, j) => j !== idx))}
-                      title="إزالة المرفق"
+                      title={ui.removeAttachment}
                     >
                       <X size={12} />
                     </button>
@@ -957,11 +1011,7 @@ export function ChatView({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
-              placeholder={
-                running
-                  ? 'المهمة شغّالة — اكتب تعليمات إضافية لإرسالها وسط التشغيل (Inbox)...'
-                  : 'اكتب طلبك هنا... أو الصق صورة بـ Ctrl+V (Enter للإرسال، Shift+Enter لسطر جديد)'
-              }
+              placeholder={running ? ui.composerRunningPlaceholder : ui.composerPlaceholder}
             />
 
             <div className="composer-toolbar">
@@ -979,7 +1029,7 @@ export function ChatView({
                     type="button"
                     className="btn btn-sm"
                     disabled={uploadingFile}
-                    title="إرفاق صورة، فيديو، صوت، PDF، Word/Excel/PowerPoint، أو كود"
+                    title={ui.attachTitle}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <Paperclip size={14} />
@@ -992,7 +1042,7 @@ export function ChatView({
                     className={`voice-btn ${recording ? 'recording' : ''}`}
                     disabled={transcribing}
                     onClick={() => void toggleVoice()}
-                    title="الإدخال الصوتي عبر Google Gemini (بدون صوت ويندوز)"
+                    title={ui.voiceTitle}
                   >
                     {recording ? <MicOff size={14} /> : <Mic size={14} />}
                     {recording ? `${recSeconds}s` : transcribing ? '...' : ''}
@@ -1006,6 +1056,7 @@ export function ChatView({
                   routingMode={routingMode}
                   orchestratorTarget={orchestratorTarget}
                   effort={effort}
+                  lang={lang}
                   disabled={running}
                   poolRefreshing={poolRefreshing}
                   onSelectManualModel={onSelectManualModel}
@@ -1018,9 +1069,9 @@ export function ChatView({
 
               <div className="composer-right">
                 {running && (
-                  <button className="btn btn-danger btn-sm" onClick={onAbort} title="إيقاف المهمة">
+                  <button className="btn btn-danger btn-sm" onClick={onAbort} title={ui.stopTitle}>
                     <Square size={13} />
-                    إيقاف
+                    {ui.stop}
                   </button>
                 )}
                 <button
@@ -1033,19 +1084,15 @@ export function ChatView({
                   onClick={submit}
                 >
                   <Send size={13} />
-                  {running ? 'إرسال وسط الشغل' : 'إرسال'}
+                  {running ? ui.sendInbox : ui.send}
                 </button>
               </div>
             </div>
           </div>
 
           <div className="composer-hint">
-            <span>{voiceNote || 'التخزين: Append-Only JSONL + ذاكرة معزولة لكل مشروع'}</span>
-            <span>
-              الأدوات: 22 أساسية
-              {activeSkillsCount > 0 ? ` + سكيلز (${activeSkillsCount})` : ''}
-              {activeMcpCount > 0 ? ` + MCP (${activeMcpCount})` : ''}
-            </span>
+            <span>{voiceNote || ui.storageHint}</span>
+            <span>{ui.toolsHint(26, activeSkillsCount, activeMcpCount)}</span>
           </div>
         </div>
       </div>

@@ -407,7 +407,8 @@ class HarnessClient {
     return {
       global: status === 200 && Array.isArray(data.global) ? data.global : [],
       project: status === 200 && Array.isArray(data.project) ? data.project : [],
-      projectKey: data.projectKey
+      projectKey: data.projectKey,
+      autoLearnEnabled: typeof data.autoLearnEnabled === 'boolean' ? data.autoLearnEnabled : true
     }
   }
 
@@ -673,23 +674,62 @@ class HarnessClient {
     return status === 200 ? data : null
   }
 
+  async listPendingApprovals(sessionId?: string): Promise<Array<{
+    approvalId: string
+    turnId: string
+    callId: string
+    toolName: string
+    risk: 'medium' | 'high'
+    summary: string
+    details: string
+  }>> {
+    const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+    const { status, data } = await this.req<{
+      approvals?: Array<{
+        approvalId: string
+        turnId: string
+        callId: string
+        toolName: string
+        risk: 'medium' | 'high'
+        summary: string
+        details: string
+      }>
+    }>(`/v1/approvals${qs}`)
+    return status === 200 && Array.isArray(data.approvals) ? data.approvals : []
+  }
+
+  async openSessionPath(sessionId: string, opts?: { path?: string; folder?: boolean }): Promise<boolean> {
+    const { status, data } = await this.req<{ ok?: boolean }>(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/open-path`,
+      {
+        method: 'POST',
+        body: JSON.stringify(opts ?? { folder: true })
+      }
+    )
+    return status === 200 && data.ok === true
+  }
+
   async undoTurn(
     sessionId: string,
-    turnId: string
-  ): Promise<{ ok: boolean; restoredCount: number; deletedCount: number; files: string[] }> {
+    turnId: string,
+    opts?: { force?: boolean }
+  ): Promise<{ ok: boolean; restoredCount: number; deletedCount: number; files: string[]; skippedModified: string[] }> {
     const { status, data } = await this.req<{
       ok?: boolean
       restoredCount?: number
       deletedCount?: number
       files?: string[]
+      skippedModified?: string[]
     }>(`/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/undo`, {
-      method: 'POST'
+      method: 'POST',
+      body: JSON.stringify({ force: opts?.force === true })
     })
     return {
       ok: status === 200 && data.ok === true,
       restoredCount: data.restoredCount ?? 0,
       deletedCount: data.deletedCount ?? 0,
-      files: Array.isArray(data.files) ? data.files : []
+      files: Array.isArray(data.files) ? data.files : [],
+      skippedModified: Array.isArray(data.skippedModified) ? data.skippedModified : []
     }
   }
 

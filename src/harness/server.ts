@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import fs from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
@@ -5,16 +6,18 @@ import path from 'node:path'
 import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { AgentLoop, type HarnessEvent } from './agent-loop'
+import { resolveSafePath } from './builtin-tools'
 import { CheckpointManager } from './checkpoints'
-import { createVirtualCliProfiles, detectCliStatuses, launchCliLogin, type CliEngineKind } from './cli-providers'
+import { createVirtualCliProfiles, detectCliStatuses, detectCliStatusesAsync, launchCliLogin, type CliEngineKind } from './cli-providers'
 import type { LoopAttachment } from './compaction'
 import { configureConnector, listConnectorStatuses, removeConnector, type ConnectorConfigureInput } from './connectors'
 import { HarnessError } from './errors'
+import { BackgroundJobManager, registerJobTools } from './jobs'
 import { McpManager, type McpServerSaveInput } from './mcp'
 import { registerMediaTools } from './media-tools'
 import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
 import { registerOfficeTools } from './office-tools'
-import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode } from './orchestrator'
+import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ProjectStore } from './projects'
 import {
@@ -29,6 +32,7 @@ import {
 import { SessionStore } from './session-store'
 import { parseGeneratedSkillDraft, registerSkillTools, SkillStore } from './skills'
 import { ToolRegistry } from './tools'
+import { APP_VERSION } from './version'
 import { transcribeWithGoogleOrFallback } from './voice'
 
 export interface HarnessServerOptions {
@@ -133,12 +137,14 @@ export class HarnessServer {
   readonly skills: SkillStore
   readonly projects: ProjectStore
   readonly checkpoints: CheckpointManager
+  readonly jobs = new BackgroundJobManager()
   readonly loop: AgentLoop
   readonly token: string
   private readonly host: string
   private readonly requestedPort: number
   private readonly startedAt = Date.now()
   private readonly candidatesResolver?: (body: Record<string, unknown>) => ProviderCandidate[]
+  private readonly lastIntentBySession = new Map<string, TaskIntentKind>()
   private profiles: ConfiguredProviderProfile[] = []
   private activeProfileId: string | undefined
   private server: http.Server | null = null
@@ -158,6 +164,7 @@ export class HarnessServer {
     this.candidatesResolver = opts.candidatesResolver
     const dataDir = path.dirname(opts.sessionsRoot)
     this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'), opts.mcpSecretKeyHex)
+    registerJobTools(this.registry, this.jobs)
     this.memory = new MemoryStore(path.join(dataDir, 'memory.json'))
     this.skills = new SkillStore(path.join(dataDir, 'skills'), path.join(dataDir, 'skills-state.json'))
     this.projects = new ProjectStore(path.join(dataDir, 'projects.json'))
@@ -310,7 +317,7 @@ export class HarnessServer {
     }
 
     if (method === 'GET' && pathname === '/health') {
-      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: '1.3.0' })
+      sendJson(req, res, 200, { ok: true, pid: process.pid, uptimeMs: Date.now() - this.startedAt, version: APP_VERSION })
       return
     }
 
@@ -320,6 +327,12 @@ export class HarnessServer {
     }
 
     try {
+      if (method === 'GET' && pathname === '/v1/approvals') {
+        const sid = url.searchParams.get('sessionId') ?? undefined
+        sendJson(req, res, 200, { approvals: this.permissions.listPending(sid) })
+        return
+      }
+
       if (method === 'GET' && pathname === '/v1/sessions') {
         sendJson(req, res, 200, { sessions: this.sessions.listSessions() })
         return
@@ -510,8 +523,10 @@ export class HarnessServer {
             hasAttachments: attachments.length > 0,
             poolCache: this.poolCache,
             router: this.router,
+            previousIntent: this.lastIntentBySession.get(sessionId),
             intentOverride: mode === 'plan_execute' ? 'coding' : undefined
           })
+          this.lastIntentBySession.set(sessionId, decision.intent)
           candidates = decision.candidates
           routingMeta = {
             mode: decision.mode,
@@ -983,7 +998,7 @@ export class HarnessServer {
       }
 
       if (method === 'GET' && pathname === '/v1/cli/status') {
-        sendJson(req, res, 200, { engines: detectCliStatuses() })
+        sendJson(req, res, 200, { engines: await detectCliStatusesAsync(url.searchParams.get('refresh') === '1') })
         return
       }
 
@@ -1031,8 +1046,52 @@ export class HarnessServer {
       if (method === 'POST' && undoMatch) {
         const sid = decodeURIComponent(undoMatch[1])
         const tid = decodeURIComponent(undoMatch[2])
-        const out = this.checkpoints.undoTurn(sid, tid)
+        const body: Record<string, unknown> = await readJsonBody(req).catch(() => ({}))
+        const out = this.checkpoints.undoTurn(sid, tid, { force: body.force === true })
         sendJson(req, res, out.ok ? 200 : 404, out)
+        return
+      }
+
+      const openPathMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/open-path$/)
+      if (method === 'POST' && openPathMatch) {
+        const sid = decodeURIComponent(openPathMatch[1])
+        const session = this.sessions.getSession(sid)
+        if (!session) {
+          sendJson(req, res, 404, { error: 'Session not found' })
+          return
+        }
+        const body = await readJsonBody(req)
+        const baseCwd = session.cwd ?? this.sessions.workspaceDir(sid)
+        const rawPath = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : undefined
+        const openFolder = body.folder === true || !rawPath
+        let target: string
+        try {
+          target = rawPath ? resolveSafePath(rawPath, baseCwd) : baseCwd
+          if (openFolder && rawPath && fs.existsSync(target) && fs.statSync(target).isFile()) {
+            target = path.dirname(target)
+          }
+        } catch (err) {
+          sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Invalid path' })
+          return
+        }
+        if (!fs.existsSync(target)) {
+          sendJson(req, res, 404, { error: 'Path does not exist' })
+          return
+        }
+        try {
+          const launcher =
+            process.platform === 'win32'
+              ? openFolder
+                ? spawn('explorer.exe', [target], { detached: true, stdio: 'ignore', windowsHide: true })
+                : spawn('cmd.exe', ['/c', 'start', '', target], { detached: true, stdio: 'ignore', windowsHide: true })
+              : process.platform === 'darwin'
+                ? spawn('open', [target], { detached: true, stdio: 'ignore' })
+                : spawn('xdg-open', [target], { detached: true, stdio: 'ignore' })
+          launcher.unref()
+          sendJson(req, res, 200, { ok: true, path: target })
+        } catch (err) {
+          sendJson(req, res, 500, { error: err instanceof Error ? err.message : 'Failed to open path' })
+        }
         return
       }
 
@@ -1121,6 +1180,7 @@ export class HarnessServer {
       clearInterval(this.catalogRefreshTimer)
       this.catalogRefreshTimer = null
     }
+    await this.jobs.stopAll().catch(() => {})
     await this.mcp.disconnectAll().catch(() => {})
     for (const ws of this.clients) {
       try {

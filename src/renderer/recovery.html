@@ -3,30 +3,106 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>استرداد محرك Alto Clean</title>
+    <title>استرداد محرّك Alto Clean · Harness Recovery</title>
     <style>
-      :root { color-scheme: dark; --bg: #0b0f17; --card: #131b2b; --text: #f1f5f9; --muted: #94a3b8; --danger: #f87171; --accent: #38bdf8; --border: #243044; }
+      :root {
+        color-scheme: dark;
+        --navy: #0B192C;
+        --card: #1E3E62;
+        --orange: #FF6500;
+        --teal: #00809D;
+        --text: #F8FAFC;
+        --muted: #CBD5E1;
+        --danger: #FB7185;
+        --border: rgba(255, 255, 255, 0.14);
+      }
       * { box-sizing: border-box; }
-      body { margin: 0; padding: 24px; font-family: 'Segoe UI', Tahoma, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
-      .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+      body {
+        margin: 0;
+        padding: 28px;
+        font-family: 'Segoe UI', Tahoma, sans-serif;
+        background: radial-gradient(circle at top right, #122947 0%, var(--navy) 65%);
+        color: var(--text);
+        line-height: 1.65;
+        min-height: 100vh;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 24px;
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.35);
+      }
+      .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .brand-dot {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--orange);
+        box-shadow: 0 0 12px var(--orange);
+      }
+      .brand-name {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--teal);
+        letter-spacing: 0.4px;
+      }
       h1 { margin: 0 0 8px; font-size: 20px; color: var(--danger); }
       .meta { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
-      pre { margin: 0 0 16px; padding: 12px; border-radius: 8px; background: #070a10; border: 1px solid var(--border); color: #cbd5e1; font-size: 12px; max-height: 220px; overflow: auto; direction: ltr; text-align: left; white-space: pre-wrap; word-break: break-word; }
+      pre {
+        margin: 0 0 18px;
+        padding: 14px;
+        border-radius: 10px;
+        background: rgba(11, 25, 44, 0.85);
+        border: 1px solid var(--border);
+        color: #E2E8F0;
+        font-size: 12px;
+        max-height: 220px;
+        overflow: auto;
+        direction: ltr;
+        text-align: left;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
       .actions { display: flex; gap: 10px; flex-wrap: wrap; }
-      button { border: 0; border-radius: 8px; padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
-      #restart { background: var(--accent); color: #082f49; }
-      #copy { background: transparent; color: var(--text); border: 1px solid var(--border); }
-      #feedback { margin-top: 10px; font-size: 13px; color: var(--muted); }
+      button {
+        border: 0;
+        border-radius: 9px;
+        padding: 10px 18px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: opacity 0.15s ease;
+      }
+      button:disabled { opacity: 0.6; cursor: wait; }
+      #restart { background: var(--orange); color: #ffffff; }
+      #restart:hover:not(:disabled) { opacity: 0.92; }
+      #copy {
+        background: transparent;
+        color: var(--text);
+        border: 1px solid var(--teal);
+      }
+      #copy:hover { background: rgba(0, 128, 157, 0.18); }
+      #feedback { margin-top: 12px; font-size: 13px; color: var(--muted); }
     </style>
   </head>
   <body>
     <div class="card">
-      <h1>توقّف محرك Harness المعزول</h1>
-      <div class="meta" id="meta">جاري قراءة تفاصيل العطل...</div>
-      <pre id="logs">(لا توجد سجلات)</pre>
+      <div class="brand-row">
+        <span class="brand-dot"></span>
+        <span class="brand-name">ALTO CLEAN · TaNa Lab</span>
+      </div>
+      <h1>وقف محرّك Harness المعزول</h1>
+      <div class="meta" id="meta">عم يقرأ تفاصيل العطل...</div>
+      <pre id="logs">(ما في سجلات)</pre>
       <div class="actions">
-        <button id="restart">إعادة تشغيل المحرك</button>
-        <button id="copy">نسخ التشخيص</button>
+        <button id="restart">شغّل المحرّك من جديد</button>
+        <button id="copy">انسخ التشخيص</button>
       </div>
       <div id="feedback"></div>
     </div>
@@ -40,23 +116,34 @@
         try {
           const data = await window.altoRecovery.getState()
           const failure = data && data.status && data.status.lastFailure
-          metaEl.textContent = failure ? 'النوع: ' + failure.kind + ' — ' + failure.message : 'الحالة: ' + ((data && data.status && data.status.state) || 'unknown')
-          logsEl.textContent = (data && data.diagnostics) || '(لا توجد تفاصيل)'
+          metaEl.textContent = failure
+            ? 'النوع: ' + failure.kind + ' — ' + failure.message
+            : 'الحالة: ' + ((data && data.status && data.status.state) || 'unknown')
+          logsEl.textContent = (data && data.diagnostics) || '(ما في تفاصيل)'
         } catch (err) {
-          metaEl.textContent = 'تعذّر قراءة حالة الاسترداد.'
+          metaEl.textContent = 'ما قدرنا نقرأ حالة الاسترداد.'
           logsEl.textContent = String(err)
         }
       }
       restartBtn.addEventListener('click', async () => {
         restartBtn.disabled = true
-        feedbackEl.textContent = 'جاري إعادة تشغيل المحرك...'
-        try { await window.altoRecovery.restart(); feedbackEl.textContent = 'تم تشغيل المحرك بنجاح.' }
-        catch (err) { feedbackEl.textContent = 'فشل التشغيل: ' + String(err) }
-        finally { restartBtn.disabled = false }
+        feedbackEl.textContent = 'عم يشغّل المحرّك من جديد...'
+        try {
+          await window.altoRecovery.restart()
+          feedbackEl.textContent = 'المحرّك اشتغل تمام!'
+        } catch (err) {
+          feedbackEl.textContent = 'فشل التشغيل: ' + String(err)
+        } finally {
+          restartBtn.disabled = false
+        }
       })
       copyBtn.addEventListener('click', async () => {
-        try { await window.altoRecovery.copyDiagnostics(); feedbackEl.textContent = 'تم النسخ إلى الحافظة.' }
-        catch (err) { feedbackEl.textContent = 'تعذّر النسخ: ' + String(err) }
+        try {
+          await window.altoRecovery.copyDiagnostics()
+          feedbackEl.textContent = 'اننسخ التشخيص للحافظة.'
+        } catch (err) {
+          feedbackEl.textContent = 'فشل النسخ: ' + String(err)
+        }
       })
       void loadState()
     </script>

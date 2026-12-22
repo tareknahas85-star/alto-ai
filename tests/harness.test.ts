@@ -235,7 +235,12 @@ test('core tools: strict validation, fs confinement, atomic edit, shell block & 
     assert.equal(ab.errorCode, 'TOOL_ABORTED')
     assert.ok(Date.now() - t0 < 5_000)
   } finally {
-    rmSync(ws, { recursive: true, force: true })
+    await new Promise((r) => setTimeout(r, 400))
+    try {
+      rmSync(ws, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 })
+    } catch {
+      /* ignore transient Windows handle release */
+    }
   }
 })
 
@@ -1375,7 +1380,8 @@ rl.on('line', (line) => {
       extraTools: tools
     })
     assert.equal(res.isError, false)
-    assert.equal(res.content, 'PONG:hello:ultra-secret-value')
+    assert.ok(res.content.includes('<untrusted_data tool="mcp__mock__ping">'))
+    assert.ok(res.content.includes('PONG:hello:ultra-secret-value'))
 
     const listed = mcp.listServers()
     assert.equal(listed[0].status, 'connected')
@@ -1428,7 +1434,7 @@ test('v0.5.0: AgentLoop executes session-scoped MCP extraTools with PermissionGa
       }
       if (step === 2) {
         const tr = [...req.messages].reverse().find((m) => m.role === 'tool')
-        assert.ok(tr && tr.role === 'tool' && tr.content === 'INFO_OK')
+        assert.ok(tr && tr.role === 'tool' && tr.content.includes('<untrusted_data tool="mcp__connector_github__list_issues">') && tr.content.includes('INFO_OK'))
         return { text: 'mcp done', toolCalls: [], model: 'm1', provider: 'a' }
       }
       turn2ToolNames = (req.tools ?? []).map((t) => t.name)
@@ -3184,7 +3190,8 @@ test('v1.3.0: media_analyze & voice fall back cleanly on retired Gemini 404 (and
       cwd: root
     })
     assert.equal(r1.isError, false)
-    assert.equal(r1.content, 'Gemini 3.8 saw the poster')
+    assert.ok(r1.content.includes('<untrusted_data tool="media_analyze">'))
+    assert.ok(r1.content.includes('Gemini 3.8 saw the poster'))
     assert.ok(seenUrls.some((u) => u.includes('gemini-flash-latest')))
     assert.ok(seenUrls.some((u) => u.includes('gemini-3.8-flash')))
 
@@ -3249,7 +3256,8 @@ test('v1.3.0: media_analyze & voice fall back cleanly on retired Gemini 404 (and
       cwd: root
     })
     assert.equal(rVis.isError, false)
-    assert.equal(rVis.content, 'Vision fallback saw it')
+    assert.ok(rVis.content.includes('<untrusted_data tool="media_analyze">'))
+    assert.ok(rVis.content.includes('Vision fallback saw it'))
     assert.equal(usedVisionHeader, true)
   } finally {
     rmSync(root, { recursive: true, force: true })

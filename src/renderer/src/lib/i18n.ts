@@ -26,11 +26,32 @@ export function applyDocumentLang(lang: UiLang): void {
 }
 
 export interface UiStrings {
+  // General & Language
   langName: string
   otherLangShort: string
   toggleLangTitle: string
   welcomeTitle: string
   welcomeSub: string
+  welcomeArSub: string
+  welcomeEnSub: string
+  close: string
+  cancel: string
+  save: string
+  delete: string
+  edit: string
+  enabled: string
+  disabled: string
+  on: string
+  off: string
+  saveSync: string
+  saving: string
+  confirmDeleteSession: string
+  confirmRemoveProject: string
+  confirmDeleteServer: string
+  confirmUnsavedClose: string
+  confirmDeleteSkill: string
+
+  // Sidebar
   newChat: string
   projects: string
   generalChats: string
@@ -38,10 +59,14 @@ export interface UiStrings {
   searchChats: string
   noSessions: string
   noMatchingSessions: string
+  runningInBg: string
+  deleteSessionTitle: string
   memory: string
   skills: string
   connectors: string
   providers: string
+
+  // Topbar
   connected: string
   disconnected: string
   themeToLight: string
@@ -52,14 +77,128 @@ export interface UiStrings {
   attachFolder: string
   restartHarness: string
   exportMd: string
+  permTitle: string
   permSmart: string
   permStrict: string
   permAuto: string
+  mcpPopoverTitle: string
+  defaultSessionTitle: string
+  userLabel: string
+
+  // ChatView
   send: string
   sendInbox: string
   stop: string
+  stopTitle: string
   composerPlaceholder: string
   composerRunningPlaceholder: string
+  emptyNoProviderTitle: string
+  emptyNoProviderSub: string
+  emptyNoProviderBtn: string
+  emptyReadyTitle: string
+  emptyReadySub: string
+  inboxBadge: string
+  runningStatus: string
+  failedStatus: string
+  okStatus: string
+  longCmdWarn: (len: number) => string
+  allowOnce: string
+  allowSession: string
+  deny: string
+  continueBtn: string
+  continuePrompt: string
+  fileModifiedOne: string
+  fileModifiedMany: string
+  showDiff: string
+  hideDiff: string
+  undo: string
+  undone: string
+  openFile: string
+  openFolder: string
+  newFileTag: string
+  removeAttachment: string
+  attachTitle: string
+  voiceTitle: string
+  voiceUnsupported: string
+  voiceTooShort: string
+  voiceTranscribing: string
+  voiceDone: (model: string) => string
+  voiceReadFail: string
+  voiceMicFail: (err: string) => string
+  fileTooLarge45: (name: string) => string
+  largeTextWarn: (name: string) => string
+  uploadingFile: (name: string) => string
+  attachedFileOk: (name: string, kb: string) => string
+  uploadFail: (err: string) => string
+  undoSuccess: (count: number) => string
+  undoConfirmModified: (files: string) => string
+  abortedMsg: string
+  planExecLabel: string
+  autoModeLabel: string
+  manualModeLabel: string
+  stepOne: string
+  stepMany: string
+  storageHint: string
+  toolsHint: (base: number, skills: number, mcp: number) => string
+  slashPlanLabel: string
+  slashPlanDesc: string
+  slashPlanTpl: string
+  slashFixLabel: string
+  slashFixDesc: string
+  slashFixTpl: string
+  slashReviewLabel: string
+  slashReviewDesc: string
+  slashReviewTpl: string
+  slashSkillsLabel: string
+  slashSkillsDesc: string
+  slashMemoryLabel: string
+  slashMemoryDesc: string
+  slashClearLabel: string
+  slashClearDesc: string
+
+  // Status notes (App.tsx)
+  noteStarting: string
+  noteRestarting: string
+  noteRestartFail: (err: string) => string
+  noteAddProjectFail: (err: string) => string
+  noteSendFail: (err: string) => string
+  noteInboxQueued: string
+  noteInboxClaimed: string
+  noteAborting: string
+  noteCompacted: string
+  noteWaitingApproval: (tool: string) => string
+  noteToolRunning: (name: string) => string
+  noteToolError: (name: string) => string
+  noteToolDone: (name: string, ms: number) => string
+  noteRetry: (attempt: number, model: string, code: string) => string
+  noteFallback: (from: string, to: string) => string
+  noteRouting: (intent: string, model: string, poolSize: number) => string
+  noteCatalogRefreshed: (count: number) => string
+  noteCatalogFail: (err: string) => string
+  notifDoneTitle: string
+  notifFailTitle: string
+  notifApprovalTitle: string
+  seeAttachmentsPrompt: string
+
+  // ModelPicker
+  noProviderShort: string
+  chooseModel: string
+  autoShort: string
+  pickerTriggerTitle: string
+  modelsCount: (n: number) => string
+  personalAccountBadge: string
+  apiKeyBadge: string
+  freeOnlyBadge: string
+  apiKeyFreeBadge: string
+  accountBadge: string
+  chooseOrchModel: string
+  autoSmartBest: string
+  planExecute: string
+  effort: string
+  searchModels: string
+  refreshModelsTitle: string
+
+  // SettingsModal
   settingsTitle: string
   uiLanguage: string
   personalAccountsTitle: string
@@ -67,127 +206,514 @@ export interface UiStrings {
   refreshStatus: string
   loginBtn: string
   addBtn: string
-  close: string
-  saveSync: string
-  saving: string
-  modelVersionsNote: string
+  cliNotInstalled: string
+  cliConnected: string
+  cliNeedsLogin: string
+  cliGeminiNote: string
+  cliAlreadyAdded: (label: string) => string
+  cliAddedMsg: (label: string) => string
   deepseekNote: string
   deepseekOpenKeys: string
+  googleVoiceTitle: string
+  googleVoiceDesc: string
+  googleFreeKeyBtn: string
+  addApiProviderHint: string
+  pickProviderToStart: string
+  primaryRadioTitle: string
+  primaryBadge: string
+  moveUp: string
+  moveDown: string
+  nameLabel: string
   geminiApiCardNote: string
-  geminiKeyBadge: string
-  accountBadge: string
-  freeOnlyBadge: string
-  apiKeyFreeBadge: string
-  chooseOrchModel: string
-  autoSmartBest: string
-  planExecute: string
-  effort: string
-  searchModels: string
-  refreshModelsTitle: string
-  skillsTitle: string
-  githubImportPlaceholder: string
-  githubImportBtn: string
-  githubImporting: string
+  modelVersionsNote: string
+  paidLabel: string
+  allLabel: string
+  chooseFromModels: (n: number) => string
+  customBaseUrlPlaceholder: string
+  clearKey: string
+  keepKeyPlaceholder: string
+  autoPoolLabel: string
+  orchRoleLabel: string
+  roleAuto: string
+  roleFast: string
+  roleCoding: string
+  rolePlanning: string
+  testingBtn: string
+  testConnBtn: string
+  fetchingModelsBtn: string
+  fetchModelsBtn: string
+  noModelsFound: string
+  connOk: (ms: number) => string
+  connFail: string
+  savedSynced: string
+  saveFail: (err: string) => string
+
+  // MemoryModal
   memoryTitle: string
   memoryAutoLearnTitle: string
   memoryAutoLearnDesc: string
   memoryAutoBadge: string
   memoryProjectTab: string
   memoryGlobalTab: string
+  memoryNoProjectErr: string
+  memoryNoProjectBanner: string
+  memoryProjectPlaceholder: string
+  memoryGlobalPlaceholder: string
   memorySaveProject: string
   memorySaveGlobal: string
+  memoryEmpty: string
+  memoryToolHint: string
+
+  // SkillsModal
+  skillsTitle: string
+  githubImportPlaceholder: string
+  githubImportBtn: string
+  githubImporting: string
+  skillsTabLocal: string
+  skillsTabStarter: string
+  skillsTabExternal: string
+  skillsLazyNote: string
+  skillNewBtn: string
+  skillImportFolderBtn: string
+  skillUploadBtn: string
+  skillAiIdeaPlaceholder: string
+  skillGeneratingBtn: string
+  skillGenerateBtn: string
+  skillNameLabel: string
+  skillNamePlaceholder: string
+  skillSlugLabel: string
+  skillDescLabel: string
+  skillDescPlaceholder: string
+  skillBodyLabel: string
+  skillSaveEnableBtn: string
+  skillsLocalEmpty: string
+  skillsExternalSearch: string
+  skillsExternalScanning: string
+  skillsExternalEmpty: string
+  skillsImportedBtn: string
+  skillsImportEnableBtn: string
+  skillWorkingBtn: string
+  skillPreviewTitle: string
+  skillDeleteTitle: string
+  skillScanFail: string
+  skillDeleted: (name: string) => string
+  skillGeneratedOk: string
+  skillGenerateFail: (err: string) => string
+  skillSavedOk: (name: string, slug: string) => string
+  skillSaveFail: (err: string) => string
+  skillImportedCount: (n: number, skipped: number) => string
+  skillNoSkillMd: string
+  skillImportFail: (err: string) => string
+  skillUploadedOk: (name: string, slug: string) => string
+  skillUploadFail: (err: string) => string
+  skillImportedExtOk: (name: string, slug: string) => string
+  skillGithubOk: (n: number, repo: string, branch: string, skipped: number, reviewRequired: boolean) => string
+  skillGithubFail: (err: string) => string
+
+  // McpModal
+  mcpTitle: string
+  mcpTabConnectors: string
+  mcpTabCustom: string
+  mcpConnectorsIntro: string
+  mcpConnectorsScanning: string
+  mcpConnectedTools: (n: number) => string
+  mcpConnecting: string
+  mcpConnError: string
+  mcpConfiguredLazy: string
+  mcpNotInstalled: string
+  mcpRuntimeReady: string
+  mcpRuntimeMissing: string
+  mcpGoogleReady: string
+  mcpInChat: string
+  mcpSetupBtn: string
+  mcpSavedLabel: string
+  mcpKeepSavedPlaceholder: string
+  mcpAutoDetected: string
+  mcpAdvancedOauth: string
+  mcpConnectingBtn: string
+  mcpRecheckBtn: string
+  mcpOneClickBtn: string
+  mcpSaveConnectBtn: string
+  mcpImportGhBtn: string
+  mcpImportGhTitle: string
+  mcpDisconnectBtn: string
+  mcpRemoveBtn: string
+  mcpRemoveTitle: string
+  mcpCustomIntro: string
+  mcpCustomEmpty: string
+  mcpServerNameLabel: string
+  mcpCommandLabel: string
+  mcpArgsLabel: string
+  mcpCwdLabel: string
+  mcpCwdPlaceholder: string
+  mcpEnvLabel: string
+  mcpSavedEnvHint: (keys: string) => string
+  mcpConnectTestBtn: string
+  mcpSaveCustomBtn: string
+  mcpLoadConnectorsFail: string
+  mcpSavedCustomOk: string
 }
 
 const AR: UiStrings = {
   langName: 'العربية',
   otherLangShort: 'EN',
   toggleLangTitle: 'Switch to English (LTR)',
-  welcomeTitle: 'اختر لغة الواجهة · Choose Interface Language',
-  welcomeSub: 'يمكنك تغيير اللغة في أي وقت من الإعدادات أو الشريط الجانبي.',
+  welcomeTitle: 'اختار لغة الواجهة · Choose Interface Language',
+  welcomeSub: 'بتقدر تغيّر اللغة بأي وقت من الإعدادات أو الشريط الجانبي.',
+  welcomeArSub: 'من اليمين لليسار (RTL)',
+  welcomeEnSub: 'Left to right (LTR)',
+  close: 'سكّر',
+  cancel: 'إلغاء',
+  save: 'حفظ',
+  delete: 'حذف',
+  edit: 'تعديل',
+  enabled: 'شغّال',
+  disabled: 'موقوف',
+  on: 'شغّال',
+  off: 'موقوف',
+  saveSync: 'احفظ وزامن',
+  saving: 'عم يحفظ...',
+  confirmDeleteSession: 'أكيد بدك تحذف هي المحادثة؟',
+  confirmRemoveProject: 'أكيد بدك تشيل هالمشروع من القائمة؟ (الملفات ما بتنحذف)',
+  confirmDeleteServer: 'أكيد بدك تحذف هاد السيرفر؟',
+  confirmUnsavedClose: 'في تعديلات ما انحفظت — متأكد بدك تسكّر؟',
+  confirmDeleteSkill: 'أكيد بدك تحذف هي السكيل؟',
+
   newChat: 'محادثة جديدة',
   projects: 'المشاريع',
   generalChats: 'محادثات عادية (بدون مجلد)',
   allChats: 'كل المحادثات',
-  searchChats: 'ابحث في المحادثات...',
-  noSessions: 'لا توجد جلسات هنا بعد',
-  noMatchingSessions: 'لا توجد نتائج مطابقة',
+  searchChats: 'دوّر بالمحادثات...',
+  noSessions: 'لسا ما في محادثات هون',
+  noMatchingSessions: 'ما لقينا نتائج مطابقة',
+  runningInBg: 'عم يشتغل بالخلفية',
+  deleteSessionTitle: 'احذف المحادثة',
   memory: 'الذاكرة',
   skills: 'السكيلز',
   connectors: 'الموصلات',
-  providers: 'المزوّدون',
+  providers: 'المزوّدين',
+
   connected: 'متصل',
-  disconnected: 'غير متصل',
-  themeToLight: 'التبديل إلى الثيم الفاتح',
-  themeToDark: 'التبديل إلى الثيم الغامق',
-  addProject: 'إضافة مجلد مشروع',
-  removeProject: 'إزالة من القائمة (لا يحذف الملفات)',
-  detachFolder: 'فصل المجلد (تحويل لمحادثة عادية)',
-  attachFolder: 'ربط مجلد مشروع بهذه المحادثة',
-  restartHarness: 'إعادة تشغيل المحرك',
-  exportMd: 'تصدير المحادثة كملف Markdown (.md)',
+  disconnected: 'مفصول',
+  themeToLight: 'حوّل للثيم الفاتح',
+  themeToDark: 'حوّل للثيم الغامق',
+  addProject: 'ضيف مجلد مشروع',
+  removeProject: 'شيل من القائمة (ما بيحذف الملفات)',
+  detachFolder: 'افصل المجلد (حوّل لمحادثة عادية)',
+  attachFolder: 'اربط مجلد مشروع بهالمحادثة',
+  restartHarness: 'شغّل المحرّك من جديد',
+  exportMd: 'صدّر المحادثة كـ Markdown (.md)',
+  permTitle: 'سياسة الموافقة على الأوامر الحساسة',
   permSmart: '🛡️ موافقة ذكية',
   permStrict: '🔒 موافقة صارمة',
   permAuto: '⚡ سماح تلقائي',
-  send: 'إرسال',
-  sendInbox: 'إرسال وسط الشغل',
-  stop: 'إيقاف',
-  composerPlaceholder: 'اكتب طلبك هنا... أو الصق صورة بـ Ctrl+V (Enter للإرسال، Shift+Enter لسطر جديد)',
-  composerRunningPlaceholder: 'المهمة شغّالة — اكتب تعليمات إضافية لإرسالها وسط التشغيل (Inbox)...',
-  settingsTitle: 'إعدادات المزوّدين والموديلات',
-  uiLanguage: 'لغة الواجهة (Language)',
-  personalAccountsTitle: 'تسجيل الدخول بحسابك الشخصي (Claude · ChatGPT · Gemini)',
-  personalAccountsSub: 'يستخدم الأدوات الرسمية المثبّتة على جهازك (بدون نسخ Cookies أو مفاتيح). سجّل دخولك مرة واحدة ثم أضف المحرّك لقائمة الموديلات.',
-  refreshStatus: 'تحديث الحالة',
-  loginBtn: 'تسجيل الدخول',
-  addBtn: 'إضافة',
-  close: 'إغلاق',
-  saveSync: 'حفظ ومزامنة',
-  saving: 'جاري الحفظ...',
-  modelVersionsNote: 'يسحب البرنامج أحدث الإصدارات فقط مع عرض رقم الإصدار الحقيقي لكل نموذج.',
-  deepseekNote: 'DeepSeek لا يوفّر أداة CLI أو OAuth رسمية لتسجيل الدخول بالمتصفح حالياً — يُستخدم عبر مفتاح API رسمي فقط.',
-  deepseekOpenKeys: 'مفاتيح DeepSeek',
-  geminiApiCardNote: 'هذا القسم يستخدم مفتاح Gemini API (يسحب كل النماذج المفعّلة على مفتاحك: المجانية أو المدفوعة تلقائياً). للدخول بحساب Google استخدم Gemini CLI بالأعلى.',
-  geminiKeyBadge: 'مفتاح API',
-  accountBadge: 'حساب',
-  freeOnlyBadge: 'مجاني فقط',
+  mcpPopoverTitle: 'الموصلات وسيرفرات MCP الشغّالة (بتنحفظ لحالها):',
+  defaultSessionTitle: 'محادثة جديدة',
+  userLabel: 'إنت',
+
+  send: 'ابعت',
+  sendInbox: 'ابعت وسط الشغل',
+  stop: 'وقّف',
+  stopTitle: 'وقّف المهمة',
+  composerPlaceholder: 'شو بدك نساوي؟ اكتب طلبك أو الصق صورة بـ Ctrl+V (Enter للإرسال، Shift+Enter لسطر جديد)',
+  composerRunningPlaceholder: 'المهمة شغّالة — اكتب تعليمات زيادة لتنبعت وسط الشغل...',
+  emptyNoProviderTitle: 'أهلاً فيك بـ Alto Clean',
+  emptyNoProviderSub: 'مساحة شغل نظيفة بذاكرة معزولة لكل مشروع واختيار مباشر للأوركستريتور والموديل.',
+  emptyNoProviderBtn: 'ضيف مزوّد ذكاء اصطناعي لتبلّش',
+  emptyReadyTitle: 'جاهزين نشتغل',
+  emptyReadySub: 'اختار مشروع من القائمة أو بلّش دغري، وحدّد الموديل والأوركستريتور من الشريط تحت.',
+  inboxBadge: '↪ رسالة وسط الشغل (Inbox)',
+  runningStatus: 'عم يشتغل...',
+  failedStatus: 'فشل',
+  okStatus: 'نجح',
+  longCmdWarn: (len) => `⚠️ أمر طويل (${len} حرف) — انزل لتحت وشوفه كلو قبل ما توافق.`,
+  allowOnce: 'اسمح مرة وحدة',
+  allowSession: '✔✔ اسمح لهالمحادثة',
+  deny: 'رفض',
+  continueBtn: 'كمّل من وين وقفت',
+  continuePrompt: 'كمل من وين وقفت، تأكد من آخر خطوة وكمّل المهمة للآخر.',
+  fileModifiedOne: 'ملف تعدّل',
+  fileModifiedMany: 'ملفات تعدّلوا',
+  showDiff: 'فرجيني الفروقات',
+  hideDiff: 'خبّي الفروقات',
+  undo: 'رجّع التعديلات',
+  undone: 'رجعناهم',
+  openFile: 'افتح الملف',
+  openFolder: 'افتح المجلد',
+  newFileTag: ' (جديد)',
+  removeAttachment: 'شيل المرفق',
+  attachTitle: 'ارفق صورة، فيديو، صوت، PDF، Word/Excel/PowerPoint، أو كود',
+  voiceTitle: 'حكي بصوتك عبر Google Gemini (بدون صوت ويندوز)',
+  voiceUnsupported: 'التسجيل الصوتي مو مدعوم هون.',
+  voiceTooShort: 'التسجيل كتير قصير.',
+  voiceTranscribing: 'عم يفرّغ الصوت عبر Google Gemini...',
+  voiceDone: (model) => `انفرّغ الصوت (${model})`,
+  voiceReadFail: 'ما قدرنا نقرأ التسجيل الصوتي.',
+  voiceMicFail: (err) => `ما قدرنا نوصل للمايكروفون: ${err}`,
+  fileTooLarge45: (name) => `الملف "${name}" أكبر من الحد المسموح (45MB).`,
+  largeTextWarn: (name) => `الملف النصي "${name}" أكبر من 250KB — ارتفع كمرفق على القرص بدل ما ينقصّ.`,
+  uploadingFile: (name) => `عم يرفع "${name}"...`,
+  attachedFileOk: (name, kb) => `انرفق "${name}" (${kb} KB)`,
+  uploadFail: (err) => `فشل رفع الملف: ${err}`,
+  undoSuccess: (count) => `↩ رجّعنا ${count} ملف متل ما كانوا`,
+  undoConfirmModified: (files) => `هي الملفات تعدّلت بإيدك بعد ما الأداة كتبتها:\n${files}\n\nأكيد بدك تستبدلها وترجّع النسخة القديمة؟`,
+  abortedMsg: '⏹ وقّفنا المهمة.',
+  planExecLabel: 'خطة ← تنفيذ',
+  autoModeLabel: 'تلقائي',
+  manualModeLabel: 'يدوي',
+  stepOne: 'خطوة',
+  stepMany: 'خطوات',
+  storageHint: 'التخزين: Append-Only JSONL + ذاكرة معزولة لكل مشروع',
+  toolsHint: (base, skills, mcp) =>
+    `الأدوات: ${base} أساسية${skills > 0 ? ` + سكيلز (${skills})` : ''}${mcp > 0 ? ` + MCP (${mcp})` : ''}`,
+  slashPlanLabel: 'خطة ← تنفيذ',
+  slashPlanDesc: 'تخطيط مرتب وبعدين تنفيذ تلقائي',
+  slashPlanTpl: 'خطط وبعدين نفّذ: ',
+  slashFixLabel: 'صلّح خطأ',
+  slashFixDesc: 'تشخيص سبب المشكلة وإصلاحها مع فحص',
+  slashFixTpl: 'شخّص وصلّح المشكلة التالية وتأكد بالاختبارات: ',
+  slashReviewLabel: 'راجع الكود',
+  slashReviewDesc: 'فحص الجودة والأمان بالمشروع',
+  slashReviewTpl: 'راجع الكود بالمشروع الحالي وقلّي إذا في أخطاء أو مشاكل أمان مع الأدلة.',
+  slashSkillsLabel: 'السكيلز',
+  slashSkillsDesc: 'افتح مكتبة السكيلز',
+  slashMemoryLabel: 'الذاكرة',
+  slashMemoryDesc: 'افتح إدارة الذاكرة المعزولة',
+  slashClearLabel: 'محادثة جديدة',
+  slashClearDesc: 'بلّش جلسة جديدة نظيفة',
+
+  noteStarting: 'عم يبلّش...',
+  noteRestarting: 'عم يشغّل محرّك Harness من جديد...',
+  noteRestartFail: (err) => `فشل إعادة التشغيل: ${err}`,
+  noteAddProjectFail: (err) => `ما قدرنا نضيف المشروع: ${err}`,
+  noteSendFail: (err) => `ما قدرنا نبعت الرسالة: ${err}`,
+  noteInboxQueued: 'وصلت رسالتك ورح تنضاف بأول الخطوة الجاية...',
+  noteInboxClaimed: 'انضافت رسالتك وسط الشغل',
+  noteAborting: 'عم يوقّف المهمة والعمليات...',
+  noteCompacted: 'انضغط السياق تلقائياً ليضل الشغل سريع ونظيف',
+  noteWaitingApproval: (tool) => `🛡️ ناطر موافقتك على: ${tool}`,
+  noteToolRunning: (name) => `أداة: ${name}`,
+  noteToolError: (name) => `خطأ بـ ${name}`,
+  noteToolDone: (name, ms) => `خلصت ${name} (${ms}ms)`,
+  noteRetry: (attempt, model, code) => `عم يعيد المحاولة (${attempt}) على ${model} — ${code}`,
+  noteFallback: (from, to) => `انتقلنا لاحتياطي: ${from} ← ${to}`,
+  noteRouting: (intent, model, poolSize) => `⚡ ${intent} ← ${model} (من ${poolSize} مرشح)`,
+  noteCatalogRefreshed: (count) => `تحدّثت قائمة النماذج من كل المنصات (${count} موديل جاهز)`,
+  noteCatalogFail: (err) => `ما قدرنا نحدّث النماذج: ${err}`,
+  notifDoneTitle: 'Alto Clean — خلّصت المهمة',
+  notifFailTitle: 'Alto Clean — صار خطأ بالمهمة',
+  notifApprovalTitle: 'Alto Clean — ناطر موافقتك',
+  seeAttachmentsPrompt: 'شوف المرفقات.',
+
+  noProviderShort: 'ما في مزوّد',
+  chooseModel: 'اختار موديل',
+  autoShort: 'تلقائي',
+  pickerTriggerTitle: 'اختار الموديل والأوركستريتور ومستوى الجهد',
+  modelsCount: (n) => `الموديلات (${n})`,
+  personalAccountBadge: 'حساب شخصي',
+  apiKeyBadge: 'مفتاح API',
+  freeOnlyBadge: 'مجاني بس',
   apiKeyFreeBadge: 'مفتاحك',
-  chooseOrchModel: 'اختر موديل الأوركستريتور / المخطط',
+  accountBadge: 'حساب',
+  chooseOrchModel: 'اختار موديل الأوركستريتور / المخطّط',
   autoSmartBest: '⚡ تلقائي ذكي (أفضل موديل)',
   planExecute: '🧠 خطة ← تنفيذ (Plan → Execute)',
   effort: 'الجهد (Effort)',
-  searchModels: 'بحث في النماذج...',
-  refreshModelsTitle: 'تحديث قائمة النماذج بأحدث الإصدارات من جميع المنصات',
+  searchModels: 'دوّر بالنماذج...',
+  refreshModelsTitle: 'حدّث قائمة النماذج بأحدث الإصدارات من كل المنصات',
+
+  settingsTitle: 'إعدادات المزوّدين والموديلات',
+  uiLanguage: 'لغة الواجهة (Language)',
+  personalAccountsTitle: 'سجّل دخول بحسابك الشخصي (Claude · ChatGPT · Gemini)',
+  personalAccountsSub: 'بيستعمل الأدوات الرسمية المثبّتة على جهازك (بدون نسخ Cookies أو مفاتيح). سجّل دخولك مرة وحدة وبعدين ضيف المحرّك.',
+  refreshStatus: 'حدّث الحالة',
+  loginBtn: 'سجّل دخول',
+  addBtn: 'ضيف',
+  cliNotInstalled: 'مو مثبّت',
+  cliConnected: 'متصل',
+  cliNeedsLogin: 'بدو دخول',
+  cliGeminiNote: 'للمشاريع المؤسسية بس — للحساب الشخصي استعمل مفتاح Gemini API المجاني تحت.',
+  cliAlreadyAdded: (label) => `"${label}" موجود أصلاً بقائمتك وحدّدناه كأساسي.`,
+  cliAddedMsg: (label) => `انضاف "${label}". اكبس «احفظ وزامن» ليتفعّل.`,
+  deepseekNote: 'DeepSeek ما عنده أداة CLI أو OAuth رسمية لتسجيل الدخول بالمتصفح حالياً — بيشتغل عبر مفتاح API رسمي بس.',
+  deepseekOpenKeys: 'مفاتيح DeepSeek',
+  googleVoiceTitle: 'صوت Google المجاني (بدل صوت ويندوز):',
+  googleVoiceDesc: 'ضيف مزوّد Gemini بمفتاح مجاني من Google AI Studio ليشتغل المايكروفون 🎤 بدقة عالية للعربي والإنجليزي.',
+  googleFreeKeyBtn: 'مفتاح مجاني',
+  addApiProviderHint: 'أو ضيف مزوّد بمفتاح API (أساسي + احتياطي). المفاتيح بتتشفّر على جهازك وما بتتطلع برا.',
+  pickProviderToStart: 'اختار مزوّد من فوق لتبلّش.',
+  primaryRadioTitle: 'المزوّد الأساسي',
+  primaryBadge: 'أساسي',
+  moveUp: 'طلّع لفوق',
+  moveDown: 'نزّل لتحت',
+  nameLabel: 'الاسم',
+  geminiApiCardNote: 'هاد القسم بيستعمل مفتاح Gemini API (بيسحب كل النماذج المفعّلة على مفتاحك تلقائياً). للدخول بحساب Google استعمل Gemini CLI فوق.',
+  modelVersionsNote: 'بيسحب أحدث الإصدارات بس مع رقم الإصدار الحقيقي لكل موديل.',
+  paidLabel: 'مدفوع',
+  allLabel: 'الكل',
+  chooseFromModels: (n) => `اختار من ${n} موديل جاهز...`,
+  customBaseUrlPlaceholder: 'https://api.groq.com/openai/v1 (أي مزوّد OpenAI-compatible)',
+  clearKey: 'امسح المفتاح',
+  keepKeyPlaceholder: 'اتركه فاضي ليضل المفتاح المحفوظ متل ما هو',
+  autoPoolLabel: 'تدوير تلقائي للموديلات المجانية (Auto Pool)',
+  orchRoleLabel: 'دوره بالأوركستريتور:',
+  roleAuto: 'تلقائي (الكل)',
+  roleFast: 'سريع للدردشة',
+  roleCoding: 'برمجة وأدوات',
+  rolePlanning: 'تخطيط وتفكير',
+  testingBtn: 'عم يفحص...',
+  testConnBtn: 'افحص الاتصال',
+  fetchingModelsBtn: 'عم يسحب...',
+  fetchModelsBtn: 'اسحب الموديلات',
+  noModelsFound: 'ما لقينا موديلات.',
+  connOk: (ms) => `متصل (${ms}ms)`,
+  connFail: 'فشل الاتصال',
+  savedSynced: 'انحفظ وتزامن مع محرّك Harness تمام!',
+  saveFail: (err) => `فشل الحفظ: ${err}`,
+
+  memoryTitle: 'الذاكرة التفاعلية المعزولة (Scoped Memory)',
+  memoryAutoLearnTitle: 'التعلّم التلقائي (Auto-Learn)',
+  memoryAutoLearnDesc: 'بيتعلم تفضيلاتك وقواعد كل مشروع لحاله بعد المحادثات وبيحفظها بدون تكرار أو أسرار.',
+  memoryAutoBadge: '✨ تلقائي',
+  memoryProjectTab: 'ذاكرة هالمشروع',
+  memoryGlobalTab: 'الذاكرة العامة',
+  memoryNoProjectErr: 'اختار مجلد مشروع أول شي لتحفظ ذاكرة إله.',
+  memoryNoProjectBanner: 'لسا ما اخترت مشروع. اختار مجلد مشروع من القائمة الجانبية لتشوف أو تضيف ذاكرة معزولة إله.',
+  memoryProjectPlaceholder: 'مثال: هالمشروع بيستعمل PostgreSQL مع Prisma ولازم نشغّل npm test قبل الحفظ...',
+  memoryGlobalPlaceholder: 'مثال: جاوب دايماً بالشامي المختصر واستعمل TypeScript صارم...',
+  memorySaveProject: 'احفظ بذاكرة المشروع',
+  memorySaveGlobal: 'احفظ بالذاكرة العامة',
+  memoryEmpty: 'ما في شي محفوظ بهالقسم لسا.',
+  memoryToolHint: 'الموديل كمان بيقدر يستعمل أدوات memory_save / memory_list / memory_delete لحاله.',
+
   skillsTitle: 'مكتبة السكيلز (Lazy Skills · SKILL.md)',
   githubImportPlaceholder: 'رابط GitHub لمستودع أو مجلد أو ملف SKILL.md (مثال: https://github.com/owner/repo)',
-  githubImportBtn: 'تحميل من GitHub',
-  githubImporting: 'جاري التحميل...',
-  memoryTitle: 'الذاكرة التفاعلية المعزولة (Scoped Memory)',
-  memoryAutoLearnTitle: 'التعلّم التفاعلي التلقائي (Auto-Learn)',
-  memoryAutoLearnDesc: 'يتعلّم البرنامج تفضيلاتك وقواعد كل مشروع تلقائياً بعد المحادثات ويحفظها دون تكرار أو أسرار.',
-  memoryAutoBadge: '✨ تلقائي',
-  memoryProjectTab: 'ذاكرة هذا المشروع',
-  memoryGlobalTab: 'الذاكرة العامة',
-  memorySaveProject: 'حفظ في ذاكرة المشروع',
-  memorySaveGlobal: 'حفظ في الذاكرة العامة'
+  githubImportBtn: 'حمّل من GitHub',
+  githubImporting: 'عم يحمّل...',
+  skillsTabLocal: 'سكيلزك والمشروع',
+  skillsTabStarter: 'باقة البداية',
+  skillsTabExternal: 'استورد من جهازك',
+  skillsLazyNote: 'تحميل كسول (Progressive Disclosure): بينبعت للموديل فهرس سطر واحد بس للسكيلز الشغّالة، وما بيقرأ نص SKILL.md الكامل عبر skill_read إلا وقت الحاجة أو بس تكتب /اسم-السكيل.',
+  skillNewBtn: 'سكيل جديدة',
+  skillImportFolderBtn: 'استورد مجلد',
+  skillUploadBtn: 'ارفع ملف SKILL.md',
+  skillAiIdeaPlaceholder: 'اكتب فكرة السكيل بالعربي أو الإنجليزي والذكاء الاصطناعي بيكتبها لحاله...',
+  skillGeneratingBtn: 'عم يولّد...',
+  skillGenerateBtn: 'توليد ذكي',
+  skillNameLabel: 'الاسم',
+  skillNamePlaceholder: 'مثال: كاتب تقارير المبيعات',
+  skillSlugLabel: 'المعرّف (Slash slug)',
+  skillDescLabel: 'إيمتى بتُستخدم؟ (Description — سطر بيظهر للموديل)',
+  skillDescPlaceholder: 'استعملها وقت نطلب تجهيز أو تلخيص تقارير المبيعات...',
+  skillBodyLabel: 'تعليمات السكيل (Markdown Body)',
+  skillSaveEnableBtn: 'احفظ وفعّل',
+  skillsLocalEmpty: 'ما في سكيلز خاصة لسا — اعمل سكيل جديدة أو ارفع SKILL.md أو استورد من جهازك.',
+  skillsExternalSearch: 'دوّر جوا سكيلز Claude وGemini وAgents على جهازك...',
+  skillsExternalScanning: 'عم يفحص ~/.claude/skills و ~/.gemini/skills و ~/.agents/skills...',
+  skillsExternalEmpty: 'ما لقينا نتائج مطابقة.',
+  skillsImportedBtn: 'مستوردة ✓',
+  skillsImportEnableBtn: 'استورد وفعّل',
+  skillWorkingBtn: 'عم يشتغل...',
+  skillPreviewTitle: 'شوف التعليمات',
+  skillDeleteTitle: 'احذف السكيل',
+  skillScanFail: 'ما قدرنا نفحص مجلدات السكيلز على جهازك.',
+  skillDeleted: (name) => `انحذفت السكيل "${name}".`,
+  skillGeneratedOk: 'انكتبت المسودة بالذكاء الاصطناعي — راجعها وبعدين اكبس حفظ.',
+  skillGenerateFail: (err) => `فشل التوليد: ${err}`,
+  skillSavedOk: (name, slug) => `انحفظت وتفعّلت "${name}" (ناديها بـ /${slug}).`,
+  skillSaveFail: (err) => `فشل الحفظ: ${err}`,
+  skillImportedCount: (n, skipped) => `انستوردت وتفعّلت ${n} سكيل${skipped > 0 ? ` (تخطّينا ${skipped})` : ''}.`,
+  skillNoSkillMd: 'ما لقينا ملف SKILL.md جوا المجلد يلي اخترته.',
+  skillImportFail: (err) => `فشل الاستيراد: ${err}`,
+  skillUploadedOk: (name, slug) => `انرفعت وتفعّلت "${name}" (/${slug}).`,
+  skillUploadFail: (err) => `فشل رفع الملف: ${err}`,
+  skillImportedExtOk: (name, slug) => `انستوردت وتفعّلت "${name}" (/${slug}).`,
+  skillGithubOk: (n, repo, branch, skipped, reviewRequired) =>
+    `تحمّلت ${n} سكيل من ${repo} (${branch})${skipped > 0 ? ` — تخطّينا ${skipped}` : ''}${reviewRequired ? ' (موقوفة مؤقتاً لحتى تراجعها وتفعّلها)' : ''}.`,
+  skillGithubFail: (err) => `فشل التحميل من GitHub: ${err}`,
+
+  mcpTitle: 'الموصلات الجاهزة وسيرفرات MCP',
+  mcpTabConnectors: 'الموصلات الجاهزة',
+  mcpTabCustom: 'سيرفرات MCP مخصصة',
+  mcpConnectorsIntro: 'فعّل الموصلات الرسمية بكبسة وحدة لتشتغل دغري جوا المحادثة عبر محرّك Lazy MCP (ما بتشتغل ولا بتاخد من سياق الموديل إلا وقت تفعّلها).',
+  mcpConnectorsScanning: 'عم يفحص الموصلات والأدوات المثبّتة على جهازك...',
+  mcpConnectedTools: (n) => `متصل · ${n} أداة`,
+  mcpConnecting: 'عم يتصل...',
+  mcpConnError: 'خطأ بالاتصال',
+  mcpConfiguredLazy: 'جاهز (كسول)',
+  mcpNotInstalled: 'مو مثبّت',
+  mcpRuntimeReady: 'جاهز',
+  mcpRuntimeMissing: 'مو مثبّت',
+  mcpGoogleReady: 'حساب Google جاهز:',
+  mcpInChat: 'شغّال بالمحادثة',
+  mcpSetupBtn: 'إعداد',
+  mcpSavedLabel: '(محفوظ)',
+  mcpKeepSavedPlaceholder: 'اتركه فاضي ليضل المحفوظ متل ما هو',
+  mcpAutoDetected: '(انلقط تلقائياً)',
+  mcpAdvancedOauth: '⚙️ إعدادات OAuth متقدمة (اختياري)',
+  mcpConnectingBtn: 'عم يتصل...',
+  mcpRecheckBtn: 'ارجع افحص',
+  mcpOneClickBtn: 'وصّل بكبسة وحدة',
+  mcpSaveConnectBtn: 'احفظ ووصّل',
+  mcpImportGhBtn: 'استورد من GitHub CLI (gh) ووصّل',
+  mcpImportGhTitle: 'بيستعمل جلستك الرسمية المسجّلة بأداة GitHub CLI (gh)',
+  mcpDisconnectBtn: 'افصل',
+  mcpRemoveBtn: 'شيل',
+  mcpRemoveTitle: 'شيل الموصل ووقّفه',
+  mcpCustomIntro: 'ضيف أي سيرفر stdio MCP خارجي بدك ياه. السيرفرات هون ما بتشتغل لحالها إلا لما تفعّلها من زر الموصلات فوق.',
+  mcpCustomEmpty: 'ما في سيرفرات MCP مخصصة لسا — بتقدر تضيف واحد من القوالب فوق.',
+  mcpServerNameLabel: 'الاسم',
+  mcpCommandLabel: 'الأمر (Command)',
+  mcpArgsLabel: 'المعاملات (Args)',
+  mcpCwdLabel: 'مجلد الشغل (اختياري)',
+  mcpCwdPlaceholder: 'اتركه فاضي للافتراضي',
+  mcpEnvLabel: 'متغيرات البيئة KEY=VALUE',
+  mcpSavedEnvHint: (keys) => `(محفوظ: ${keys})`,
+  mcpConnectTestBtn: 'وصّل وافحص',
+  mcpSaveCustomBtn: 'احفظ السيرفرات المخصصة',
+  mcpLoadConnectorsFail: 'ما قدرنا نحمّل قائمة الموصلات الجاهزة.',
+  mcpSavedCustomOk: 'انحفظت سيرفرات MCP المخصصة (مع الإبقاء على الموصلات الجاهزة).'
 }
 
 const EN: UiStrings = {
   langName: 'English',
   otherLangShort: 'ع',
-  toggleLangTitle: 'التبديل إلى العربية (RTL)',
-  welcomeTitle: 'Choose Interface Language · اختر لغة الواجهة',
+  toggleLangTitle: 'التبديل إلى العربية الشامية (RTL)',
+  welcomeTitle: 'Choose Interface Language · اختار لغة الواجهة',
   welcomeSub: 'You can switch the language anytime from Settings or the sidebar.',
+  welcomeArSub: 'Right to left (RTL)',
+  welcomeEnSub: 'Left to right (LTR)',
+  close: 'Close',
+  cancel: 'Cancel',
+  save: 'Save',
+  delete: 'Delete',
+  edit: 'Edit',
+  enabled: 'Enabled',
+  disabled: 'Disabled',
+  on: 'ON',
+  off: 'OFF',
+  saveSync: 'Save & Sync',
+  saving: 'Saving...',
+  confirmDeleteSession: 'Delete this chat?',
+  confirmRemoveProject: 'Remove this project from the list? (Files on disk are kept)',
+  confirmDeleteServer: 'Delete this MCP server?',
+  confirmUnsavedClose: 'You have unsaved changes — close anyway?',
+  confirmDeleteSkill: 'Delete this skill?',
+
   newChat: 'New Chat',
   projects: 'Projects',
   generalChats: 'General Chats (no folder)',
   allChats: 'All Chats',
   searchChats: 'Search chats...',
-  noSessions: 'No sessions here yet',
+  noSessions: 'No chats here yet',
   noMatchingSessions: 'No matching results',
+  runningInBg: 'Running in background',
+  deleteSessionTitle: 'Delete chat',
   memory: 'Memory',
   skills: 'Skills',
   connectors: 'Connectors',
   providers: 'Providers',
+
   connected: 'Connected',
   disconnected: 'Disconnected',
   themeToLight: 'Switch to light theme',
@@ -198,14 +724,125 @@ const EN: UiStrings = {
   attachFolder: 'Attach a project folder to this chat',
   restartHarness: 'Restart Harness engine',
   exportMd: 'Export chat as Markdown (.md)',
+  permTitle: 'Approval policy for sensitive actions',
   permSmart: '🛡️ Smart Approval',
   permStrict: '🔒 Strict Approval',
   permAuto: '⚡ Auto Allow',
+  mcpPopoverTitle: 'Enabled MCP servers (saved automatically):',
+  defaultSessionTitle: 'New Chat',
+  userLabel: 'User',
+
   send: 'Send',
   sendInbox: 'Send mid-run',
   stop: 'Stop',
-  composerPlaceholder: 'Type your request... or paste an image with Ctrl+V (Enter to send, Shift+Enter newline)',
+  stopTitle: 'Stop task',
+  composerPlaceholder: 'What should we build? Type or paste an image with Ctrl+V (Enter to send, Shift+Enter newline)',
   composerRunningPlaceholder: 'Task running — type extra instructions to inject mid-run (Inbox)...',
+  emptyNoProviderTitle: 'Welcome to Alto Clean',
+  emptyNoProviderSub: 'A clean workspace with isolated per-project memory and direct orchestrator & model selection.',
+  emptyNoProviderBtn: 'Add an AI provider to get started',
+  emptyReadyTitle: 'Ready to build',
+  emptyReadySub: 'Pick a project from the sidebar or start directly, and choose your model & orchestrator below.',
+  inboxBadge: '↪ Mid-run message (Inbox)',
+  runningStatus: 'Running...',
+  failedStatus: 'Failed',
+  okStatus: 'Done',
+  longCmdWarn: (len) => `⚠️ Long command (${len} chars) — scroll down to review the full command before approving.`,
+  allowOnce: 'Allow once',
+  allowSession: '✔✔ Allow for session',
+  deny: 'Deny',
+  continueBtn: 'Continue where I left off',
+  continuePrompt: 'Continue from where you stopped, verify the last step, and finish the task.',
+  fileModifiedOne: 'file modified',
+  fileModifiedMany: 'files modified',
+  showDiff: 'Show diff',
+  hideDiff: 'Hide diff',
+  undo: 'Undo',
+  undone: 'Reverted',
+  openFile: 'Open File',
+  openFolder: 'Open Folder',
+  newFileTag: ' (new)',
+  removeAttachment: 'Remove attachment',
+  attachTitle: 'Attach image, video, audio, PDF, Office doc, or code file',
+  voiceTitle: 'Voice input via Google Gemini (no Windows Speech)',
+  voiceUnsupported: 'Audio recording is not supported here.',
+  voiceTooShort: 'Recording is too short.',
+  voiceTranscribing: 'Transcribing audio via Google Gemini...',
+  voiceDone: (model) => `Transcribed (${model})`,
+  voiceReadFail: 'Failed to read audio recording.',
+  voiceMicFail: (err) => `Could not access microphone: ${err}`,
+  fileTooLarge45: (name) => `"${name}" exceeds the 45 MB limit.`,
+  largeTextWarn: (name) => `Text file "${name}" is over 250 KB — uploaded as a disk attachment instead of truncating.`,
+  uploadingFile: (name) => `Uploading "${name}"...`,
+  attachedFileOk: (name, kb) => `Attached "${name}" (${kb} KB)`,
+  uploadFail: (err) => `Upload failed: ${err}`,
+  undoSuccess: (count) => `↩ Reverted ${count} file(s)`,
+  undoConfirmModified: (files) => `These files were manually edited after the tool wrote them:\n${files}\n\nOverwrite them and restore the previous version?`,
+  abortedMsg: '⏹ Task stopped.',
+  planExecLabel: 'Plan → Execute',
+  autoModeLabel: 'Auto',
+  manualModeLabel: 'Manual',
+  stepOne: 'step',
+  stepMany: 'steps',
+  storageHint: 'Storage: Append-Only JSONL + isolated per-project memory',
+  toolsHint: (base, skills, mcp) =>
+    `Tools: ${base} core${skills > 0 ? ` + skills (${skills})` : ''}${mcp > 0 ? ` + MCP (${mcp})` : ''}`,
+  slashPlanLabel: 'Plan → Execute',
+  slashPlanDesc: 'Structured plan then automatic execution',
+  slashPlanTpl: 'Plan and then execute: ',
+  slashFixLabel: 'Fix Bug',
+  slashFixDesc: 'Diagnose root cause, fix, and verify with tests',
+  slashFixTpl: 'Diagnose and fix the following issue and verify with tests: ',
+  slashReviewLabel: 'Review Code',
+  slashReviewDesc: 'Check code quality and security in project',
+  slashReviewTpl: 'Audit the current project codebase and report bugs or security issues with evidence.',
+  slashSkillsLabel: 'Skills',
+  slashSkillsDesc: 'Open skills library',
+  slashMemoryLabel: 'Memory',
+  slashMemoryDesc: 'Open scoped memory manager',
+  slashClearLabel: 'New Chat',
+  slashClearDesc: 'Start a clean new session',
+
+  noteStarting: 'Starting...',
+  noteRestarting: 'Restarting Harness engine...',
+  noteRestartFail: (err) => `Restart failed: ${err}`,
+  noteAddProjectFail: (err) => `Failed to add project: ${err}`,
+  noteSendFail: (err) => `Failed to send message: ${err}`,
+  noteInboxQueued: 'Message queued — will be injected at the next step...',
+  noteInboxClaimed: 'Mid-run message applied',
+  noteAborting: 'Stopping task and child processes...',
+  noteCompacted: 'Context compacted automatically to stay fast',
+  noteWaitingApproval: (tool) => `🛡️ Waiting for approval: ${tool}`,
+  noteToolRunning: (name) => `Tool: ${name}`,
+  noteToolError: (name) => `Error in ${name}`,
+  noteToolDone: (name, ms) => `Finished ${name} (${ms}ms)`,
+  noteRetry: (attempt, model, code) => `Retrying (${attempt}) on ${model} — ${code}`,
+  noteFallback: (from, to) => `Fallback: ${from} → ${to}`,
+  noteRouting: (intent, model, poolSize) => `⚡ ${intent} → ${model} (from ${poolSize} candidates)`,
+  noteCatalogRefreshed: (count) => `Refreshed model catalog across providers (${count} models)`,
+  noteCatalogFail: (err) => `Failed to refresh models: ${err}`,
+  notifDoneTitle: 'Alto Clean — Task completed',
+  notifFailTitle: 'Alto Clean — Task failed',
+  notifApprovalTitle: 'Alto Clean — Approval needed',
+  seeAttachmentsPrompt: 'See attachments.',
+
+  noProviderShort: 'No provider',
+  chooseModel: 'Choose model',
+  autoShort: 'Auto',
+  pickerTriggerTitle: 'Choose model, orchestrator, and effort level',
+  modelsCount: (n) => `Models (${n})`,
+  personalAccountBadge: 'Personal account',
+  apiKeyBadge: 'API key',
+  freeOnlyBadge: 'Free only',
+  apiKeyFreeBadge: 'Your key',
+  accountBadge: 'Account',
+  chooseOrchModel: 'Choose Orchestrator / Planner model',
+  autoSmartBest: '⚡ Smart Auto (best model)',
+  planExecute: '🧠 Plan → Execute',
+  effort: 'Effort',
+  searchModels: 'Search models...',
+  refreshModelsTitle: 'Refresh latest models across all providers',
+
   settingsTitle: 'Providers & Models Settings',
   uiLanguage: 'Interface Language',
   personalAccountsTitle: 'Sign in with Personal Account (Claude · ChatGPT · Gemini)',
@@ -213,35 +850,150 @@ const EN: UiStrings = {
   refreshStatus: 'Refresh',
   loginBtn: 'Sign in',
   addBtn: 'Add',
-  close: 'Close',
-  saveSync: 'Save & Sync',
-  saving: 'Saving...',
-  modelVersionsNote: 'Pulls only the latest releases per family and shows exact versioned display names.',
-  deepseekNote: 'DeepSeek does not currently provide an official desktop OAuth CLI — connect via official API key only.',
+  cliNotInstalled: 'Not installed',
+  cliConnected: 'Connected',
+  cliNeedsLogin: 'Needs login',
+  cliGeminiNote: 'For enterprise GCP projects only — for personal accounts use a free Gemini API key below.',
+  cliAlreadyAdded: (label) => `"${label}" is already in your list and set as primary.`,
+  cliAddedMsg: (label) => `Added "${label}". Click "Save & Sync" to enable it.`,
+  deepseekNote: 'DeepSeek does not currently offer an official desktop OAuth CLI — connect via official API key only.',
   deepseekOpenKeys: 'DeepSeek Keys',
-  geminiApiCardNote: 'This card uses a Gemini API Key (lists every model enabled on your key — free or paid tier). For Google account CLI login, use Gemini CLI above.',
-  geminiKeyBadge: 'API Key',
-  accountBadge: 'Account',
-  freeOnlyBadge: 'Free only',
-  apiKeyFreeBadge: 'Your Key',
-  chooseOrchModel: 'Choose Orchestrator / Planner Model',
-  autoSmartBest: '⚡ Smart Auto (best model)',
-  planExecute: '🧠 Plan → Execute',
-  effort: 'Effort',
-  searchModels: 'Search models...',
-  refreshModelsTitle: 'Refresh latest model versions across all providers',
+  googleVoiceTitle: 'Free Google Voice (replaces Windows Speech):',
+  googleVoiceDesc: 'Add Gemini with a free Google AI Studio API key for accurate Arabic & English mic transcription.',
+  googleFreeKeyBtn: 'Free Key',
+  addApiProviderHint: 'Or add a provider with an API key (primary + optional fallbacks). Keys are encrypted locally.',
+  pickProviderToStart: 'Pick a provider above to start.',
+  primaryRadioTitle: 'Primary provider',
+  primaryBadge: 'Primary',
+  moveUp: 'Move up',
+  moveDown: 'Move down',
+  nameLabel: 'Name',
+  geminiApiCardNote: 'Uses a Gemini API key and pulls every model enabled on your key automatically. For Google account CLI sign-in, use Gemini CLI above.',
+  modelVersionsNote: 'Pulls only the latest releases per family with exact version names.',
+  paidLabel: 'Paid',
+  allLabel: 'All',
+  chooseFromModels: (n) => `Choose from ${n} available models...`,
+  customBaseUrlPlaceholder: 'https://api.groq.com/openai/v1 (any OpenAI-compatible endpoint)',
+  clearKey: 'Clear Key',
+  keepKeyPlaceholder: 'Leave blank to keep saved key',
+  autoPoolLabel: 'Auto-rotate free models (Auto Pool)',
+  orchRoleLabel: 'Orchestrator role:',
+  roleAuto: 'Auto (all)',
+  roleFast: 'Fast chat',
+  roleCoding: 'Coding & tools',
+  rolePlanning: 'Planning & reasoning',
+  testingBtn: 'Testing...',
+  testConnBtn: 'Test connection',
+  fetchingModelsBtn: 'Fetching...',
+  fetchModelsBtn: 'Fetch models',
+  noModelsFound: 'No models found.',
+  connOk: (ms) => `Connected (${ms}ms)`,
+  connFail: 'Connection failed',
+  savedSynced: 'Saved & synced with Harness successfully.',
+  saveFail: (err) => `Save failed: ${err}`,
+
+  memoryTitle: 'Scoped Auto-Learning Memory',
+  memoryAutoLearnTitle: 'Automatic Learning (Auto-Learn)',
+  memoryAutoLearnDesc: 'Automatically learns lasting preferences and per-project rules without duplicates or secrets.',
+  memoryAutoBadge: '✨ Auto',
+  memoryProjectTab: 'This Project Memory',
+  memoryGlobalTab: 'Global Memory',
+  memoryNoProjectErr: 'Select a project folder first to save project-scoped memory.',
+  memoryNoProjectBanner: 'No project selected. Pick a project folder from the sidebar to view or add isolated memory.',
+  memoryProjectPlaceholder: 'Example: This project uses PostgreSQL + Prisma and runs npm test before saving...',
+  memoryGlobalPlaceholder: 'Example: Always reply concisely and use strict TypeScript...',
+  memorySaveProject: 'Save to Project Memory',
+  memorySaveGlobal: 'Save to Global Memory',
+  memoryEmpty: 'No saved memories in this section yet.',
+  memoryToolHint: 'The model can also call memory_save / memory_list / memory_delete automatically.',
+
   skillsTitle: 'Skills Library (Lazy Skills · SKILL.md)',
   githubImportPlaceholder: 'GitHub repo, folder, or SKILL.md URL (e.g. https://github.com/owner/repo)',
   githubImportBtn: 'Import from GitHub',
   githubImporting: 'Importing...',
-  memoryTitle: 'Interactive Scoped Memory',
-  memoryAutoLearnTitle: 'Interactive Auto-Learn',
-  memoryAutoLearnDesc: 'Automatically learns your lasting preferences & project conventions after chats, deduplicated and secret-free.',
-  memoryAutoBadge: '✨ Auto',
-  memoryProjectTab: 'Project Memory',
-  memoryGlobalTab: 'Global Memory',
-  memorySaveProject: 'Save to Project Memory',
-  memorySaveGlobal: 'Save to Global Memory'
+  skillsTabLocal: 'Your Skills & Project',
+  skillsTabStarter: 'Starter Pack',
+  skillsTabExternal: 'Import from Machine',
+  skillsLazyNote: 'Progressive Disclosure: sends only a one-line index of enabled skills; full SKILL.md is read on demand via skill_read or immediately with /skill-slug.',
+  skillNewBtn: 'New Skill',
+  skillImportFolderBtn: 'Import Folder',
+  skillUploadBtn: 'Upload SKILL.md',
+  skillAiIdeaPlaceholder: 'Describe your skill idea and AI will draft it automatically...',
+  skillGeneratingBtn: 'Generating...',
+  skillGenerateBtn: 'AI Draft',
+  skillNameLabel: 'Name',
+  skillNamePlaceholder: 'e.g. Sales Report Writer',
+  skillSlugLabel: 'Slash slug',
+  skillDescLabel: 'When to use (index description shown to the model)',
+  skillDescPlaceholder: 'Use when asked to prepare or summarize sales reports...',
+  skillBodyLabel: 'Skill Instructions (Markdown Body)',
+  skillSaveEnableBtn: 'Save & Enable',
+  skillsLocalEmpty: 'No custom skills yet — create one, upload SKILL.md, or import from your machine.',
+  skillsExternalSearch: 'Search local Claude, Gemini & Agents skills...',
+  skillsExternalScanning: 'Scanning ~/.claude/skills, ~/.gemini/skills & ~/.agents/skills...',
+  skillsExternalEmpty: 'No matching skills found.',
+  skillsImportedBtn: 'Imported ✓',
+  skillsImportEnableBtn: 'Import & Enable',
+  skillWorkingBtn: 'Working...',
+  skillPreviewTitle: 'Preview instructions',
+  skillDeleteTitle: 'Delete skill',
+  skillScanFail: 'Failed to scan local skills folders.',
+  skillDeleted: (name) => `Deleted skill "${name}".`,
+  skillGeneratedOk: 'AI draft ready — review and click Save.',
+  skillGenerateFail: (err) => `Generation failed: ${err}`,
+  skillSavedOk: (name, slug) => `Saved & enabled "${name}" (invoke with /${slug}).`,
+  skillSaveFail: (err) => `Save failed: ${err}`,
+  skillImportedCount: (n, skipped) => `Imported & enabled ${n} skill(s)${skipped > 0 ? ` (skipped ${skipped})` : ''}.`,
+  skillNoSkillMd: 'No SKILL.md found inside the selected folder.',
+  skillImportFail: (err) => `Import failed: ${err}`,
+  skillUploadedOk: (name, slug) => `Uploaded & enabled "${name}" (/${slug}).`,
+  skillUploadFail: (err) => `Upload failed: ${err}`,
+  skillImportedExtOk: (name, slug) => `Imported & enabled "${name}" (/${slug}).`,
+  skillGithubOk: (n, repo, branch, skipped, reviewRequired) =>
+    `Imported ${n} skill(s) from ${repo} (${branch})${skipped > 0 ? `, skipped ${skipped}` : ''}${reviewRequired ? ' (disabled until reviewed)' : ''}.`,
+  skillGithubFail: (err) => `GitHub import failed: ${err}`,
+
+  mcpTitle: 'Built-in Connectors & MCP Servers',
+  mcpTabConnectors: 'Built-in Connectors',
+  mcpTabCustom: 'Custom MCP Servers',
+  mcpConnectorsIntro: 'Enable official connectors in one click via Lazy MCP (zero startup cost or context usage until enabled).',
+  mcpConnectorsScanning: 'Checking installed connectors and runtimes...',
+  mcpConnectedTools: (n) => `Connected · ${n} tools`,
+  mcpConnecting: 'Connecting...',
+  mcpConnError: 'Connection error',
+  mcpConfiguredLazy: 'Configured (lazy)',
+  mcpNotInstalled: 'Not installed',
+  mcpRuntimeReady: 'ready',
+  mcpRuntimeMissing: 'missing',
+  mcpGoogleReady: 'Google account ready:',
+  mcpInChat: 'Active in chat',
+  mcpSetupBtn: 'Setup',
+  mcpSavedLabel: '(saved)',
+  mcpKeepSavedPlaceholder: 'Leave blank to keep saved value',
+  mcpAutoDetected: '(auto-detected)',
+  mcpAdvancedOauth: '⚙️ Advanced OAuth Settings (optional)',
+  mcpConnectingBtn: 'Connecting...',
+  mcpRecheckBtn: 'Recheck',
+  mcpOneClickBtn: 'One-click Connect',
+  mcpSaveConnectBtn: 'Save & Connect',
+  mcpImportGhBtn: 'Import from GitHub CLI (gh)',
+  mcpImportGhTitle: 'Uses your official GitHub CLI (gh) login session',
+  mcpDisconnectBtn: 'Disconnect',
+  mcpRemoveBtn: 'Remove',
+  mcpRemoveTitle: 'Remove and stop connector',
+  mcpCustomIntro: 'Add any external stdio MCP server. Servers never auto-start unless enabled from the Connectors button in the top bar.',
+  mcpCustomEmpty: 'No custom MCP servers yet — add one from the templates above.',
+  mcpServerNameLabel: 'Name',
+  mcpCommandLabel: 'Command',
+  mcpArgsLabel: 'Args',
+  mcpCwdLabel: 'Working dir (optional)',
+  mcpCwdPlaceholder: 'Leave blank for default',
+  mcpEnvLabel: 'Env vars KEY=VALUE',
+  mcpSavedEnvHint: (keys) => `(saved: ${keys})`,
+  mcpConnectTestBtn: 'Connect & Test',
+  mcpSaveCustomBtn: 'Save Custom Servers',
+  mcpLoadConnectorsFail: 'Failed to load built-in connectors.',
+  mcpSavedCustomOk: 'Custom MCP servers saved (built-in connectors preserved).'
 }
 
 export function getUiStrings(lang: UiLang): UiStrings {

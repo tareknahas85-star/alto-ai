@@ -52,6 +52,9 @@ export class HarnessSupervisor {
   private stopping = false
   private autoRestartsUsed = 0
   private restartTimer: ReturnType<typeof setTimeout> | null = null
+  private uptimeResetTimer: ReturnType<typeof setTimeout> | null = null
+  private startPromise: Promise<HarnessStatus> | null = null
+  private restartScheduled = false
   private lastProviderPayload: { activeId?: string; profiles: ConfiguredProviderProfile[] } | null = null
   private status: HarnessStatus = { state: 'stopped', restarts: 0 }
 
@@ -140,11 +143,13 @@ export class HarnessSupervisor {
   }
 
   private scheduleAutoRestartOrRecover(): void {
-    if (this.stopping) return
+    if (this.stopping || this.restartScheduled) return
     if (this.autoRestartsUsed < MAX_AUTO_RESTARTS) {
+      this.restartScheduled = true
       this.autoRestartsUsed += 1
       this.restartTimer = setTimeout(() => {
         this.restartTimer = null
+        this.restartScheduled = false
         if (this.stopping) return
         void this.start().catch(() => this.openRecoveryWindow())
       }, 750 * this.autoRestartsUsed)
@@ -155,15 +160,21 @@ export class HarnessSupervisor {
 
   async start(): Promise<HarnessStatus> {
     if (this.child && this.status.state === 'ready') return this.getStatus()
+    if (this.startPromise) return this.startPromise
     if (this.restartTimer) {
       clearTimeout(this.restartTimer)
       this.restartTimer = null
+      this.restartScheduled = false
+    }
+    if (this.uptimeResetTimer) {
+      clearTimeout(this.uptimeResetTimer)
+      this.uptimeResetTimer = null
     }
     this.stopping = false
     this.stderrLines = []
     this.status = { ...this.status, state: 'starting', url: undefined, wsUrl: undefined, pid: undefined }
 
-    return new Promise<HarnessStatus>((resolve, reject) => {
+    const run = new Promise<HarnessStatus>((resolve, reject) => {
       let settled = false
       let reachedReady = false
       let child: UtilityProcess
@@ -238,12 +249,22 @@ export class HarnessSupervisor {
             lastFailure: this.status.lastFailure
           }
           if (this.lastProviderPayload) void this.syncProviders(this.lastProviderPayload)
+          if (this.uptimeResetTimer) clearTimeout(this.uptimeResetTimer)
+          this.uptimeResetTimer = setTimeout(() => {
+            this.autoRestartsUsed = 0
+            this.uptimeResetTimer = null
+          }, 5 * 60_000)
+          this.uptimeResetTimer.unref?.()
           resolve(this.getStatus())
         }
       })
 
       child.on('exit', (code: number) => {
         clearTimeout(readyTimer)
+        if (this.uptimeResetTimer) {
+          clearTimeout(this.uptimeResetTimer)
+          this.uptimeResetTimer = null
+        }
         if (this.child === child) this.child = null
         if (this.stopping) {
           this.status = { ...this.status, state: 'stopped', url: undefined, wsUrl: undefined, pid: undefined }
@@ -266,6 +287,12 @@ export class HarnessSupervisor {
         this.scheduleAutoRestartOrRecover()
       })
     })
+    this.startPromise = run
+    try {
+      return await run
+    } finally {
+      if (this.startPromise === run) this.startPromise = null
+    }
   }
 
   async stop(): Promise<void> {

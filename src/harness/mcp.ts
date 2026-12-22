@@ -1,11 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { quarantineCorruptFile, writeJsonAtomic } from './atomic-write'
 import { killProcessTree } from './builtin-tools'
 import { buildChildEnv } from './child-env'
 import type { JsonSchemaProperty, ToolDefinition, ToolParameterSchema } from './tools'
+import { APP_VERSION } from './version'
 
 const ENC_V2_PREFIX = 'enc2:'
 
@@ -77,6 +79,17 @@ const WINDOWS_CMD_SHIMS = new Set(['npx', 'npm', 'pnpm', 'yarn', 'uvx'])
 function sanitizeNameSegment(raw: string): string {
   const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '')
   return cleaned.slice(0, 32) || 'srv'
+}
+
+export function buildMcpToolName(serverId: string, toolName: string): string {
+  const safeSrv = sanitizeNameSegment(serverId)
+  const safeTool = sanitizeNameSegment(toolName)
+  const candidate = `mcp__${safeSrv}__${safeTool}`
+  if (candidate.length <= 64) return candidate
+  const hash = createHash('sha256').update(`${serverId}:${toolName}`).digest('hex').slice(0, 6)
+  const prefix = `mcp__${safeSrv.slice(0, 20)}__`
+  const maxToolLen = Math.max(4, 64 - prefix.length - 1 - hash.length)
+  return `${prefix}${safeTool.slice(0, maxToolLen)}_${hash}`
 }
 
 export function prioritizeTools(tools: McpDiscoveredTool[], preferred?: string[]): McpDiscoveredTool[] {
@@ -181,6 +194,7 @@ interface PendingRpc {
 
 class McpStdioConnection {
   private readonly cfg: McpServerConfig
+  private readonly onUnexpectedClose?: (errMsg: string) => void
   private child: ChildProcessWithoutNullStreams | null = null
   private nextId = 1
   private stdoutBuf = ''
@@ -188,8 +202,9 @@ class McpStdioConnection {
   private readonly pending = new Map<number, PendingRpc>()
   private closed = false
 
-  constructor(cfg: McpServerConfig) {
+  constructor(cfg: McpServerConfig, onUnexpectedClose?: (errMsg: string) => void) {
     this.cfg = cfg
+    this.onUnexpectedClose = onUnexpectedClose
   }
 
   private rejectAll(err: Error): void {
@@ -204,10 +219,27 @@ class McpStdioConnection {
   private handleLine(line: string): void {
     const trimmed = line.trim()
     if (!trimmed || !trimmed.startsWith('{')) return
-    let msg: { id?: unknown; result?: unknown; error?: { message?: string; code?: number } }
+    let msg: { id?: unknown; method?: unknown; result?: unknown; error?: { message?: string; code?: number } }
     try {
       msg = JSON.parse(trimmed)
     } catch {
+      return
+    }
+    // Incoming server request or notification (never match against pending RPC replies)
+    if (typeof msg.method === 'string') {
+      if (msg.id !== undefined && msg.id !== null && this.child?.stdin?.writable) {
+        try {
+          if (msg.method === 'ping') {
+            this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+          } else {
+            this.child.stdin.write(
+              `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } })}\n`
+            )
+          }
+        } catch {
+          /* ignore broken pipe */
+        }
+      }
       return
     }
     if (typeof msg.id !== 'number') return
@@ -259,6 +291,7 @@ class McpStdioConnection {
         if (!p) return
         this.pending.delete(id)
         clearTimeout(timer)
+        this.notify('notifications/cancelled', { requestId: id, reason: 'aborted' })
         reject(new Error(`MCP request "${method}" aborted.`))
       }
       const cleanupAbort = (): void => {
@@ -296,6 +329,9 @@ class McpStdioConnection {
       stdio: ['pipe', 'pipe', 'pipe']
     })
     this.child = child
+    child.stdin.on('error', () => {
+      /* ignore EPIPE when MCP server dies mid-write */
+    })
 
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
@@ -317,7 +353,9 @@ class McpStdioConnection {
       this.child = null
       if (!this.closed) {
         const suffix = this.stderrTail.trim() ? ` (${this.stderrTail.trim().slice(-200)})` : ''
-        this.rejectAll(new Error(`MCP server "${this.cfg.name}" exited with code ${String(code ?? -1)}${suffix}`))
+        const errMsg = `MCP server "${this.cfg.name}" exited with code ${String(code ?? -1)}${suffix}`
+        this.rejectAll(new Error(errMsg))
+        this.onUnexpectedClose?.(errMsg)
       }
     })
 
@@ -326,28 +364,45 @@ class McpStdioConnection {
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'alto-clean', version: '1.3.0' }
+        clientInfo: { name: 'alto-clean', version: APP_VERSION }
       },
       60_000
     )
     this.notify('notifications/initialized', {})
 
-    const listRes = (await this.request('tools/list', {}, 20_000)) as {
-      tools?: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown }>
-    }
-    const rawTools = Array.isArray(listRes?.tools) ? listRes.tools : []
-    const safeSrv = sanitizeNameSegment(this.cfg.id)
     const discovered: McpDiscoveredTool[] = []
-    for (const item of rawTools) {
-      if (!item || typeof item.name !== 'string' || !item.name.trim()) continue
-      const tName = item.name.trim()
-      const safeTool = sanitizeNameSegment(tName)
-      discovered.push({
-        name: tName,
-        fullName: `mcp__${safeSrv}__${safeTool}`,
-        description: typeof item.description === 'string' && item.description.trim() ? item.description.trim() : `MCP tool ${tName} (${this.cfg.name})`,
-        inputSchema: normalizeInputSchema(item.inputSchema)
-      })
+    const seenNames = new Set<string>()
+    let cursor: string | undefined
+    for (let page = 0; page < 10; page++) {
+      const listRes = (await this.request(
+        'tools/list',
+        cursor ? { cursor } : {},
+        20_000
+      )) as {
+        tools?: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown }>
+        nextCursor?: unknown
+      }
+      const rawTools = Array.isArray(listRes?.tools) ? listRes.tools : []
+      for (const item of rawTools) {
+        if (!item || typeof item.name !== 'string' || !item.name.trim()) continue
+        const tName = item.name.trim()
+        if (seenNames.has(tName)) continue
+        seenNames.add(tName)
+        discovered.push({
+          name: tName,
+          fullName: buildMcpToolName(this.cfg.id, tName),
+          description:
+            typeof item.description === 'string' && item.description.trim()
+              ? item.description.trim()
+              : `MCP tool ${tName} (${this.cfg.name})`,
+          inputSchema: normalizeInputSchema(item.inputSchema)
+        })
+      }
+      if (typeof listRes?.nextCursor === 'string' && listRes.nextCursor.trim()) {
+        cursor = listRes.nextCursor.trim()
+      } else {
+        break
+      }
     }
     return discovered
   }
@@ -413,24 +468,6 @@ class McpStdioConnection {
   }
 }
 
-function writeAtomicJson(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`
-  const fd = fs.openSync(tmp, 'w', 0o600)
-  try {
-    fs.writeSync(fd, JSON.stringify(data, null, 2), 0, 'utf8')
-    fs.fsyncSync(fd)
-  } finally {
-    fs.closeSync(fd)
-  }
-  try {
-    fs.renameSync(tmp, filePath)
-  } catch (err) {
-    fs.rmSync(tmp, { force: true })
-    throw err
-  }
-}
-
 interface RuntimeEntry {
   status: 'disconnected' | 'connecting' | 'connected' | 'error'
   conn?: McpStdioConnection
@@ -443,6 +480,7 @@ export class McpManager {
   private readonly keyBuf: Buffer | null
   private configs: McpServerConfig[] = []
   private readonly runtimes = new Map<string, RuntimeEntry>()
+  private readonly inFlightConnects = new Map<string, Promise<McpServerStatus>>()
 
   constructor(configPath: string, secretKeyHex?: string) {
     this.configPath = configPath
@@ -464,7 +502,7 @@ export class McpManager {
           }
         : {})
     }))
-    writeAtomicJson(this.configPath, { servers: serialized })
+    writeJsonAtomic(this.configPath, { servers: serialized })
   }
 
   private loadFromDisk(): void {
@@ -492,7 +530,10 @@ export class McpManager {
             ? { preferredTools: s.preferredTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0) }
             : {})
         }))
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        quarantineCorruptFile(this.configPath)
+      }
       this.configs = []
     }
   }
@@ -626,22 +667,39 @@ export class McpManager {
     if (!cfg) throw new Error(`MCP server "${id}" not found.`)
     const existing = this.runtimes.get(id)
     if (existing?.status === 'connected' && existing.conn) return this.toStatus(cfg)
-    if (existing?.conn) await existing.conn.close().catch(() => {})
+    const inflight = this.inFlightConnects.get(id)
+    if (inflight) return inflight
 
-    this.runtimes.set(id, { status: 'connecting', tools: [] })
-    const conn = new McpStdioConnection(cfg)
-    try {
-      const tools = await conn.connect()
-      this.runtimes.set(id, { status: 'connected', conn, tools })
-    } catch (err) {
-      await conn.close().catch(() => {})
-      this.runtimes.set(id, {
-        status: 'error',
-        tools: [],
-        error: err instanceof Error ? err.message : String(err)
+    const task = (async (): Promise<McpServerStatus> => {
+      if (existing?.conn) await existing.conn.close().catch(() => {})
+      this.runtimes.set(id, { status: 'connecting', tools: [] })
+      let conn: McpStdioConnection | null = null
+      conn = new McpStdioConnection(cfg, (errMsg) => {
+        const cur = this.runtimes.get(id)
+        if (cur?.conn === conn) {
+          this.runtimes.set(id, { status: 'disconnected', tools: [], error: errMsg })
+        }
       })
+      try {
+        const tools = await conn.connect()
+        this.runtimes.set(id, { status: 'connected', conn, tools })
+      } catch (err) {
+        await conn.close().catch(() => {})
+        this.runtimes.set(id, {
+          status: 'error',
+          tools: [],
+          error: err instanceof Error ? err.message : String(err)
+        })
+      }
+      return this.toStatus(cfg)
+    })()
+
+    this.inFlightConnects.set(id, task)
+    try {
+      return await task
+    } finally {
+      this.inFlightConnects.delete(id)
     }
-    return this.toStatus(cfg)
   }
 
   async disconnectServer(id: string): Promise<McpServerStatus | null> {
@@ -660,51 +718,77 @@ export class McpManager {
   ): Promise<ToolDefinition[]> {
     const maxPerServer = opts.maxPerServer ?? 12
     const maxTotal = opts.maxTotal ?? 24
-    const tools: ToolDefinition[] = []
     const uniqueIds = [...new Set(serverIds.map((s) => s.trim()).filter(Boolean))]
 
+    const connected: Array<{ cfg: McpServerConfig; conn: McpStdioConnection; candidates: McpDiscoveredTool[] }> = []
     for (const id of uniqueIds) {
-      if (tools.length >= maxTotal) break
       const cfg = this.configs.find((c) => c.id === id && c.enabled)
       if (!cfg) continue
       const status = await this.connectServer(id)
       const rt = this.runtimes.get(id)
       if (status.status !== 'connected' || !rt?.conn) continue
-      const conn = rt.conn
+      connected.push({
+        cfg,
+        conn: rt.conn,
+        candidates: prioritizeTools(rt.tools, cfg.preferredTools).slice(0, maxPerServer)
+      })
+    }
+    if (connected.length === 0) return []
+
+    // Fair per-server quota + round-robin fill for remaining slots
+    const tools: ToolDefinition[] = []
+    const toToolDef = (cfg: McpServerConfig, conn: McpStdioConnection, discovered: McpDiscoveredTool): ToolDefinition => {
       const defaultGoogleEmail = cfg.env?.USER_GOOGLE_EMAIL?.trim()
-      for (const discovered of prioritizeTools(rt.tools, cfg.preferredTools).slice(0, maxPerServer)) {
-        if (tools.length >= maxTotal) break
-        const hasGoogleEmailParam =
-          Boolean(defaultGoogleEmail) && Object.hasOwn(discovered.inputSchema.properties, 'user_google_email')
-        const parameters = hasGoogleEmailParam
-          ? {
-              ...discovered.inputSchema,
-              ...(discovered.inputSchema.required
-                ? { required: discovered.inputSchema.required.filter((r) => r !== 'user_google_email') }
-                : {})
-            }
-          : discovered.inputSchema
-        if (hasGoogleEmailParam && parameters.required && parameters.required.length === 0) {
-          delete parameters.required
-        }
-        const description = hasGoogleEmailParam
-          ? `[MCP:${cfg.name}] ${discovered.description} (default user_google_email: ${defaultGoogleEmail})`
-          : `[MCP:${cfg.name}] ${discovered.description}`
-        tools.push({
-          name: discovered.fullName,
-          description,
-          category: 'mcp',
-          parameters,
-          timeoutMs: 60_000,
-          execute: async (args, ctx) => {
-            const effectiveArgs =
-              hasGoogleEmailParam &&
-              !(typeof args.user_google_email === 'string' && args.user_google_email.trim())
-                ? { ...args, user_google_email: defaultGoogleEmail! }
-                : args
-            return conn.callTool(discovered.name, effectiveArgs, ctx.signal, ctx.cwd)
+      const hasGoogleEmailParam =
+        Boolean(defaultGoogleEmail) && Object.hasOwn(discovered.inputSchema.properties, 'user_google_email')
+      const parameters = hasGoogleEmailParam
+        ? {
+            ...discovered.inputSchema,
+            ...(discovered.inputSchema.required
+              ? { required: discovered.inputSchema.required.filter((r) => r !== 'user_google_email') }
+              : {})
           }
-        })
+        : discovered.inputSchema
+      if (hasGoogleEmailParam && parameters.required && parameters.required.length === 0) {
+        delete parameters.required
+      }
+      const description = hasGoogleEmailParam
+        ? `[MCP:${cfg.name}] ${discovered.description} (default user_google_email: ${defaultGoogleEmail})`
+        : `[MCP:${cfg.name}] ${discovered.description}`
+      return {
+        name: discovered.fullName,
+        description,
+        category: 'mcp',
+        parameters,
+        timeoutMs: 60_000,
+        execute: async (args, ctx) => {
+          const effectiveArgs =
+            hasGoogleEmailParam &&
+            !(typeof args.user_google_email === 'string' && args.user_google_email.trim())
+              ? { ...args, user_google_email: defaultGoogleEmail! }
+              : args
+          return conn.callTool(discovered.name, effectiveArgs, ctx.signal, ctx.cwd)
+        }
+      }
+    }
+
+    const cursors = connected.map(() => 0)
+    const fairBase = Math.max(1, Math.floor(maxTotal / connected.length))
+    for (let i = 0; i < connected.length && tools.length < maxTotal; i++) {
+      const { cfg, conn, candidates } = connected[i]
+      while (cursors[i] < Math.min(fairBase, candidates.length) && tools.length < maxTotal) {
+        tools.push(toToolDef(cfg, conn, candidates[cursors[i]++]))
+      }
+    }
+    let progressed = true
+    while (tools.length < maxTotal && progressed) {
+      progressed = false
+      for (let i = 0; i < connected.length && tools.length < maxTotal; i++) {
+        const { cfg, conn, candidates } = connected[i]
+        if (cursors[i] < candidates.length) {
+          tools.push(toToolDef(cfg, conn, candidates[cursors[i]++]))
+          progressed = true
+        }
       }
     }
     return tools

@@ -22,6 +22,7 @@ import mammoth from 'mammoth'
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib'
 import PptxGenJS from 'pptxgenjs'
 import { extractText, getDocumentProxy } from 'unpdf'
+import { writeAtomicBuffer } from './atomic-write'
 import { resolveSafePath } from './builtin-tools'
 import type { ToolRegistry } from './tools'
 
@@ -36,6 +37,7 @@ interface SheetSpec {
   name: string
   headers?: string[]
   rows: Array<Array<string | number | boolean | null>>
+  overwrite?: boolean
 }
 
 interface SlideSpec {
@@ -49,18 +51,6 @@ interface SlideSpec {
 interface TextReplacement {
   find: string
   replace: string
-}
-
-function writeAtomicBuffer(targetPath: string, data: Buffer | Uint8Array): void {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true })
-  const tmp = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
-  fs.writeFileSync(tmp, data)
-  try {
-    fs.renameSync(tmp, targetPath)
-  } catch (err) {
-    fs.rmSync(tmp, { force: true })
-    throw err
-  }
 }
 
 function escapeXmlText(s: string): string {
@@ -131,23 +121,52 @@ function extractXmlTextNodes(xml: string): string {
     .trim()
 }
 
-function applyReplacementsToXml(xml: string, replacements: TextReplacement[]): { xml: string; count: number } {
+export function applyReplacementsToXml(xml: string, replacements: TextReplacement[]): { xml: string; count: number } {
   let out = xml
   let count = 0
+
   for (const rep of replacements) {
     if (!rep.find) continue
-    const escapedFind = escapeXmlText(rep.find)
-    const escapedRep = escapeXmlText(rep.replace)
-    if (out.includes(escapedFind)) {
-      const parts = out.split(escapedFind)
-      count += parts.length - 1
-      out = parts.join(escapedRep)
-    } else if (out.includes(rep.find)) {
-      const parts = out.split(rep.find)
-      count += parts.length - 1
-      out = parts.join(escapedRep)
+    let repCount = 0
+
+    // Pass 1: replace strictly inside <w:t> / <a:t> text nodes (never touch XML tags or attributes)
+    out = out.replace(/(<(?:w|a):t\b[^>]*>)([^<]*)(<\/(?:w|a):t>)/g, (_full, open: string, rawText: string, close: string) => {
+      const decoded = decodeXmlEntities(rawText)
+      if (!decoded.includes(rep.find)) return _full
+      const parts = decoded.split(rep.find)
+      repCount += parts.length - 1
+      const nextText = parts.join(rep.replace)
+      const openWithPreserve = /xml:space=/.test(open) ? open : open.replace(/>$/, ' xml:space="preserve">')
+      return `${openWithPreserve}${escapeXmlText(nextText)}${close}`
+    })
+
+    // Pass 2: handle text split across multiple <w:r><w:t> runs inside the same <w:p> paragraph
+    if (repCount === 0) {
+      out = out.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (paraXml) => {
+        const nodeRe = /(<w:t\b[^>]*>)([^<]*)(<\/w:t>)/g
+        const texts: string[] = []
+        let m: RegExpExecArray | null
+        while ((m = nodeRe.exec(paraXml)) !== null) {
+          texts.push(decodeXmlEntities(m[2]))
+        }
+        if (texts.length < 2) return paraXml
+        const joined = texts.join('')
+        if (!joined.includes(rep.find)) return paraXml
+        const parts = joined.split(rep.find)
+        repCount += parts.length - 1
+        const replacedJoined = parts.join(rep.replace)
+        let idx = 0
+        return paraXml.replace(/(<w:t\b[^>]*>)([^<]*)(<\/w:t>)/g, (_f, open: string, _t: string, close: string) => {
+          const openWithPreserve = /xml:space=/.test(open) ? open : open.replace(/>$/, ' xml:space="preserve">')
+          if (idx++ === 0) return `${openWithPreserve}${escapeXmlText(replacedJoined)}${close}`
+          return `${open}${close}`
+        })
+      })
     }
+
+    count += repCount
   }
+
   return { xml: out, count }
 }
 
@@ -529,7 +548,8 @@ export function registerOfficeTools(registry: ToolRegistry): void {
             properties: {
               name: { type: 'string' },
               headers: { type: 'array', items: { type: 'string' } },
-              rows: { type: 'array', items: { type: 'array' } }
+              rows: { type: 'array', items: { type: 'array' } },
+              overwrite: { type: 'boolean', description: 'When mode=edit, set true to replace existing rows instead of appending.' }
             }
           }
         },
@@ -643,6 +663,9 @@ export function registerOfficeTools(registry: ToolRegistry): void {
             }
             zip.file(key, xml)
           }
+          if (replacements.length > 0 && totalReplaced === 0 && !appendText?.trim()) {
+            throw new Error(`DOCX edit found 0 matches for requested replacement(s) in ${target}.`)
+          }
           const outBuf = await zip.generateAsync({ type: 'nodebuffer' })
           writeAtomicBuffer(target, outBuf)
           return `DOCX updated: ${target} (${totalReplaced} replacements${appendText ? ', appended text' : ''})`
@@ -740,10 +763,11 @@ export function registerOfficeTools(registry: ToolRegistry): void {
           const safeName = (s.name || 'Sheet').slice(0, 31)
           const existing = wb.getWorksheet(safeName)
           const ws = existing ?? wb.addWorksheet(safeName, { views: [{ rightToLeft: rtl }] })
-          if (existing) {
+          const shouldOverwrite = Boolean((s as { overwrite?: boolean }).overwrite) || mode !== 'edit'
+          if (existing && shouldOverwrite) {
             ws.spliceRows(1, ws.rowCount)
           }
-          if (s.headers && s.headers.length > 0) {
+          if (s.headers && s.headers.length > 0 && (!existing || shouldOverwrite || ws.rowCount === 0)) {
             const hRow = ws.addRow(s.headers)
             hRow.font = { bold: true, color: { argb: 'FFFFFFFF' } }
             hRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B192C' } }

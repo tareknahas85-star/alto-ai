@@ -1,7 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { quarantineCorruptFile, writeJsonAtomic } from './atomic-write'
 import { projectKeyOf } from './memory'
+
+export function ensureProjectAltoDir(cwd: string): string {
+  const altoDir = path.join(path.resolve(cwd), '.alto')
+  fs.mkdirSync(altoDir, { recursive: true })
+  const giPath = path.join(altoDir, '.gitignore')
+  if (!fs.existsSync(giPath)) {
+    fs.writeFileSync(giPath, '*\n!.gitignore\n', 'utf8')
+  }
+  return altoDir
+}
 
 export interface ProjectRecord {
   id: string
@@ -10,24 +21,6 @@ export interface ProjectRecord {
   projectKey: string
   createdAt: number
   lastOpenedAt: number
-}
-
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`
-  const fd = fs.openSync(tmp, 'w', 0o600)
-  try {
-    fs.writeSync(fd, JSON.stringify(data, null, 2), 0, 'utf8')
-    fs.fsyncSync(fd)
-  } finally {
-    fs.closeSync(fd)
-  }
-  try {
-    fs.renameSync(tmp, filePath)
-  } catch (err) {
-    fs.rmSync(tmp, { force: true })
-    throw err
-  }
 }
 
 export class ProjectStore {
@@ -58,6 +51,7 @@ export class ProjectStore {
         this.projects = []
       }
     } catch {
+      quarantineCorruptFile(this.filePath)
       this.projects = []
     }
   }

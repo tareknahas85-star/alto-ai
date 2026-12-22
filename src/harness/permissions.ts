@@ -30,7 +30,9 @@ const READ_ONLY_TOOLS = new Set([
   'web_image_search',
   'memory_list',
   'skill_read',
-  'doc_read'
+  'doc_read',
+  'job_logs',
+  'job_list'
 ])
 
 // Strict allowlist of verified read-only MCP tool names across built-in connectors only.
@@ -185,15 +187,18 @@ export class PermissionGate {
       }
     }
 
-    if (toolName === 'shell_exec') {
-      const cmd = typeof parsedArgs.command === 'string' ? parsedArgs.command : JSON.stringify(parsedArgs)
-      if (mode === 'smart' && isSafeReadOnlyShellCommand(cmd)) {
+    if (toolName === 'shell_exec' || toolName === 'job_start' || toolName === 'job_stop') {
+      const cmd =
+        toolName === 'shell_exec' && typeof parsedArgs.command === 'string'
+          ? parsedArgs.command
+          : JSON.stringify(parsedArgs)
+      if (toolName === 'shell_exec' && mode === 'smart' && isSafeReadOnlyShellCommand(cmd)) {
         return { needed: false, risk: 'medium', summary: '', details: '' }
       }
       return {
         needed: true,
         risk: 'high',
-        summary: 'تشغيل أمر Shell',
+        summary: toolName === 'shell_exec' ? 'تشغيل أمر Shell' : `إدارة مهمة بالخلفية (${toolName})`,
         details: cmd
       }
     }

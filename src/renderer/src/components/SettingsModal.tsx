@@ -74,6 +74,12 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
   const [saveMsg, setSaveMsg] = useState('')
   const [cliEngines, setCliEngines] = useState<CliEngineStatus[]>([])
   const [cliMsg, setCliMsg] = useState('')
+  const [isDirty, setIsDirty] = useState(false)
+
+  const handleRequestClose = (): void => {
+    if (isDirty && !saving && !window.confirm(s.confirmUnsavedClose)) return
+    onClose()
+  }
 
   const refreshCli = useCallback(async () => {
     try {
@@ -98,7 +104,8 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
     const existing = profiles.find((p) => p.preset === eng.preset)
     if (existing) {
       setActiveId(existing.id)
-      setCliMsg(`"${eng.label}" موجود مسبقاً في قائمتك وتم تحديده كأساسي.`)
+      setIsDirty(true)
+      setCliMsg(s.cliAlreadyAdded(eng.label))
       return
     }
     const id = `${eng.preset}-${Date.now().toString(36)}`
@@ -119,7 +126,8 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
       ...prev
     ])
     setActiveId(id)
-    setCliMsg(`تمت إضافة "${eng.label}". اضغط «حفظ ومزامنة» لتفعيله.`)
+    setIsDirty(true)
+    setCliMsg(s.cliAddedMsg(eng.label))
   }
 
   const addPreset = (preset: ProviderPreset): void => {
@@ -139,14 +147,17 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
       keyHint: ''
     }
     setProfiles((prev) => [...prev, next])
+    setIsDirty(true)
     if (!activeId) setActiveId(id)
   }
 
   const update = (id: string, patch: Partial<DraftProfile>): void => {
+    setIsDirty(true)
     setProfiles((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)))
   }
 
   const remove = (id: string): void => {
+    setIsDirty(true)
     setProfiles((prev) => {
       const next = prev.filter((p) => p.id !== id)
       if (activeId === id) setActiveId(next[0]?.id)
@@ -155,6 +166,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
   }
 
   const move = (idx: number, dir: -1 | 1): void => {
+    setIsDirty(true)
     setProfiles((prev) => {
       const target = idx + dir
       if (target < 0 || target >= prev.length) return prev
@@ -241,7 +253,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
             entries: [],
             tier: 'all',
             filter: '',
-            error: res.error ?? 'لم يتم العثور على موديلات.'
+            error: res.error ?? s.noModelsFound
           }
         }))
       }
@@ -266,21 +278,22 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
       const payload: SaveProfileInput[] = profiles.map(({ hasKey: _h, keyHint: _k, ...rest }) => rest)
       const saved = await window.altoClean.saveProviders({ activeId, profiles: payload })
       onSaved(saved)
-      setSaveMsg('تم الحفظ والمزامنة مع محرك Harness بنجاح.')
+      setIsDirty(false)
+      setSaveMsg(s.savedSynced)
       setTimeout(() => onClose(), 350)
     } catch (err) {
-      setSaveMsg('فشل الحفظ: ' + (err instanceof Error ? err.message : String(err)))
+      setSaveMsg(s.saveFail(err instanceof Error ? err.message : String(err)))
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={handleRequestClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{s.settingsTitle}</h3>
-          <button className="btn-icon" onClick={onClose}>
+          <button className="btn-icon" onClick={handleRequestClose}>
             <X size={18} />
           </button>
         </div>
@@ -330,12 +343,12 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                         color: !eng.installed ? 'var(--danger)' : eng.loggedInHint ? 'var(--ok)' : 'var(--gold)'
                       }}
                     >
-                      {!eng.installed ? 'غير مثبّت' : eng.loggedInHint ? 'متصل' : 'يحتاج دخول'}
+                      {!eng.installed ? s.cliNotInstalled : eng.loggedInHint ? s.cliConnected : s.cliNeedsLogin}
                     </span>
                   </div>
                   {eng.kind === 'gemini' && (
                     <div style={{ fontSize: 10.5, color: 'var(--muted)', lineHeight: 1.4 }}>
-                      للمشاريع المؤسسية فقط — للحساب الشخصي استخدم مفتاح Gemini API المجاني بالأسفل.
+                      {s.cliGeminiNote}
                     </div>
                   )}
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -346,7 +359,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                       onClick={() => void loginCli(eng.kind)}
                     >
                       <LogIn size={12} />
-                      تسجيل الدخول
+                      {s.loginBtn}
                     </button>
                     <button
                       type="button"
@@ -355,7 +368,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                       onClick={() => addCliProfile(eng)}
                     >
                       <Plus size={12} />
-                      إضافة
+                      {s.addBtn}
                     </button>
                   </div>
                 </div>
@@ -406,7 +419,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Mic size={14} style={{ color: 'var(--teal)' }} />
               <span>
-                <strong>صوت Google المجاني (بدل صوت ويندوز):</strong> أضف مزوّد <strong>Gemini</strong> بمفتاح مجاني من Google AI Studio ليشتغل المايكروفون 🎤 بدقة عالية للعربية والإنجليزية.
+                <strong>{s.googleVoiceTitle}</strong> {s.googleVoiceDesc}
               </span>
             </span>
             <button
@@ -415,12 +428,12 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
               onClick={() => void window.altoClean.openExternal('https://aistudio.google.com/apikey')}
             >
               <ExternalLink size={12} />
-              مفتاح مجاني
+              {s.googleFreeKeyBtn}
             </button>
           </div>
 
           <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-            أو أضف مزوّداً بمفتاح API (رئيسي + احتياطي اختياري). المفاتيح تُشفَّر محلياً ولا تُرسَل إلا للذاكرة داخل عملية Harness.
+            {s.addApiProviderHint}
           </div>
 
           <div className="preset-row">
@@ -434,7 +447,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
 
           {profiles.length === 0 ? (
             <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
-              اختر مزوّداً من الأزرار أعلاه للبدء.
+              {s.pickProviderToStart}
             </div>
           ) : (
             profiles.map((p, idx) => {
@@ -449,28 +462,31 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                         type="radio"
                         name="activeProvider"
                         checked={isPrimary}
-                        onChange={() => setActiveId(p.id)}
-                        title="المزوّد الأساسي"
+                        onChange={() => {
+                          setIsDirty(true)
+                          setActiveId(p.id)
+                        }}
+                        title={s.primaryRadioTitle}
                       />
                       <strong>{p.label || meta.label}</strong>
-                      {isPrimary && <span className="chip" style={{ fontSize: 11, padding: '2px 8px' }}>أساسي</span>}
+                      {isPrimary && <span className="chip" style={{ fontSize: 11, padding: '2px 8px' }}>{s.primaryBadge}</span>}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <label style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 4, marginLeft: 8 }}>
+                      <label style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 4, marginInlineEnd: 8 }}>
                         <input
                           type="checkbox"
                           checked={p.enabled}
                           onChange={(e) => update(p.id, { enabled: e.target.checked })}
                         />
-                        مفعّل
+                        {s.enabled}
                       </label>
-                      <button className="btn-icon" onClick={() => move(idx, -1)} disabled={idx === 0} title="تحريك لأعلى">
+                      <button className="btn-icon" onClick={() => move(idx, -1)} disabled={idx === 0} title={s.moveUp}>
                         <ArrowUp size={14} />
                       </button>
-                      <button className="btn-icon" onClick={() => move(idx, 1)} disabled={idx === profiles.length - 1} title="تحريك لأسفل">
+                      <button className="btn-icon" onClick={() => move(idx, 1)} disabled={idx === profiles.length - 1} title={s.moveDown}>
                         <ArrowDown size={14} />
                       </button>
-                      <button className="btn-icon" onClick={() => remove(p.id)} title="حذف">
+                      <button className="btn-icon" onClick={() => remove(p.id)} title={s.delete}>
                         <Trash2 size={14} />
                       </button>
                     </div>
@@ -478,7 +494,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
 
                   <div className="field-grid">
                     <div className="field">
-                      <label>الاسم</label>
+                      <label>{s.nameLabel}</label>
                       <input value={p.label} onChange={(e) => update(p.id, { label: e.target.value })} />
                     </div>
                     <div className="field">
@@ -550,7 +566,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                                     }))
                                   }
                                 >
-                                  {lang === 'en' ? 'Paid' : 'مدفوع'} ({paidCount})
+                                  {s.paidLabel} ({paidCount})
                                 </button>
                                 <button
                                   type="button"
@@ -562,7 +578,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                                     }))
                                   }
                                 >
-                                  {lang === 'en' ? 'All' : 'الكل'} ({fm.entries.length})
+                                  {s.allLabel} ({fm.entries.length})
                                 </button>
                               </div>
                             )}
@@ -587,7 +603,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                                 if (e.target.value) update(p.id, { model: e.target.value })
                               }}
                             >
-                              <option value="">{lang === 'en' ? `Choose from ${visible.length} models...` : `اختر من ${visible.length} موديل متاح...`}</option>
+                              <option value="">{s.chooseFromModels(visible.length)}</option>
                               {visible.map((m) => {
                                 const display = m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id
                                 return (
@@ -614,7 +630,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                           value={p.baseURL}
                           placeholder={
                             p.preset === 'custom'
-                              ? 'https://api.groq.com/openai/v1 (أي مزوّد OpenAI-compatible)'
+                              ? s.customBaseUrlPlaceholder
                               : meta.baseURL
                           }
                           onChange={(e) => update(p.id, { baseURL: e.target.value })}
@@ -630,10 +646,10 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                               type="button"
                               className="btn-icon"
                               style={{ fontSize: 10.5, color: 'var(--danger)', padding: '0 4px' }}
-                              title={lang === 'en' ? 'Clear saved key' : 'مسح المفتاح المحفوظ'}
+                              title={s.clearKey}
                               onClick={() => update(p.id, { apiKey: '', clearKey: true, hasKey: false, keyHint: '' })}
                             >
-                              {lang === 'en' ? 'Clear Key' : 'مسح المفتاح'}
+                              {s.clearKey}
                             </button>
                           )}
                         </label>
@@ -641,7 +657,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                           className="ltr"
                           type="password"
                           value={p.apiKey ?? ''}
-                          placeholder={p.hasKey ? 'اتركه فارغاً للإبقاء على المفتاح المحفوظ' : meta.placeholder}
+                          placeholder={p.hasKey ? s.keepKeyPlaceholder : meta.placeholder}
                           onChange={(e) => update(p.id, { apiKey: e.target.value, clearKey: false })}
                         />
                       </div>
@@ -655,20 +671,20 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                         checked={Boolean(p.autoPool)}
                         onChange={(e) => update(p.id, { autoPool: e.target.checked })}
                       />
-                      <span>تدوير تلقائي للموديلات المجانية (Auto Pool)</span>
+                      <span>{s.autoPoolLabel}</span>
                     </label>
                     <label className="orch-role">
-                      <span>الدور بالأوركستريتور:</span>
+                      <span>{s.orchRoleLabel}</span>
                       <select
                         className="model-select"
                         style={{ width: 'auto', padding: '3px 8px' }}
                         value={p.role ?? 'auto'}
                         onChange={(e) => update(p.id, { role: e.target.value as ProviderRole })}
                       >
-                        <option value="auto">تلقائي (الكل)</option>
-                        <option value="fast">سريع للدردشة</option>
-                        <option value="coding">برمجة وأدوات</option>
-                        <option value="planning">تخطيط وتفكير</option>
+                        <option value="auto">{s.roleAuto}</option>
+                        <option value="fast">{s.roleFast}</option>
+                        <option value="coding">{s.roleCoding}</option>
+                        <option value="planning">{s.rolePlanning}</option>
                       </select>
                     </label>
                   </div>
@@ -676,7 +692,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
                     <div style={{ display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8, width: '100%' }}>
                       <button className="btn btn-sm" disabled={testing[p.id]} onClick={() => void runTest(p)}>
-                        {testing[p.id] ? 'جاري الفحص...' : 'فحص الاتصال'}
+                        {testing[p.id] ? s.testingBtn : s.testConnBtn}
                       </button>
                       {!p.preset.startsWith('cli_') && (
                         <button
@@ -685,19 +701,19 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                           onClick={() => void fetchModels(p)}
                         >
                           <ListFilter size={13} />
-                          {fetchedModels[p.id]?.loading ? 'جاري الجلب...' : 'جلب الموديلات'}
+                          {fetchedModels[p.id]?.loading ? s.fetchingModelsBtn : s.fetchModelsBtn}
                         </button>
                       )}
                       {tr &&
                         (tr.ok ? (
                           <span className="test-ok" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                            <CheckCircle2 size={14} /> متصل ({tr.latencyMs}ms){tr.reply ? ` — "${tr.reply}"` : ''}
+                            <CheckCircle2 size={14} /> {s.connOk(tr.latencyMs)}{tr.reply ? ` — "${tr.reply}"` : ''}
                           </span>
                         ) : (
                           <span className="test-err" style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
                             <XCircle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
                             <span>
-                              {tr.status ? `${tr.status} ` : ''}{tr.code ?? ''} {tr.error ?? 'فشل الاتصال'}
+                              {tr.status ? `${tr.status} ` : ''}{tr.code ?? ''} {tr.error ?? s.connFail}
                             </span>
                           </span>
                         ))}
@@ -712,7 +728,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
         <div className="modal-foot">
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>{saveMsg}</span>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="btn" onClick={onClose}>
+            <button className="btn" onClick={handleRequestClose}>
               {s.close}
             </button>
             <button className="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>

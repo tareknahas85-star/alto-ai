@@ -5,17 +5,24 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const out = path.join(os.tmpdir(), 'alto-clean-harness-tests.cjs')
+const entries = [
+  { src: path.join(root, 'tests', 'harness.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-harness-tests.cjs') },
+  { src: path.join(root, 'tests', 'batch2.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-batch2-tests.cjs') }
+]
 
 // Pure-Node build: zero Electron stub so any accidental electron import fails immediately.
-await build({
-  entryPoints: [path.join(root, 'tests', 'harness.test.ts')],
-  bundle: true,
-  platform: 'node',
-  format: 'cjs',
-  outfile: out,
-  logLevel: 'warning'
-})
+const outs = []
+for (const entry of entries) {
+  await build({
+    entryPoints: [entry.src],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    outfile: entry.out,
+    logLevel: 'warning'
+  })
+  outs.push(entry.out)
+}
 
-const r = spawnSync(process.execPath, ['--test', out], { stdio: 'inherit' })
+const r = spawnSync(process.execPath, ['--test', ...outs], { stdio: 'inherit' })
 process.exit(r.status ?? 1)

@@ -190,6 +190,21 @@ export function App(): ReactElement {
 
   const ui = getUiStrings(lang)
 
+  const notifyBackground = useCallback((title: string, body: string): void => {
+    try {
+      if (document.hasFocus() || typeof Notification === 'undefined') return
+      if (Notification.permission === 'granted') {
+        new Notification(title, { body })
+      } else if (Notification.permission === 'default') {
+        void Notification.requestPermission().then((perm) => {
+          if (perm === 'granted') new Notification(title, { body })
+        })
+      }
+    } catch {
+      /* ignore notification errors */
+    }
+  }, [])
+
   const patchRunState = useCallback(
     (sid: string, updater: (prev: SessionRunState) => SessionRunState): void => {
       setRunStates((prev) => ({
@@ -392,11 +407,12 @@ export function App(): ReactElement {
         }
       }
     } catch (err) {
-      setGlobalNote('تعذّر إضافة المشروع: ' + (err instanceof Error ? err.message : String(err)))
+      setGlobalNote(ui.noteAddProjectFail(err instanceof Error ? err.message : String(err)))
     }
   }
 
   const removeProject = async (projId: string): Promise<void> => {
+    if (!window.confirm(ui.confirmRemoveProject)) return
     const next = await harnessClient.deleteProject(projId)
     setProjects(next)
     if (activeProjectId === projId) {
@@ -447,6 +463,11 @@ export function App(): ReactElement {
   }
 
   const deleteSession = async (id: string): Promise<void> => {
+    if (!window.confirm(ui.confirmDeleteSession)) return
+    // Stop running turn before deleting session (#36)
+    if (runStates[id]?.running) {
+      await harnessClient.abort(id).catch(() => {})
+    }
     await harnessClient.deleteSession(id)
     const list = await refreshSessions()
     setRunStates((prev) => {
@@ -476,7 +497,7 @@ export function App(): ReactElement {
   }
 
   const restartHarness = async (): Promise<void> => {
-    setGlobalNote('جاري إعادة تشغيل محرك Harness...')
+    setGlobalNote(ui.noteRestarting)
     try {
       harnessClient.invalidate()
       await window.altoClean.restartHarness()
@@ -484,7 +505,7 @@ export function App(): ReactElement {
       await Promise.all([refreshSessions(), loadCatalog(false)])
       setGlobalNote('')
     } catch (err) {
-      setGlobalNote('فشل إعادة التشغيل: ' + (err instanceof Error ? err.message : String(err)))
+      setGlobalNote(ui.noteRestartFail(err instanceof Error ? err.message : String(err)))
     }
   }
 
@@ -527,7 +548,7 @@ export function App(): ReactElement {
         ? activeProject.path
         : undefined
     if (!sid) {
-      const title = text.trim() || attachments?.[0]?.name || 'محادثة جديدة'
+      const title = text.trim() || attachments?.[0]?.name || ui.defaultSessionTitle
       const created = await harnessClient.createSession({ title: title.slice(0, 60), cwd: targetCwd })
       sid = created.id
       setActiveSessionId(sid)
@@ -540,15 +561,25 @@ export function App(): ReactElement {
       running: true,
       streamText: '',
       liveTools: [],
-      statusNote: 'جاري البدء...',
+      statusNote: ui.noteStarting,
       pendingApproval: null
     }))
+
+    // Restore any pending approvals if reconnecting mid-turn (#28)
+    void harnessClient
+      .listPendingApprovals(runSid)
+      .then((list) => {
+        if (list.length > 0) {
+          patchRunState(runSid, (s) => (s.pendingApproval ? s : { ...s, pendingApproval: list[0] }))
+        }
+      })
+      .catch(() => {})
 
     const unsub = harnessClient.subscribe(runSid, (ev) => {
       if (ev.type === 'routing/selected') {
         patchRunState(runSid, (s) => ({
           ...s,
-          statusNote: `⚡ ${ev.intentLabel} ← ${ev.model} (من ${ev.poolSize} مرشحين)`
+          statusNote: ui.noteRouting(ev.intentLabel, ev.model, ev.poolSize)
         }))
       } else if (ev.type === 'stream/delta') {
         patchRunState(runSid, (s) => ({ ...s, streamText: s.streamText + ev.delta, statusNote: '' }))
@@ -556,7 +587,7 @@ export function App(): ReactElement {
         patchRunState(runSid, (s) => ({
           ...s,
           liveTools: [...s.liveTools, { callId: ev.callId, name: ev.name, args: ev.argsPreview, done: false }],
-          statusNote: `أداة: ${ev.name}`
+          statusNote: ui.noteToolRunning(ev.name)
         }))
       } else if (ev.type === 'tool/end') {
         patchRunState(runSid, (s) => ({
@@ -573,23 +604,28 @@ export function App(): ReactElement {
                 }
               : t
           ),
-          statusNote: ev.isError ? `خطأ في ${ev.name}` : `انتهت ${ev.name} (${ev.durationMs}ms)`
+          statusNote: ev.isError ? ui.noteToolError(ev.name) : ui.noteToolDone(ev.name, ev.durationMs)
         }))
       } else if (ev.type === 'provider/retry') {
+        // Reset streamText on retry so failed-provider partial text does not corrupt answer (#32)
         patchRunState(runSid, (s) => ({
           ...s,
-          statusNote: `إعادة محاولة (${ev.attempt}) على ${ev.model} — ${ev.code}`
+          streamText: '',
+          statusNote: ui.noteRetry(ev.attempt, ev.model, ev.code)
         }))
       } else if (ev.type === 'provider/fallback') {
+        // Reset streamText on fallback (#32)
         patchRunState(runSid, (s) => ({
           ...s,
-          statusNote: `انتقال احتياطي: ${ev.from} ← ${ev.to}`
+          streamText: '',
+          statusNote: ui.noteFallback(ev.from, ev.to)
         }))
       } else if (ev.type === 'compaction/applied') {
-        patchRunState(runSid, (s) => ({ ...s, statusNote: 'تم ضغط السياق تلقائياً للحفاظ على الذاكرة' }))
+        patchRunState(runSid, (s) => ({ ...s, statusNote: ui.noteCompacted }))
       } else if (ev.type === 'inbox/claimed') {
-        patchRunState(runSid, (s) => ({ ...s, statusNote: 'تم استلام رسالتك وسط التشغيل' }))
+        patchRunState(runSid, (s) => ({ ...s, statusNote: ui.noteInboxClaimed }))
       } else if (ev.type === 'approval/request') {
+        notifyBackground(ui.notifApprovalTitle, `${ev.toolName}: ${ev.summary}`)
         patchRunState(runSid, (s) => ({
           ...s,
           pendingApproval: {
@@ -601,7 +637,7 @@ export function App(): ReactElement {
             summary: ev.summary,
             details: ev.details
           },
-          statusNote: `🛡️ بانتظار موافقتك: ${ev.toolName}`
+          statusNote: ui.noteWaitingApproval(ev.toolName)
         }))
       } else if (ev.type === 'approval/resolved') {
         patchRunState(runSid, (s) => ({
@@ -609,6 +645,10 @@ export function App(): ReactElement {
           pendingApproval: s.pendingApproval?.approvalId === ev.approvalId ? null : s.pendingApproval,
           statusNote: ''
         }))
+      } else if (ev.type === 'turn/completed') {
+        notifyBackground(ui.notifDoneTitle, ev.model)
+      } else if (ev.type === 'turn/failed') {
+        notifyBackground(ui.notifFailTitle, ev.message)
       }
     })
 
@@ -620,7 +660,7 @@ export function App(): ReactElement {
           seq: Date.now(),
           ts: Date.now(),
           type: 'user/message',
-          text: text.trim() || (attachments?.length ? 'انظر إلى المرفقات.' : ''),
+          text: text.trim() || (attachments?.length ? ui.seeAttachmentsPrompt : ''),
           source: 'user',
           attachments
         }
@@ -643,7 +683,7 @@ export function App(): ReactElement {
       })
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      setGlobalNote(`تعذّر إرسال الرسالة: ${msg}`)
+      setGlobalNote(ui.noteSendFail(msg))
       setRestoredDraft({ seq: Date.now(), text, attachments })
     } finally {
       unsub()
@@ -657,14 +697,14 @@ export function App(): ReactElement {
     const sid = activeSessionId
     if (!sid || !runStates[sid]?.running) return
     void harnessClient.enqueueInbox(sid, text).then((ok) => {
-      if (ok) patchRunState(sid, (s) => ({ ...s, statusNote: 'وصلت رسالتك وستُضاف في بداية الخطوة التالية...' }))
+      if (ok) patchRunState(sid, (s) => ({ ...s, statusNote: ui.noteInboxQueued }))
     })
   }
 
   const abortTurn = (): void => {
     const sid = activeSessionId
     if (!sid || !runStates[sid]?.running) return
-    patchRunState(sid, (s) => ({ ...s, statusNote: 'جاري إيقاف المهمة وإنهاء العمليات...' }))
+    patchRunState(sid, (s) => ({ ...s, statusNote: ui.noteAborting }))
     void harnessClient.abort(sid)
   }
 
@@ -734,10 +774,10 @@ export function App(): ReactElement {
     try {
       const groups = await loadCatalog(true)
       const total = groups.reduce((sum, g) => sum + g.models.length, 0)
-      setGlobalNote(`تم تحديث قائمة النماذج من جميع المنصات (${total} موديل متاح)`)
+      setGlobalNote(ui.noteCatalogRefreshed(total))
       setTimeout(() => setGlobalNote(''), 3000)
     } catch (err) {
-      setGlobalNote('تعذّر تحديث النماذج: ' + (err instanceof Error ? err.message : String(err)))
+      setGlobalNote(ui.noteCatalogFail(err instanceof Error ? err.message : String(err)))
     } finally {
       setPoolRefreshing(false)
     }
@@ -813,7 +853,7 @@ export function App(): ReactElement {
     ]
     for (const ev of activeEvents) {
       if (ev.type === 'user/message' && ev.text) {
-        lines.push('## المستخدم', '', ev.text, '')
+        lines.push(`## ${ui.userLabel}`, '', ev.text, '')
       } else if (ev.type === 'assistant/message' && ev.text?.trim()) {
         lines.push(`## Alto Clean${ev.model ? ` (${ev.model})` : ''}`, '', ev.text, '')
       }
@@ -862,7 +902,7 @@ export function App(): ReactElement {
       <main className="main-area">
         <header className="topbar">
           <div className="topbar-title-wrap">
-            <div className="topbar-title">{activeSession?.title ?? 'محادثة جديدة'}</div>
+            <div className="topbar-title">{activeSession?.title ?? ui.defaultSessionTitle}</div>
             {displayWorkspace ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 <div className="topbar-sub" title={displayWorkspace}>
@@ -874,21 +914,21 @@ export function App(): ReactElement {
                   style={{ padding: 1 }}
                   disabled={activeRunState.running}
                   onClick={() => void detachSessionFolder()}
-                  title="فصل المجلد (تحويل لمحادثة عادية)"
+                  title={ui.detachFolder}
                 >
                   <X size={11} />
                 </button>
               </div>
             ) : (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 11, color: 'var(--muted)' }}>محادثة عادية (بدون مجلد)</span>
+                <span style={{ fontSize: 11, color: 'var(--muted)' }}>{ui.generalChats}</span>
                 <button
                   type="button"
                   className="btn-icon"
                   style={{ padding: 1, fontSize: 11, gap: 3, color: 'var(--teal)' }}
                   disabled={activeRunState.running}
                   onClick={() => void attachFolderToCurrentSession()}
-                  title="ربط مجلد مشروع بهذه المحادثة"
+                  title={ui.attachFolder}
                 >
                   <FolderPlus size={11} />
                 </button>
@@ -896,18 +936,18 @@ export function App(): ReactElement {
             )}
           </div>
           <div className="chips">
-            <span className="chip" title={health.pid ? `Harness PID ${health.pid}` : 'غير متصل'}>
+            <span className="chip" title={health.pid ? `Harness PID ${health.pid}` : ui.disconnected}>
               <span className={`dot ${health.ok ? 'dot-ok' : 'dot-warn'}`} />
-              <span>{health.ok ? 'متصل' : 'غير متصل'}</span>
+              <span>{health.ok ? ui.connected : ui.disconnected}</span>
             </span>
-            <button className="btn btn-sm" onClick={() => void restartHarness()} title="إعادة تشغيل المحرك">
+            <button className="btn btn-sm" onClick={() => void restartHarness()} title={ui.restartHarness}>
               <RefreshCw size={12} />
             </button>
             {activeSession && activeEvents.length > 0 && (
               <button
                 className="btn btn-sm"
                 onClick={exportSessionMarkdown}
-                title="تصدير المحادثة كملف Markdown (.md)"
+                title={ui.exportMd}
               >
                 <Download size={12} />
               </button>
@@ -917,11 +957,11 @@ export function App(): ReactElement {
               value={permissionMode}
               onChange={(e) => changePermissionMode(e.target.value as PermissionMode)}
               disabled={activeRunState.running}
-              title="سياسة الموافقة على الأوامر الحساسة"
+              title={ui.permTitle}
             >
-              <option value="smart">🛡️ موافقة ذكية</option>
-              <option value="strict">🔒 موافقة صارمة</option>
-              <option value="auto">⚡ سماح تلقائي</option>
+              <option value="smart">{ui.permSmart}</option>
+              <option value="strict">{ui.permStrict}</option>
+              <option value="auto">{ui.permAuto}</option>
             </select>
             {enabledMcpServers.length > 0 && (
               <div className="mcp-popover-wrap">
@@ -931,15 +971,15 @@ export function App(): ReactElement {
                   style={{ cursor: 'pointer', gap: 5 }}
                   disabled={activeRunState.running}
                   onClick={() => setMcpPopoverOpen((v) => !v)}
-                  title="الموصلات وخوادم MCP المفعّلة (تُحفظ تلقائياً)"
+                  title={ui.mcpPopoverTitle}
                 >
                   <Plug size={12} />
-                  الموصلات ({activeMcpIds.length})
+                  {ui.connectors} ({activeMcpIds.length})
                 </button>
                 {mcpPopoverOpen && (
                   <div className="mcp-popover">
                     <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 4 }}>
-                      الموصلات وخوادم MCP المفعّلة (تُحفظ تلقائياً):
+                      {ui.mcpPopoverTitle}
                     </div>
                     {enabledMcpServers.map((srv) => (
                       <label key={srv.id} className="mcp-popover-item">
@@ -979,6 +1019,7 @@ export function App(): ReactElement {
           routingMode={routingMode}
           orchestratorTarget={orchestratorTarget}
           effort={effort}
+          lang={lang}
           poolRefreshing={poolRefreshing}
           onSelectManualModel={selectManualModel}
           onSelectOrchestrator={selectOrchestrator}
@@ -1051,12 +1092,12 @@ export function App(): ReactElement {
                 <button type="button" className="welcome-lang-card" onClick={() => changeLang('ar')}>
                   <span style={{ fontSize: 22 }}>🇸🇦</span>
                   <span>العربية</span>
-                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>يمين إلى يسار (RTL)</span>
+                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>{ui.welcomeArSub}</span>
                 </button>
                 <button type="button" className="welcome-lang-card" onClick={() => changeLang('en')}>
                   <span style={{ fontSize: 22 }}>🇬🇧</span>
                   <span>English</span>
-                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>Left to right (LTR)</span>
+                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>{ui.welcomeEnSub}</span>
                 </button>
               </div>
             </div>
@@ -1068,6 +1109,7 @@ export function App(): ReactElement {
         <McpModal
           initial={mcpServers}
           activeMcpIds={activeMcpIds}
+          lang={lang}
           onEnableMcpId={enableSessionMcp}
           onDisableMcpId={disableSessionMcp}
           onUpdated={(next) => setMcpServers(next)}

@@ -35,7 +35,7 @@ export function MemoryModal({ workspace, lang, onClose }: MemoryModalProps): Rea
     const content = newText.trim()
     if (!content) return
     if (tab === 'project' && !workspace) {
-      setMsg('اختر مجلد مشروع أولاً لحفظ ذاكرة خاصة به.')
+      setMsg(s.memoryNoProjectErr)
       return
     }
     setBusy(true)
@@ -109,7 +109,7 @@ export function MemoryModal({ workspace, lang, onClose }: MemoryModalProps): Rea
                 checked={view.autoLearnEnabled !== false}
                 onChange={() => void handleToggleAutoLearn()}
               />
-              <span>{view.autoLearnEnabled !== false ? (lang === 'en' ? 'ON' : 'مفعّل') : (lang === 'en' ? 'OFF' : 'موقوف')}</span>
+              <span>{view.autoLearnEnabled !== false ? s.on : s.off}</span>
             </label>
           </div>
 
@@ -134,7 +134,7 @@ export function MemoryModal({ workspace, lang, onClose }: MemoryModalProps): Rea
 
           {tab === 'project' && !workspace ? (
             <div style={{ fontSize: 13, color: 'var(--gold)', padding: 12, borderRadius: 10, border: '1px solid rgba(244, 162, 97, 0.35)', background: 'rgba(244, 162, 97, 0.08)' }}>
-              لم تقم باختيار مشروع حالياً. اختر مجلد مشروع من القائمة الجانبية لعرض أو إضافة ذاكرة معزولة خاصة به.
+              {s.memoryNoProjectBanner}
             </div>
           ) : (
             <>
@@ -149,16 +149,12 @@ export function MemoryModal({ workspace, lang, onClose }: MemoryModalProps): Rea
                   rows={2}
                   value={newText}
                   onChange={(e) => setNewText(e.target.value)}
-                  placeholder={
-                    tab === 'project'
-                      ? 'مثال: هذا المشروع يستخدم PostgreSQL مع Prisma ويجب تشغيل npm test قبل الحفظ...'
-                      : 'مثال: جاوب دائماً باللهجة الشامية المختصرة واستخدم TypeScript صارم...'
-                  }
+                  placeholder={tab === 'project' ? s.memoryProjectPlaceholder : s.memoryGlobalPlaceholder}
                 />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
                   <button className="btn btn-primary btn-sm" disabled={busy || !newText.trim()} onClick={() => void handleAdd()}>
                     <Plus size={13} />
-                    حفظ في {tab === 'project' ? 'ذاكرة المشروع' : 'الذاكرة العامة'}
+                    {tab === 'project' ? s.memorySaveProject : s.memorySaveGlobal}
                   </button>
                 </div>
               </div>
@@ -166,7 +162,7 @@ export function MemoryModal({ workspace, lang, onClose }: MemoryModalProps): Rea
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {items.length === 0 ? (
                   <div style={{ textAlign: 'center', color: 'var(--muted)', fontSize: 12.5, padding: 16 }}>
-                    لا توجد عناصر محفوظة في هذا القسم بعد.
+                    {s.memoryEmpty}
                   </div>
                 ) : (
                   items.map((item) => (
@@ -180,7 +176,7 @@ export function MemoryModal({ workspace, lang, onClose }: MemoryModalProps): Rea
                         className="btn-icon"
                         disabled={busy}
                         onClick={() => void handleDelete(item.id)}
-                        title="حذف"
+                        title={s.delete}
                       >
                         <Trash2 size={14} />
                       </button>
@@ -196,10 +192,10 @@ export function MemoryModal({ workspace, lang, onClose }: MemoryModalProps): Rea
 
         <div className="modal-foot">
           <span style={{ fontSize: 11, color: 'var(--muted)' }}>
-            الموديل يستطيع أيضاً استخدام أدوات memory_save / memory_list / memory_delete تلقائياً.
+            {s.memoryToolHint}
           </span>
           <button className="btn btn-sm" onClick={onClose}>
-            إغلاق
+            {s.close}
           </button>
         </div>
       </div>

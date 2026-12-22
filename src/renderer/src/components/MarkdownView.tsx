@@ -112,7 +112,15 @@ function CodeBlock({ lang, code }: { lang: string; code: string }): ReactElement
       <div className="code-head">
         <span className="code-lang">{lang || 'text'}</span>
         <button className="code-copy" type="button" onClick={handleCopy}>
-          {copied ? <><Check size={12} /> تم النسخ</> : <><Copy size={12} /> نسخ</>}
+          {copied ? (
+            <>
+              <Check size={12} /> {document.documentElement.lang === 'en' ? 'Copied' : 'اننسخ'}
+            </>
+          ) : (
+            <>
+              <Copy size={12} /> {document.documentElement.lang === 'en' ? 'Copy' : 'انسخ'}
+            </>
+          )}
         </button>
       </div>
       <pre className="code-pre">

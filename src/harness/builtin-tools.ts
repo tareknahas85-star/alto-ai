@@ -1,10 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process'
-import type { Dirent } from 'node:fs'
+import fsSync, { type Dirent } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { buildChildEnv } from './child-env'
 import { readVerifiedSpill, writeAtomicVerified } from './spill'
 import type { ToolRegistry } from './tools'
+
+const MAX_SHELL_OUTPUT_CHARS = 512 * 1024
+const SEARCH_DEADLINE_MS = 10_000
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'out', '.next', '.turbo', 'coverage'])
 const BINARY_EXTS = new Set([
@@ -21,25 +25,102 @@ const BLOCKED_PATTERNS: ReadonlyArray<{ pattern: RegExp; label: string }> = [
   { pattern: /\bclear-disk\b/i, label: 'clear-disk' },
   { pattern: /\bbcdedit\b/i, label: 'bcdedit' },
   { pattern: /\bvssadmin\b/i, label: 'vssadmin' },
-  { pattern: /\bshutdown\b/i, label: 'shutdown' },
+  { pattern: /(?:^|[;&|]\s*)(?:shutdown|reboot|halt|poweroff)\b/i, label: 'shutdown/reboot' },
   { pattern: /\bstop-computer\b/i, label: 'stop-computer' },
   { pattern: /\brestart-computer\b/i, label: 'restart-computer' },
   { pattern: /\bcipher\s+\/w\b/i, label: 'cipher /w' },
   { pattern: /\breg(\.exe)?\s+delete\b/i, label: 'reg delete' },
   { pattern: /\bwevtutil\s+cl\b/i, label: 'wevtutil cl' },
-  { pattern: /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/(\s|$)/i, label: 'rm -rf /' }
+  { pattern: /\brm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:\/|~|\$HOME|\$\{HOME\})(\s|$|\/)/i, label: 'rm -rf root/home' },
+  { pattern: /\bremove-item\b[^\n]*(?:-recurse\b[^\n]*-force\b|-force\b[^\n]*-recurse\b)[^\n]*(?:["']?[a-z]:[\\/]["']?(?:\s|$|\*)|["']?~[\\/]?["']?(?:\s|$)|\$env:userprofile\b)/i, label: 'Remove-Item -Recurse -Force root/home' }
 ]
+
+function isEscapingRelative(rel: string): boolean {
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)
+}
+
+function realpathNearestAncestor(targetPath: string): string {
+  let current = path.resolve(targetPath)
+  const suffix: string[] = []
+  while (true) {
+    if (fsSync.existsSync(current)) {
+      const real = fsSync.realpathSync(current)
+      return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return targetPath
+    suffix.push(path.basename(current))
+    current = parent
+  }
+}
 
 export function resolveSafePath(rawPath: string, cwd?: string): string {
   const base = cwd ? path.resolve(cwd) : process.cwd()
   const resolved = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(base, rawPath)
   if (cwd) {
     const rel = path.relative(base, resolved)
-    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    if (isEscapingRelative(rel)) {
       throw new Error(`Path "${rawPath}" escapes workspace directory "${base}".`)
+    }
+    const realBase = fsSync.existsSync(base) ? fsSync.realpathSync(base) : base
+    const realTarget = realpathNearestAncestor(resolved)
+    const realRel = path.relative(realBase, realTarget)
+    if (isEscapingRelative(realRel)) {
+      throw new Error(`Path "${rawPath}" resolves outside workspace directory via symlink/junction.`)
     }
   }
   return resolved
+}
+
+/**
+ * Splits a shell command on top-level unquoted `&&` so Windows PowerShell 5.1 can run chained commands safely.
+ */
+export function translateAndChainForPowerShell(command: string): string {
+  const segments: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (quote) {
+      current += ch
+      if (ch === '`' && quote === '"' && i + 1 < command.length) {
+        current += command[++i]
+      } else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      current += ch
+      continue
+    }
+    if (ch === '&' && command[i + 1] === '&') {
+      const part = current.trim()
+      if (part) segments.push(part)
+      current = ''
+      i++
+      continue
+    }
+    current += ch
+  }
+  const tail = current.trim()
+  if (tail) segments.push(tail)
+  if (segments.length <= 1) return command
+  let out = segments[0]
+  for (let i = 1; i < segments.length; i++) {
+    out = `${out}; if ($LASTEXITCODE -eq 0 -or ($null -eq $LASTEXITCODE -and $?)) { $global:LASTEXITCODE = 0; ${segments[i]} }`
+  }
+  return out
+}
+
+function assertSafeSearchRegex(pattern: string): void {
+  if (pattern.length > 200) {
+    throw new Error('Regex pattern is too long (max 200 characters).')
+  }
+  if (/\([^)]*[+*][^)]*\)\s*[+*{]/.test(pattern) || /[+*]\s*[+*{]/.test(pattern)) {
+    throw new Error('Regex pattern rejected due to nested/consecutive quantifiers (ReDoS protection).')
+  }
 }
 
 let cachedWinShell: string | null = null
@@ -284,13 +365,18 @@ export function registerCoreTools(registry: ToolRegistry): void {
       const root = resolveSafePath(typeof args.path === 'string' && args.path ? args.path : '.', ctx.cwd)
       const query = String(args.query)
       if (!query) throw new Error('query cannot be empty.')
-      const matcher = args.isRegex === true ? new RegExp(query, 'i') : null
+      let matcher: RegExp | null = null
+      if (args.isRegex === true) {
+        assertSafeSearchRegex(query)
+        matcher = new RegExp(query, 'i')
+      }
       const lowerQuery = query.toLowerCase()
       const maxMatches = Math.min(Math.max(typeof args.maxMatches === 'number' ? args.maxMatches : 50, 1), 200)
       const matches: string[] = []
+      const deadline = Date.now() + SEARCH_DEADLINE_MS
 
       const walk = async (dir: string): Promise<void> => {
-        if (ctx.signal.aborted || matches.length >= maxMatches) return
+        if (ctx.signal.aborted || matches.length >= maxMatches || Date.now() > deadline) return
         let entries: Dirent<string>[]
         try {
           entries = await fs.readdir(dir, { withFileTypes: true })
@@ -298,7 +384,7 @@ export function registerCoreTools(registry: ToolRegistry): void {
           return
         }
         for (const ent of entries) {
-          if (ctx.signal.aborted || matches.length >= maxMatches) return
+          if (ctx.signal.aborted || matches.length >= maxMatches || Date.now() > deadline) return
           if (ent.isDirectory()) {
             if (!IGNORED_DIRS.has(ent.name)) await walk(path.join(dir, ent.name))
             continue
@@ -360,8 +446,12 @@ export function registerCoreTools(registry: ToolRegistry): void {
       return new Promise<string>((resolve, reject) => {
         const isWin = process.platform === 'win32'
         const safeEnv = buildChildEnv()
+        const winShell = isWin ? resolveWindowsShell() : ''
+        const winCmd = isWin
+          ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${winShell.toLowerCase().includes('pwsh') ? command : translateAndChainForPowerShell(command)}`
+          : command
         const child = isWin
-          ? spawn(resolveWindowsShell(), ['-NoProfile', '-NonInteractive', '-Command', command], {
+          ? spawn(winShell, ['-NoProfile', '-NonInteractive', '-Command', winCmd], {
               cwd,
               env: safeEnv,
               windowsHide: true,
@@ -376,6 +466,10 @@ export function registerCoreTools(registry: ToolRegistry): void {
 
         let stdout = ''
         let stderr = ''
+        let stdoutTruncated = false
+        let stderrTruncated = false
+        const stdoutDec = new StringDecoder('utf8')
+        const stderrDec = new StringDecoder('utf8')
         let settled = false
         let aborted = false
         let timedOut = false
@@ -417,10 +511,24 @@ export function registerCoreTools(registry: ToolRegistry): void {
 
         ctx.signal.addEventListener('abort', onAbort, { once: true })
         child.stdout?.on('data', (chunk: Buffer) => {
-          stdout += chunk.toString('utf8')
+          if (stdoutTruncated) return
+          const text = stdoutDec.write(chunk)
+          if (stdout.length + text.length > MAX_SHELL_OUTPUT_CHARS) {
+            stdout += text.slice(0, MAX_SHELL_OUTPUT_CHARS - stdout.length) + '\n[... output truncated ...]'
+            stdoutTruncated = true
+          } else {
+            stdout += text
+          }
         })
         child.stderr?.on('data', (chunk: Buffer) => {
-          stderr += chunk.toString('utf8')
+          if (stderrTruncated) return
+          const text = stderrDec.write(chunk)
+          if (stderr.length + text.length > MAX_SHELL_OUTPUT_CHARS) {
+            stderr += text.slice(0, MAX_SHELL_OUTPUT_CHARS - stderr.length) + '\n[... output truncated ...]'
+            stderrTruncated = true
+          } else {
+            stderr += text
+          }
         })
         child.on('error', (err) => {
           if (settled) return
@@ -432,6 +540,8 @@ export function registerCoreTools(registry: ToolRegistry): void {
           if (settled || aborted || timedOut) return
           cleanup()
           settled = true
+          if (!stdoutTruncated) stdout += stdoutDec.end()
+          if (!stderrTruncated) stderr += stderrDec.end()
           const parts = [`exitCode: ${String(code ?? -1)}`]
           if (stdout.trim()) parts.push(`stdout:\n${stdout.trimEnd()}`)
           if (stderr.trim()) parts.push(`stderr:\n${stderr.trimEnd()}`)

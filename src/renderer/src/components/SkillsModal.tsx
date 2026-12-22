@@ -78,11 +78,11 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
       setExtTotal(res.total)
       setExtItems(res.items)
     } catch {
-      setNote('تعذّر فحص مجلدات السكيلز على جهازك.')
+      setNote(s.skillScanFail)
     } finally {
       setExtLoading(false)
     }
-  }, [])
+  }, [s.skillScanFail])
 
   useEffect(() => {
     void reloadLocal()
@@ -127,13 +127,14 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
     setPreview(null)
   }
 
-  const handleDelete = async (s: SkillSummary): Promise<void> => {
-    setBusyId(s.id)
+  const handleDelete = async (sk: SkillSummary): Promise<void> => {
+    if (!window.confirm(s.confirmDeleteSkill)) return
+    setBusyId(sk.id)
     try {
-      const res = await harnessClient.deleteSkill(s.slug, workspace ?? undefined)
+      const res = await harnessClient.deleteSkill(sk.slug, workspace ?? undefined)
       syncSkills(res.skills)
-      if (preview?.id === s.id) setPreview(null)
-      setNote(`تم حذف السكيل "${s.name}".`)
+      if (preview?.id === sk.id) setPreview(null)
+      setNote(s.skillDeleted(sk.name))
     } finally {
       setBusyId(null)
     }
@@ -149,9 +150,9 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
       setDraftName(draft.name)
       setDraftDesc(draft.description)
       setDraftBody(draft.body)
-      setNote('تم توليد المسودة بالذكاء الاصطناعي — راجعها ثم اضغط حفظ.')
+      setNote(s.skillGeneratedOk)
     } catch (err) {
-      setNote('فشل التوليد: ' + (err instanceof Error ? err.message : String(err)))
+      setNote(s.skillGenerateFail(err instanceof Error ? err.message : String(err)))
     } finally {
       setGenerating(false)
     }
@@ -176,9 +177,9 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
       setDraftDesc('')
       setDraftBody('')
       setAiIdea('')
-      setNote(`تم حفظ وتفعيل السكيل "${res.skill.name}" (استدعه مباشرة بـ /${res.skill.slug}).`)
+      setNote(s.skillSavedOk(res.skill.name, res.skill.slug))
     } catch (err) {
-      setNote('فشل الحفظ: ' + (err instanceof Error ? err.message : String(err)))
+      setNote(s.skillSaveFail(err instanceof Error ? err.message : String(err)))
     } finally {
       setSaving(false)
     }
@@ -192,12 +193,12 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
       const res = await harnessClient.importSkillsFromFolder(dir, true, workspace ?? undefined)
       syncSkills(res.skills)
       if (res.imported.length > 0) {
-        setNote(`تم استيراد وتفعيل ${res.imported.length} سكيل${res.skipped > 0 ? ` (تُخطي ${res.skipped})` : ''}.`)
+        setNote(s.skillImportedCount(res.imported.length, res.skipped))
       } else {
-        setNote('لم يتم العثور على ملف SKILL.md داخل المجلد المختار.')
+        setNote(s.skillNoSkillMd)
       }
     } catch (err) {
-      setNote('فشل الاستيراد: ' + (err instanceof Error ? err.message : String(err)))
+      setNote(s.skillImportFail(err instanceof Error ? err.message : String(err)))
     }
   }
 
@@ -216,9 +217,9 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
         cwd: workspace ?? undefined
       })
       syncSkills(res.skills)
-      setNote(`تم رفع وتفعيل السكيل "${res.skill.name}" (/${res.skill.slug}).`)
+      setNote(s.skillUploadedOk(res.skill.name, res.skill.slug))
     } catch (err) {
-      setNote('فشل رفع الملف: ' + (err instanceof Error ? err.message : String(err)))
+      setNote(s.skillUploadFail(err instanceof Error ? err.message : String(err)))
     }
   }
 
@@ -230,9 +231,9 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
       setExtItems((prev) =>
         prev.map((x) => (x.slug === item.slug ? { ...x, alreadyImported: true } : x))
       )
-      setNote(`تم استيراد وتفعيل "${item.name}" (/${item.slug}).`)
+      setNote(s.skillImportedExtOk(item.name, item.slug))
     } catch (err) {
-      setNote('فشل الاستيراد: ' + (err instanceof Error ? err.message : String(err)))
+      setNote(s.skillImportFail(err instanceof Error ? err.message : String(err)))
     } finally {
       setBusyId(null)
     }
@@ -244,38 +245,34 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
     setGhImporting(true)
     setNote('')
     try {
-      const res = await harnessClient.importSkillsFromGitHub(url, true, workspace ?? undefined)
+      const res = await harnessClient.importSkillsFromGitHub(url, false, workspace ?? undefined)
       syncSkills(res.skills)
       setGhUrl('')
-      setNote(
-        lang === 'en'
-          ? `Imported & enabled ${res.imported.length} skill(s) from ${res.repo} (${res.branch})${res.skipped > 0 ? `, skipped ${res.skipped}` : ''}.`
-          : `تم تحميل وتفعيل ${res.imported.length} سكيل من ${res.repo} (${res.branch})${res.skipped > 0 ? ` — تُخطي ${res.skipped}` : ''}.`
-      )
+      setNote(s.skillGithubOk(res.imported.length, res.repo, res.branch, res.skipped, true))
       setTab('local')
     } catch (err) {
-      setNote((lang === 'en' ? 'GitHub import failed: ' : 'فشل التحميل من GitHub: ') + (err instanceof Error ? err.message : String(err)))
+      setNote(s.skillGithubFail(err instanceof Error ? err.message : String(err)))
     } finally {
       setGhImporting(false)
     }
   }
 
-  const renderSkillCard = (s: SkillSummary): ReactElement => (
-    <div key={s.id} className={`skill-card ${s.enabled ? 'skill-enabled' : ''}`}>
+  const renderSkillCard = (sk: SkillSummary): ReactElement => (
+    <div key={sk.id} className={`skill-card ${sk.enabled ? 'skill-enabled' : ''}`}>
       <div className="skill-head">
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 13.5 }}>{s.name}</strong>
+            <strong style={{ fontSize: 13.5 }}>{sk.name}</strong>
             <span className="mcp-tool-chip" dir="ltr">
-              /{s.slug}
+              /{sk.slug}
             </span>
-            <span className={`connector-badge ${s.scope === 'project' ? 'badge-in-chat' : s.scope === 'user' ? 'badge-ready' : 'badge-idle'}`}>
-              {s.sourceLabel}
+            <span className={`connector-badge ${sk.scope === 'project' ? 'badge-in-chat' : sk.scope === 'user' ? 'badge-ready' : 'badge-idle'}`}>
+              {sk.sourceLabel}
             </span>
-            {s.hasReferences && <span className="connector-badge badge-runtime-ok">references/</span>}
+            {sk.hasReferences && <span className="connector-badge badge-runtime-ok">references/</span>}
           </div>
           <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3, lineHeight: 1.45 }}>
-            {s.description}
+            {sk.description}
           </div>
         </div>
 
@@ -283,36 +280,36 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
           <label className="orch-check" style={{ fontSize: 11.5 }}>
             <input
               type="checkbox"
-              checked={s.enabled}
-              disabled={busyId === s.id}
-              onChange={() => void handleToggle(s)}
+              checked={sk.enabled}
+              disabled={busyId === sk.id}
+              onChange={() => void handleToggle(sk)}
             />
-            {s.enabled ? 'مفعّل' : 'موقوف'}
+            {sk.enabled ? s.enabled : s.disabled}
           </label>
           <button
             type="button"
             className="btn-icon"
-            onClick={() => void handlePreview(s)}
-            title="معاينة التعليمات"
+            onClick={() => void handlePreview(sk)}
+            title={s.skillPreviewTitle}
           >
             <Eye size={14} />
           </button>
-          {s.scope === 'user' && (
+          {sk.scope === 'user' && (
             <>
               <button
                 type="button"
                 className="btn btn-sm"
                 style={{ padding: '2px 7px', fontSize: 11 }}
-                onClick={() => void handleEditUserSkill(s)}
+                onClick={() => void handleEditUserSkill(sk)}
               >
-                تعديل
+                {s.edit}
               </button>
               <button
                 type="button"
                 className="btn-icon"
-                disabled={busyId === s.id}
-                onClick={() => void handleDelete(s)}
-                title="حذف السكيل"
+                disabled={busyId === sk.id}
+                onClick={() => void handleDelete(sk)}
+                title={s.skillDeleteTitle}
               >
                 <Trash2 size={14} />
               </button>
@@ -321,7 +318,7 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
         </div>
       </div>
 
-      {preview?.id === s.id && (
+      {preview?.id === sk.id && (
         <div className="skill-preview-wrap">
           {preview.referenceFiles.length > 0 && (
             <div style={{ fontSize: 11, color: 'var(--teal)', marginBottom: 4 }} dir="ltr">
@@ -373,31 +370,29 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
               className={`tab-btn ${tab === 'local' ? 'active' : ''}`}
               onClick={() => setTab('local')}
             >
-              <Sparkles size={13} style={{ display: 'inline', verticalAlign: '-2px', marginLeft: 5 }} />
-              سكيلزك والمشروع ({localSkills.length})
+              <Sparkles size={13} style={{ display: 'inline', verticalAlign: '-2px', marginInlineEnd: 5 }} />
+              {s.skillsTabLocal} ({localSkills.length})
             </button>
             <button
               type="button"
               className={`tab-btn ${tab === 'starter' ? 'active' : ''}`}
               onClick={() => setTab('starter')}
             >
-              <Rocket size={13} style={{ display: 'inline', verticalAlign: '-2px', marginLeft: 5 }} />
-              باقة البداية ({starterSkills.length})
+              <Rocket size={13} style={{ display: 'inline', verticalAlign: '-2px', marginInlineEnd: 5 }} />
+              {s.skillsTabStarter} ({starterSkills.length})
             </button>
             <button
               type="button"
               className={`tab-btn ${tab === 'external' ? 'active' : ''}`}
               onClick={() => setTab('external')}
             >
-              <Download size={13} style={{ display: 'inline', verticalAlign: '-2px', marginLeft: 5 }} />
-              استيراد من جهازك{extTotal > 0 ? ` (${extTotal})` : ''}
+              <Download size={13} style={{ display: 'inline', verticalAlign: '-2px', marginInlineEnd: 5 }} />
+              {s.skillsTabExternal}{extTotal > 0 ? ` (${extTotal})` : ''}
             </button>
           </div>
 
           <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.55 }}>
-            <strong>تحميل كسول (Progressive Disclosure):</strong> يُرسل للنموذج فهرس سطر واحد فقط للسكيلز المفعّلة، ولا يقرأ نص{' '}
-            <code>SKILL.md</code> الكامل عبر أداة <code>skill_read</code> إلا عند الحاجة — أو فوراً عند كتابة{' '}
-            <code>/اسم-السكيل</code> في الدردشة.
+            {s.skillsLazyNote}
           </div>
 
           {tab === 'local' && (
@@ -415,15 +410,15 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
                   }}
                 >
                   <Plus size={13} />
-                  سكيل جديد
+                  {s.skillNewBtn}
                 </button>
                 <button type="button" className="btn btn-sm" onClick={() => void handleImportFolder()}>
                   <FolderOpen size={13} />
-                  استيراد مجلد
+                  {s.skillImportFolderBtn}
                 </button>
                 <button type="button" className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
                   <FileUp size={13} />
-                  رفع ملف SKILL.md
+                  {s.skillUploadBtn}
                 </button>
                 <input
                   ref={fileInputRef}
@@ -440,7 +435,7 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
                     <input
                       value={aiIdea}
                       onChange={(e) => setAiIdea(e.target.value)}
-                      placeholder="اكتب فكرة السكيل بالعربي أو الإنجليزي ليولّده الذكاء الاصطناعي تلقائياً..."
+                      placeholder={s.skillAiIdeaPlaceholder}
                       style={{ flex: 1 }}
                     />
                     <button
@@ -450,16 +445,16 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
                       onClick={() => void handleGenerate()}
                     >
                       <Wand2 size={13} />
-                      {generating ? 'جاري التوليد...' : 'توليد ذكي'}
+                      {generating ? s.skillGeneratingBtn : s.skillGenerateBtn}
                     </button>
                   </div>
                   <div className="field-grid">
                     <div className="field">
-                      <label>الاسم</label>
-                      <input value={draftName} onChange={(e) => setDraftName(e.target.value)} placeholder="مثال: كاتب تقارير المبيعات" />
+                      <label>{s.skillNameLabel}</label>
+                      <input value={draftName} onChange={(e) => setDraftName(e.target.value)} placeholder={s.skillNamePlaceholder} />
                     </div>
                     <div className="field">
-                      <label>المعرّف (Slash slug)</label>
+                      <label>{s.skillSlugLabel}</label>
                       <input
                         className="ltr"
                         value={draftSlug}
@@ -468,15 +463,15 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
                       />
                     </div>
                     <div className="field" style={{ gridColumn: '1 / -1' }}>
-                      <label>متى يُستخدم؟ (Description — سطر يظهر في الفهرس للنموذج)</label>
+                      <label>{s.skillDescLabel}</label>
                       <input
                         value={draftDesc}
                         onChange={(e) => setDraftDesc(e.target.value)}
-                        placeholder="استخدمه عند طلب إعداد أو تلخيص تقارير المبيعات..."
+                        placeholder={s.skillDescPlaceholder}
                       />
                     </div>
                     <div className="field" style={{ gridColumn: '1 / -1' }}>
-                      <label>تعليمات السكيل (Markdown Body)</label>
+                      <label>{s.skillBodyLabel}</label>
                       <textarea
                         rows={7}
                         value={draftBody}
@@ -487,7 +482,7 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                     <button type="button" className="btn btn-sm" onClick={() => setEditorOpen(false)}>
-                      إلغاء
+                      {s.cancel}
                     </button>
                     <button
                       type="button"
@@ -495,7 +490,7 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
                       disabled={saving || !draftName.trim() || !draftBody.trim()}
                       onClick={() => void handleSaveDraft()}
                     >
-                      {saving ? 'جاري الحفظ...' : 'حفظ وتفعيل'}
+                      {saving ? s.saving : s.skillSaveEnableBtn}
                     </button>
                   </div>
                 </div>
@@ -503,7 +498,7 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
 
               {localSkills.length === 0 ? (
                 <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
-                  لا توجد سكيلز خاصة بعد — أنشئ سكيل جديد، أو ارفع <code>SKILL.md</code>، أو استورد من جهازك أو باقة البداية.
+                  {s.skillsLocalEmpty}
                 </div>
               ) : (
                 localSkills.map(renderSkillCard)
@@ -520,16 +515,16 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
                 <input
                   value={extQuery}
                   onChange={(e) => setExtQuery(e.target.value)}
-                  placeholder="ابحث داخل سكيلز Claude وGemini وAgents على جهازك..."
+                  placeholder={s.skillsExternalSearch}
                 />
               </div>
               {extLoading ? (
                 <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
-                  جاري فحص ~/.claude/skills و ~/.gemini/skills و ~/.agents/skills...
+                  {s.skillsExternalScanning}
                 </div>
               ) : extItems.length === 0 ? (
                 <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
-                  لا توجد نتائج مطابقة.
+                  {s.skillsExternalEmpty}
                 </div>
               ) : (
                 extItems.map((item) => (
@@ -556,7 +551,7 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
                         onClick={() => void handleImportExternal(item)}
                       >
                         <Download size={12} />
-                        {item.alreadyImported ? 'مستورد ✓' : busyId === item.sourcePath ? 'جاري...' : 'استيراد وتفعيل'}
+                        {item.alreadyImported ? s.skillsImportedBtn : busyId === item.sourcePath ? s.skillWorkingBtn : s.skillsImportEnableBtn}
                       </button>
                     </div>
                   </div>
@@ -569,7 +564,7 @@ export function SkillsModal({ workspace, lang, initialSkills, onUpdated, onClose
         <div className="modal-foot">
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>{note}</span>
           <button className="btn" onClick={onClose}>
-            إغلاق
+            {s.close}
           </button>
         </div>
       </div>

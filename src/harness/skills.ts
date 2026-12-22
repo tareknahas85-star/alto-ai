@@ -1,9 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { writeAtomicText } from './atomic-write'
 import { resolveSafePath } from './builtin-tools'
 import type { ToolRegistry } from './tools'
+import { APP_VERSION } from './version'
 
 export type SkillScope = 'user' | 'project' | 'builtin'
 
@@ -179,7 +181,9 @@ export function sanitizeSkillSlug(raw: string): string {
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64)
-  return cleaned || `skill-${randomUUID().slice(0, 8)}`
+  if (cleaned.length >= 2) return cleaned
+  const hash = createHash('sha256').update(raw.trim().toLowerCase()).digest('hex').slice(0, 8)
+  return `skill-${hash}`
 }
 
 function stripOuterQuotes(value: string): string {
@@ -446,21 +450,7 @@ export function formatSkillMarkdown(input: {
 }
 
 function writeAtomicFile(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`
-  const fd = fs.openSync(tmp, 'w', 0o600)
-  try {
-    fs.writeSync(fd, content, 0, 'utf8')
-    fs.fsyncSync(fd)
-  } finally {
-    fs.closeSync(fd)
-  }
-  try {
-    fs.renameSync(tmp, filePath)
-  } catch (err) {
-    fs.rmSync(tmp, { force: true })
-    throw err
-  }
+  writeAtomicText(filePath, content)
 }
 
 function listRefFiles(skillDir: string, maxFiles: number = 20): string[] {
@@ -901,18 +891,19 @@ export class SkillStore {
   async importFromGitHub(
     rawUrl: string,
     opts: { enable?: boolean; fetchImpl?: typeof fetch } = {}
-  ): Promise<{ imported: SkillSummary[]; skipped: number; repo: string; branch: string }> {
+  ): Promise<{ imported: SkillSummary[]; skipped: number; repo: string; branch: string; reviewRequired: boolean }> {
     const parsed = parseGitHubSkillUrl(rawUrl)
     const doFetch = opts.fetchImpl ?? fetch
-    const enable = opts.enable !== false
+    // Default GitHub imports to disabled until the user reviews them (#39)
+    const enable = opts.enable === true
     const repoLabel = `${parsed.owner}/${parsed.repo}`
     const ghHeaders: Record<string, string> = {
       accept: 'application/vnd.github+json',
-      'user-agent': 'AltoClean/1.3.0'
+      'user-agent': `AltoClean/${APP_VERSION}`
     }
     const rawHeaders: Record<string, string> = {
       accept: 'text/plain',
-      'user-agent': 'AltoClean/1.3.0'
+      'user-agent': `AltoClean/${APP_VERSION}`
     }
 
     const fetchText = async (url: string): Promise<string> => {
@@ -941,7 +932,7 @@ export class SkillStore {
         enable
       })
       imported.push(saved)
-      return { imported, skipped, repo: repoLabel, branch }
+      return { imported, skipped, repo: repoLabel, branch, reviewRequired: !enable }
     }
 
     // Repo or subfolder: discover SKILL.md files via GitHub Trees API
@@ -1033,7 +1024,7 @@ export class SkillStore {
       }
     }
 
-    return { imported, skipped, repo: repoLabel, branch }
+    return { imported, skipped, repo: repoLabel, branch, reviewRequired: !enable }
   }
 
   extractExplicitSkillSlugs(userText: string, cwd?: string): string[] {

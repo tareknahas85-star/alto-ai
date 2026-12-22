@@ -1,5 +1,6 @@
 import { Brain, Check, ChevronDown, ChevronLeft, RefreshCw, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { getUiStrings, type UiLang } from '../lib/i18n'
 import type { EffortLevel, ModelCatalogGroup, ModelTarget, PublicProviderProfile, RoutingMode } from '../types'
 
 interface ModelPickerProps {
@@ -9,6 +10,7 @@ interface ModelPickerProps {
   routingMode: RoutingMode
   orchestratorTarget: ModelTarget | null
   effort: EffortLevel
+  lang: UiLang
   disabled?: boolean
   poolRefreshing?: boolean
   onSelectManualModel: (target: ModelTarget) => void
@@ -35,6 +37,7 @@ export function ModelPicker({
   routingMode,
   orchestratorTarget,
   effort,
+  lang,
   disabled,
   poolRefreshing,
   onSelectManualModel,
@@ -43,6 +46,7 @@ export function ModelPicker({
   onRefreshCatalog,
   onOpenSettings
 }: ModelPickerProps): ReactElement {
+  const s = getUiStrings(lang)
   const [open, setOpen] = useState(false)
   const [orchSubOpen, setOrchSubOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -112,12 +116,12 @@ export function ModelPicker({
 
   const triggerText =
     totalModels === 0
-      ? 'لا يوجد مزوّد'
+      ? s.noProviderShort
       : isOrchMode
-        ? `Orchestrator · ${orchestratorTarget ? shortId(orchestratorTarget.modelId) : 'تلقائي'}`
+        ? `Orchestrator · ${orchestratorTarget ? shortId(orchestratorTarget.modelId) : s.autoShort}`
         : activeManual
           ? shortId(activeManual.modelId)
-          : 'اختيار موديل'
+          : s.chooseModel
 
   return (
     <div className="model-picker-wrap" ref={wrapRef}>
@@ -133,7 +137,7 @@ export function ModelPicker({
           setOpen((v) => !v)
           setOrchSubOpen(false)
         }}
-        title="اختيار الموديل والأوركستريتور ومستوى التفكير"
+        title={s.pickerTriggerTitle}
       >
         {routingMode === 'plan_execute' ? (
           <Brain size={13} style={{ color: 'var(--teal)', flexShrink: 0 }} />
@@ -152,14 +156,14 @@ export function ModelPicker({
       {open && totalModels > 0 && (
         <div className="model-picker-menu">
           <div className="model-picker-head">
-            <span>Models ({totalModels})</span>
+            <span>{s.modelsCount(totalModels)}</span>
             <button
               type="button"
               className="btn-icon"
               style={{ padding: 2 }}
               disabled={poolRefreshing}
               onClick={onRefreshCatalog}
-              title="تحديث قائمة النماذج المجانية والمتاحة من جميع المنصات"
+              title={s.refreshModelsTitle}
             >
               <RefreshCw size={12} />
             </button>
@@ -170,7 +174,7 @@ export function ModelPicker({
               className="model-picker-search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="بحث في النماذج..."
+              placeholder={s.searchModels}
             />
           )}
 
@@ -181,11 +185,11 @@ export function ModelPicker({
                   <span>{group.providerLabel}</span>
                   <span>
                     {group.isCli
-                      ? 'حساب شخصي'
+                      ? s.personalAccountBadge
                       : group.preset === 'gemini'
-                        ? 'مفتاح API'
+                        ? s.apiKeyBadge
                         : group.freeOnly
-                          ? 'مجاني فقط'
+                          ? s.freeOnlyBadge
                           : `${group.models.length}`}
                   </span>
                 </div>
@@ -209,7 +213,7 @@ export function ModelPicker({
                     >
                       <span className="model-picker-row-main">
                         <bdi dir="ltr">{shortId(label)}</bdi>
-                        {group.isCli && <span className="badge-cli">حساب</span>}
+                        {group.isCli && <span className="badge-cli">{s.accountBadge}</span>}
                         {group.preset === 'gemini' && !group.isCli && (
                           <span className="badge-cli" style={{ color: 'var(--teal)' }}>API</span>
                         )}
@@ -242,7 +246,7 @@ export function ModelPicker({
               </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                 <span style={{ fontSize: 10.5, color: 'var(--muted)', maxWidth: 100, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {orchestratorTarget ? shortId(orchestratorTarget.modelId) : 'تلقائي'}
+                  {orchestratorTarget ? shortId(orchestratorTarget.modelId) : s.autoShort}
                 </span>
                 {isOrchMode && <Check size={13} style={{ color: 'var(--primary)' }} />}
                 <ChevronLeft size={13} style={{ color: 'var(--muted)' }} />
@@ -252,7 +256,7 @@ export function ModelPicker({
             {orchSubOpen && (
               <div className="model-picker-submenu">
                 <div className="model-picker-head">
-                  <span>اختر موديل الأوركستريتور / المخطط</span>
+                  <span>{s.chooseOrchModel}</span>
                 </div>
                 <div className="model-picker-list" style={{ maxHeight: 240 }}>
                   <button
@@ -264,7 +268,7 @@ export function ModelPicker({
                       setOrchSubOpen(false)
                     }}
                   >
-                    <span className="model-picker-row-main">⚡ تلقائي ذكي (أفضل موديل)</span>
+                    <span className="model-picker-row-main">{s.autoSmartBest}</span>
                     {isOrchMode && !orchestratorTarget && <Check size={13} style={{ color: 'var(--primary)' }} />}
                   </button>
                   {effectiveGroups.map((group) => (
@@ -317,7 +321,7 @@ export function ModelPicker({
                     checked={routingMode === 'plan_execute'}
                     onChange={(e) => onSelectOrchestrator(orchestratorTarget, e.target.checked)}
                   />
-                  <span>🧠 خطة ← تنفيذ (Plan → Execute)</span>
+                  <span>{s.planExecute}</span>
                 </label>
               </div>
             )}
@@ -326,7 +330,7 @@ export function ModelPicker({
           <div className="model-picker-divider" />
 
           <div className="effort-row">
-            <span>الجهد (Effort)</span>
+            <span>{s.effort}</span>
             <div className="effort-pills">
               {(['low', 'medium', 'high'] as EffortLevel[]).map((lvl) => (
                 <button

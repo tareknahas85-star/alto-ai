@@ -2,6 +2,7 @@ import OpenAI from 'openai'
 import { CliProviderAdapter, detectCliStatuses, type CliEngineKind } from './cli-providers'
 import type { LoopMessage, LoopToolCall } from './compaction'
 import { HarnessError, classifyError, type LlmErrorCode } from './errors'
+import { checkNetworkOnline } from './net-health'
 import { sleepAbortable, withRetry, type RetryPolicy } from './retry'
 import type { ToolDefinition } from './tools'
 
@@ -127,6 +128,14 @@ export interface ProviderCapabilities {
 
 export type EffortLevel = 'low' | 'medium' | 'high'
 
+export interface CliToolStreamEvent {
+  phase: 'start' | 'end'
+  callId: string
+  name: string
+  summary?: string
+  isError?: boolean
+}
+
 export interface LlmCompletionRequest {
   model: string
   messages: LoopMessage[]
@@ -137,6 +146,7 @@ export interface LlmCompletionRequest {
   effort?: EffortLevel
   permissionMode?: 'smart' | 'strict' | 'auto'
   onDelta?: (delta: string) => void
+  onCliToolEvent?: (ev: CliToolStreamEvent) => void
 }
 
 export interface LlmCompletionResponse {
@@ -165,6 +175,11 @@ function isGeminiEndpoint(baseURL?: string, model?: string): boolean {
 
 function isStrictOpenAIOrAnthropic(baseURL?: string): boolean {
   return !baseURL || /api\.openai\.com|api\.anthropic\.com/i.test(baseURL)
+}
+
+function isReasoningOrGpt5Model(model: string): boolean {
+  const clean = model.trim().replace(/^[^/]+\//, '').toLowerCase()
+  return /^(?:o1|o3|o4|gpt-5)(?:[-.]|$)/.test(clean)
 }
 
 function isDeepSeekEndpoint(baseURL?: string, model?: string): boolean {
@@ -449,17 +464,27 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
         : undefined
 
     try {
+      const useMaxCompletion = isReasoningOrGpt5Model(req.model)
+      const tokenParam =
+        req.maxTokens !== undefined
+          ? useMaxCompletion
+            ? { max_completion_tokens: req.maxTokens }
+            : { max_tokens: req.maxTokens }
+          : {}
+      const tempParam =
+        !useMaxCompletion && req.temperature !== undefined ? { temperature: req.temperature } : {}
+
       if (this.capabilities.streaming) {
         const stream = await this.client.chat.completions.create(
           {
             model: req.model,
             messages,
             ...(tools ? { tools } : {}),
-            ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-            ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
+            ...tempParam,
+            ...tokenParam,
             stream: true,
             stream_options: { include_usage: true }
-          },
+          } as OpenAI.Chat.ChatCompletionCreateParamsStreaming,
           { signal }
         )
 
@@ -530,9 +555,9 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
           model: req.model,
           messages,
           ...(tools ? { tools } : {}),
-          ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-          ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {})
-        },
+          ...tempParam,
+          ...tokenParam
+        } as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming,
         { signal }
       )
       const choice = completion.choices?.[0]
@@ -770,6 +795,17 @@ export class ProviderRouter {
             cause: err
           })
         }
+        // Distinguish user offline network from individual provider outage (ن7)
+        if (classified.code === 'TRANSPORT') {
+          const online = await checkNetworkOnline()
+          if (!online) {
+            throw new HarnessError('TRANSPORT', 'لا يوجد اتصال بالإنترنت حالياً — لم يتم تعطيل النماذج.', {
+              retryable: false,
+              provider: candidate.providerId,
+              cause: err
+            })
+          }
+        }
         this.recordFailure(key, classified)
         lastError = classified
         reasons.push(`${key}: [${classified.code}] ${classified.message.slice(0, 180)}`)
@@ -836,6 +872,17 @@ export class ProviderRouter {
             provider: candidate.providerId,
             cause: err
           })
+        }
+        // Distinguish user offline network from individual provider outage (ن7)
+        if (classified.code === 'TRANSPORT') {
+          const online = await checkNetworkOnline()
+          if (!online) {
+            throw new HarnessError('TRANSPORT', 'لا يوجد اتصال بالإنترنت حالياً — لم يتم تعطيل النماذج.', {
+              retryable: false,
+              provider: candidate.providerId,
+              cause: err
+            })
+          }
         }
         this.recordFailure(key, classified)
         lastError = classified

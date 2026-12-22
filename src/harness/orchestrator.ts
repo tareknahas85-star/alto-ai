@@ -34,7 +34,10 @@ const PLANNING_RE =
   /خطة|خطط|صمم|معمارية|قارن|راجع|حلل بعمق|استراتيجية|architecture|design doc|roadmap|audit|refactor plan|compare/i
 
 const CODING_RE =
-  /ابني|أنشئ|انشئ|عدّل|عدل|صلح|أصلح|اختبر|شغّل|شغل|ملف|مجلد|كود|سيرفر|برمج|مشروع|نقطة|خطأ|ابحث في الانترنت|ابحث بالنت|ابحث على النت|آخر أخبار|\b(build|create|fix|edit|test|run|npm|node|git|debug|bug|error|script|function|server|api|component|refactor|install|write|read|shell|search the web|web search)\b|https?:\/\//i
+  /ابني|ابنيلي|ابنيها|ساوي|ساويلي|سويلي|اعمل|اعملي|طلعلي|جهزلي|صمملي|برمجلي|عدّل|عدل|صلح|صلحلي|أصلح|ضبط|ضبطلي|أنشئ|انشئ|اختبر|شغّل|شغل|ملف|مجلد|كود|سيرفر|برمج|مشروع|نقطة|خطأ|ابحث في الانترنت|ابحث بالنت|ابحث على النت|آخر أخبار|(?:بدي|اعطيني|عطيني)\s+(?:موقع|صفحة|تطبيق|برنامج|لعبة|بوت|سكربت|أداة|اداة|داشبورد|تقرير|ملف|كود)|\b(build|create|fix|edit|test|run|npm|node|git|debug|bug|error|script|function|server|api|component|refactor|install|write|read|shell|search the web|web search)\b|https?:\/\//i
+
+const CONTINUATION_RE =
+  /^(?:اي|إي|ايه|آه|تمام|اوك|أوكي|يلا|بلش|نفذ|نفّذ|كمل|كمّل|تابع|استمر|موافق|go ahead|continue|proceed|yes|ok|do it|start)(?:\s+(?:بلش|نفذ|نفّذ|كمل|كمّل|من وين وقفت|شغّل|شغل))?[.!؟]*$/i
 
 const CODE_EXT_RE = /\.(ts|tsx|js|mjs|cjs|py|json|html|css|yml|yaml|sql|sh|ps1)\b/i
 
@@ -55,6 +58,22 @@ export function classifyTask(userText: string, hasAttachments: boolean = false):
   return { intent: 'fast', labelAr: 'سريع / دردشة', reason: 'سؤال مباشر أو محادثة سريعة' }
 }
 
+export function classifyTaskWithContext(
+  userText: string,
+  hasAttachments: boolean = false,
+  previousIntent?: TaskIntentKind
+): TaskClassification {
+  const text = userText.trim()
+  if (previousIntent && CONTINUATION_RE.test(text)) {
+    return {
+      intent: previousIntent,
+      labelAr: intentLabelAr(previousIntent),
+      reason: 'متابعة المهمة السابقة'
+    }
+  }
+  return classifyTask(text, hasAttachments)
+}
+
 export const BAD_MODEL_RE =
   /gemini-2\.5-flash-lite|gemma-3-(1|4|12)b|computer-use|transcribe|imagen|veo|aqa|bison|gecko|learnlm|deep-research|native-audio|live-preview|robotics|-exp\b|experimental|embed|guard|rerank|whisper|tts|diffusion/i
 
@@ -65,6 +84,8 @@ const PLANNING_STRONG_RE =
   /opus|sonnet|pro|max|ultra|reasoner|\br1\b|thinking|480b|550b|120b|kimi-k3|qwen-?3\.8-max|gpt-5|\bo3\b/i
 
 const FAST_STRONG_RE = /flash-lite|flash|mini|haiku|35b|8b|fast|lightning|openrouter\/free/i
+
+const SMALL_MODEL_RE = /(?:^|[-_/])(?:lite|mini|3b|4b)(?=$|[-_/])/i
 
 export function scoreModelForIntent(
   modelId: string,
@@ -82,12 +103,12 @@ export function scoreModelForIntent(
   if (intent === 'coding') {
     if (CODING_STRONG_RE.test(id)) score += 45
     if (/-coder|coder-/i.test(id)) score += 10
-    if (/lite|mini|3b|4b/i.test(id)) score -= 10
+    if (SMALL_MODEL_RE.test(id)) score -= 10
     if (preset === 'cli_claude' || preset === 'cli_codex') score += 35
     if (preset === 'cli_gemini') score += 20
   } else if (intent === 'planning') {
     if (PLANNING_STRONG_RE.test(id)) score += 50
-    if (/lite|mini|3b|4b/i.test(id)) score -= 12
+    if (SMALL_MODEL_RE.test(id)) score -= 12
     if (preset === 'cli_claude' || preset === 'cli_codex') score += 40
     if (preset === 'cli_gemini') score += 25
   } else {
@@ -211,6 +232,7 @@ export async function resolveOrchestratedRoute(opts: {
   poolCache: ModelPoolCache
   router: ProviderRouter
   intentOverride?: TaskIntentKind
+  previousIntent?: TaskIntentKind
   now?: () => number
 }): Promise<RoutingDecision> {
   const usable = opts.profiles.filter(isUsableProfile)
@@ -308,7 +330,7 @@ export async function resolveOrchestratedRoute(opts: {
         labelAr: intentLabelAr(opts.intentOverride),
         reason: opts.intentOverride === 'planning' ? 'مرحلة التخطيط' : 'مرحلة التنفيذ'
       }
-    : classifyTask(opts.userText, Boolean(opts.hasAttachments))
+    : classifyTaskWithContext(opts.userText, Boolean(opts.hasAttachments), opts.previousIntent)
 
   const intent = classification.intent
   interface RankedCandidate {
@@ -338,8 +360,9 @@ export async function resolveOrchestratedRoute(opts: {
     return bonus
   }
 
-  // Exclude CLI profiles from automatic routing unless explicitly chosen by the user.
-  const autoProfiles = usable.filter((p) => !p.preset.startsWith('cli_') || p.id === opts.orchestratorProviderId)
+  // Exclude CLI profiles from automatic routing unless explicitly chosen — or when no API profiles exist (#33).
+  const nonCliOrSelected = usable.filter((p) => !p.preset.startsWith('cli_') || p.id === opts.orchestratorProviderId)
+  const autoProfiles = nonCliOrSelected.length > 0 ? nonCliOrSelected : usable
   const poolCandidates = autoProfiles.filter((p) => p.autoPool)
   const entriesByProfileId = new Map<string, ProviderModelEntry[]>()
   const coldProfiles: ConfiguredProviderProfile[] = []

@@ -50,8 +50,35 @@ function createWindow(): void {
     if (mainWin === win) mainWin = null
   })
 
-  win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permission === 'media')
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    if (permission === 'notifications') {
+      callback(true)
+      return
+    }
+    if (permission === 'media') {
+      const types = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes
+      // Allow audio-only microphone permission (never camera/video) (#38)
+      callback(Array.isArray(types) && types.length > 0 && types.every((t) => t === 'audio'))
+      return
+    }
+    callback(false)
+  })
+
+  const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
+
+  win.webContents.on('will-navigate', (e, targetUrl) => {
+    const devOrigin = devUrl ? new URL(devUrl).origin : null
+    try {
+      const u = new URL(targetUrl)
+      if (devOrigin && u.origin === devOrigin) return
+      if (!devOrigin && u.protocol === 'file:') return
+      e.preventDefault()
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        void shell.openExternal(u.toString())
+      }
+    } catch {
+      e.preventDefault()
+    }
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -84,7 +111,6 @@ function createWindow(): void {
     Menu.buildFromTemplate(items).popup({ window: win })
   })
 
-  const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
   if (devUrl) void win.loadURL(devUrl)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }
@@ -121,8 +147,15 @@ if (!gotLock) {
     })
   })
 
-  app.on('before-quit', () => {
-    void supervisor?.stop()
+  let isQuitting = false
+  app.on('before-quit', (e) => {
+    if (isQuitting || !supervisor) return
+    e.preventDefault()
+    isQuitting = true
+    void supervisor
+      .stop()
+      .catch(() => {})
+      .finally(() => app.exit(0))
   })
 
   app.on('window-all-closed', () => {
