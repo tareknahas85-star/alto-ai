@@ -86,8 +86,16 @@ export class StepRunner {
     let failuresOnCurrentGrade = 0
     let totalFailures = 0
     const excludedKeys = new Set<string>()
+    const attemptTurnIds: string[] = []
     let lastAttemptNum = found.attempts.length
     let lastEvidencePath: string | undefined
+
+    const undoAllAttempts = (): void => {
+      for (let i = attemptTurnIds.length - 1; i >= 0; i--) {
+        this.deps.checkpoints.undoTurn(opts.sessionId, attemptTurnIds[i], { force: true })
+      }
+      attemptTurnIds.length = 0
+    }
 
     const skillBody = found.skill && this.deps.skills
       ? this.deps.skills.getSkill(found.skill, opts.cwd)?.body
@@ -132,6 +140,7 @@ export class StepRunner {
 
       lastAttemptNum += 1
       const attemptTurnId = `step_${step.id.replace(/[^a-zA-Z0-9_-]/g, '_')}_${lastAttemptNum}`
+      attemptTurnIds.push(attemptTurnId)
       const brief = this.deps.notebookManager.buildExecutorBrief(nb, step.id)
 
       this.deps.onEvent?.({
@@ -250,6 +259,7 @@ export class StepRunner {
                 cost: card.cost
               })
               if (totalFailures > maxFailures || currentGrade === 4) {
+                undoAllAttempts()
                 this.deps.notebookManager.updateStep(opts.cwd, step.id, { status: 'blocked' })
                 const blockedStep = this.deps.notebookManager.load(opts.cwd)!.steps.find((s) => s.id === step.id)!
                 return {
@@ -260,6 +270,7 @@ export class StepRunner {
                   attempts: lastAttemptNum
                 }
               }
+              undoAllAttempts()
               currentGrade = Math.min(4, currentGrade + 1) as StepGrade
               minGrade = Math.max(minGrade, currentGrade) as StepGrade
               this.deps.notebookManager.updateStep(opts.cwd, step.id, { grade: currentGrade })
@@ -312,6 +323,7 @@ export class StepRunner {
       })
 
       if (totalFailures > maxFailures) {
+        undoAllAttempts()
         this.deps.notebookManager.updateStep(opts.cwd, step.id, { status: 'blocked' })
         const blockedStep = this.deps.notebookManager.load(opts.cwd)!.steps.find((s) => s.id === step.id)!
         this.deps.onEvent?.({
@@ -334,8 +346,8 @@ export class StepRunner {
         continue
       }
 
-      // Undo failed attempt before escalating
-      this.deps.checkpoints.undoTurn(opts.sessionId, attemptTurnId, { force: true })
+      // Undo ALL failed attempts in reverse order before escalating or blocking
+      undoAllAttempts()
 
       if (currentGrade === 4) {
         this.deps.notebookManager.updateStep(opts.cwd, step.id, { status: 'blocked' })

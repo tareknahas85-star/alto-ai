@@ -5,7 +5,7 @@ import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import mammoth from 'mammoth'
 import { PDFDocument } from 'pdf-lib'
-import { resolveSafePath } from './builtin-tools'
+import { isBlockedShellCommand, resolveSafePath } from './builtin-tools'
 import { buildChildEnv } from './child-env'
 import type { NotebookStep, StepCheck } from './notebook'
 
@@ -31,10 +31,11 @@ function runShellCheck(command: string, cwd: string, timeoutMs: number = 60_000)
   return new Promise((resolve) => {
     const isWin = process.platform === 'win32'
     const child = isWin
-      ? spawn('cmd.exe', ['/d', '/s', '/c', command], {
+      ? spawn('cmd.exe', ['/d', '/s', '/c', `"${command}"`], {
           cwd,
           env: buildChildEnv(),
           windowsHide: true,
+          windowsVerbatimArguments: true,
           stdio: ['ignore', 'pipe', 'pipe']
         })
       : spawn('/bin/sh', ['-c', command], {
@@ -259,7 +260,7 @@ function verifyWebHtml(fullPath: string, cwd: string): { ok: boolean; detail: st
 export async function verifyStep(
   step: NotebookStep,
   cwd: string,
-  opts?: { timeoutMs?: number }
+  opts?: { timeoutMs?: number; authorizeCommand?: (cmd: string) => Promise<boolean> }
 ): Promise<VerifyStepResult> {
   const results: CheckResult[] = []
   let requiresReview = step.grade >= 3
@@ -281,6 +282,18 @@ export async function verifyStep(
       if (!cmd) {
         results.push({ type: 'command', passed: false, detail: 'Missing command in check.' })
         continue
+      }
+      const blocked = isBlockedShellCommand(cmd)
+      if (blocked) {
+        results.push({ type: 'command', target: cmd, passed: false, detail: blocked })
+        continue
+      }
+      if (opts?.authorizeCommand) {
+        const allowed = await opts.authorizeCommand(cmd)
+        if (!allowed) {
+          results.push({ type: 'command', target: cmd, passed: false, detail: 'Command check denied by permission gate.' })
+          continue
+        }
       }
       const res = await runShellCheck(cmd, cwd, opts?.timeoutMs ?? 60_000)
       const expectOk = check.expect ? res.output.includes(check.expect) : true

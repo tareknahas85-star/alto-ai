@@ -806,6 +806,137 @@ test('Critical #4: unverified normal turns are recorded as done_unverified, NEVE
   }
 })
 
+test('Critical #5: live plan_execute runs StepRunner, undoes ALL failed attempts, stops before step 2, and verifier respects authorizeCommand', async () => {
+  const ws = mkTmp('alto-c5-ws-')
+  const metaDir = mkTmp('alto-c5-meta-')
+  const appPath = path.join(ws, 'app.txt')
+  fs.writeFileSync(appPath, 'ORIGINAL', 'utf8')
+
+  let attemptIdx = 0
+  const registry = new ToolRegistry()
+  registerCoreTools(registry)
+
+  const server = new HarnessServer({
+    sessionsRoot: path.join(metaDir, 'sessions'),
+    port: 0,
+    registry,
+    includeVirtualCli: false,
+    candidatesResolver: () => [
+      {
+        providerId: 'mock',
+        model: 'mock-orch',
+        adapter: {
+          id: 'mock',
+          name: 'Mock',
+          capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 200_000 },
+          complete: async (req) => {
+            const sys = req.messages[0]?.content ?? ''
+            const lastMsg = req.messages[req.messages.length - 1]
+            if (sys.includes('Return STRICT JSON ONLY: {"stage":"build"')) {
+              return {
+                text: JSON.stringify({
+                  stage: 'build',
+                  steps: [
+                    {
+                      id: 's1',
+                      title: 'Update app safely',
+                      kind: 'code',
+                      grade: 2,
+                      files: ['app.txt'],
+                      checks: [{ type: 'command', run: 'node -e "process.exit(1)"' }]
+                    },
+                    {
+                      id: 's2',
+                      title: 'Create step2 output',
+                      kind: 'code',
+                      grade: 2,
+                      files: ['step2.txt'],
+                      checks: [{ type: 'file_exists', path: 'step2.txt' }]
+                    }
+                  ]
+                }),
+                toolCalls: [],
+                model: 'mock-orch',
+                provider: 'mock'
+              }
+            }
+            if (sys.includes('"action":"retry"|"escalate"|"replan"|"ask_owner"')) {
+              return {
+                text: JSON.stringify({ action: 'ask_owner', reason: 'Still failing after rollback' }),
+                toolCalls: [],
+                model: 'mock-orch',
+                provider: 'mock'
+              }
+            }
+            if (lastMsg?.role === 'tool') {
+              return { text: 'Updated app.txt', toolCalls: [], model: 'mock-orch', provider: 'mock' }
+            }
+            attemptIdx += 1
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  id: `tc_${attemptIdx}`,
+                  name: 'fs_write',
+                  arguments: JSON.stringify({ path: 'app.txt', content: `BROKEN_${attemptIdx}` })
+                }
+              ],
+              model: 'mock-orch',
+              provider: 'mock'
+            }
+          }
+        }
+      }
+    ]
+  })
+  try {
+    const started = await server.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+    const sid = ((await (await fetch(`${started.url}/v1/sessions`, { method: 'POST', headers, body: JSON.stringify({ title: 'c5', cwd: ws }) })).json()) as { session: { id: string } }).session.id
+
+    const res = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'update app and add step2', mode: 'plan_execute', permissionMode: 'auto', cwd: ws })
+    })
+    assert.equal(res.status, 200)
+    const json = (await res.json()) as {
+      status?: string
+      notebook?: { steps: Array<{ id: string; status: string; attempts: unknown[] }> }
+    }
+    assert.equal(json.status, 'ask_owner')
+    assert.equal(fs.readFileSync(appPath, 'utf8'), 'ORIGINAL', 'Multi-attempt failure must restore ORIGINAL content')
+    const s1 = json.notebook?.steps.find((s) => s.id === 's1')
+    const s2 = json.notebook?.steps.find((s) => s.id === 's2')
+    assert.equal(s1?.status, 'blocked')
+    assert.equal(s2?.status, 'todo')
+    assert.equal(s2?.attempts.length, 0)
+    assert.equal(fs.existsSync(path.join(ws, 'step2.txt')), false)
+
+    // verifier authorizeCommand returning false refuses command execution
+    const denied = await verifyStep(
+      {
+        id: 'sec',
+        title: 'Denied check',
+        kind: 'code',
+        grade: 1,
+        status: 'todo',
+        files: [],
+        checks: [{ type: 'command', run: 'node -e "require(\'fs\').writeFileSync(\'pwned.txt\', \'x\')"' }],
+        attempts: []
+      },
+      ws,
+      { authorizeCommand: async () => false }
+    )
+    assert.equal(denied.passed, false)
+    assert.equal(fs.existsSync(path.join(ws, 'pwned.txt')), false)
+  } finally {
+    await server.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')

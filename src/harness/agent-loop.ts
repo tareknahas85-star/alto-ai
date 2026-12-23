@@ -65,7 +65,7 @@ function loadProjectDesignBlock(cwd: string): string {
   }
 }
 
-function listWorkspacePreview(cwd: string, maxItems: number = 40): string[] {
+export function listWorkspacePreview(cwd: string, maxItems: number = 40): string[] {
   const out: string[] = []
   const walk = (dir: string, relBase: string, depth: number): void => {
     if (depth > 2 || out.length >= maxItems) return
@@ -178,6 +178,8 @@ export interface RunTurnOptions {
   cwd?: string
   temperature?: number
   maxTokens?: number
+  overrideTurnId?: string
+  skipUserMessage?: boolean
 }
 
 export interface RunTurnResult {
@@ -363,18 +365,20 @@ export class AgentLoop {
     const controller = new AbortController()
     this.activeControllers.set(sessionId, controller)
     const startedAt = Date.now()
-    const turnId = randomUUID()
+    const turnId = opts.overrideTurnId?.trim() || randomUUID()
     let toolCallsCount = 0
 
     try {
       this.sessions.recoverInterruptedTurn(sessionId)
-      this.sessions.append(sessionId, {
-        type: 'user/message',
-        id: randomUUID(),
-        text: opts.userText,
-        source: 'user',
-        ...(opts.attachments?.length ? { attachments: opts.attachments } : {})
-      })
+      if (!opts.skipUserMessage) {
+        this.sessions.append(sessionId, {
+          type: 'user/message',
+          id: randomUUID(),
+          text: opts.userText,
+          source: 'user',
+          ...(opts.attachments?.length ? { attachments: opts.attachments } : {})
+        })
+      }
       this.sessions.append(sessionId, { type: 'turn/started', turnId })
       this.emit(sessionId, { type: 'turn/started', turnId })
 
@@ -421,6 +425,14 @@ export class AgentLoop {
       const rebuilt = rebuildMessagesFromEvents(events, systemPrompt)
       let messages = rebuilt.messages
       let msgSeqs = rebuilt.msgSeqs
+      if (opts.skipUserMessage) {
+        messages.push({
+          role: 'user',
+          content: opts.userText,
+          ...(opts.attachments?.length ? { attachments: opts.attachments } : {})
+        })
+        msgSeqs.push(null)
+      }
       const allowedUrls = new Set<string>(extractUrlsFromText(opts.userText))
       const permMode: PermissionMode = opts.permissionMode ?? 'smart'
       const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 26), ...(opts.extraTools ?? [])]

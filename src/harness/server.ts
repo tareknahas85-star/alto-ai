@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import fs from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import path from 'node:path'
 import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
-import { AgentLoop, type HarnessEvent } from './agent-loop'
+import { AgentLoop, listWorkspacePreview, type HarnessEvent } from './agent-loop'
 import { resolveSafePath } from './builtin-tools'
 import { CheckpointManager } from './checkpoints'
 import { createVirtualCliProfiles, detectCliStatuses, detectCliStatusesAsync, launchCliLogin, type CliEngineKind } from './cli-providers'
@@ -18,14 +18,17 @@ import { BackgroundJobManager, registerJobTools } from './jobs'
 import { McpManager, type McpServerSaveInput } from './mcp'
 import { registerMediaTools } from './media-tools'
 import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
-import { ModelRegistry } from './model-registry'
+import { ModelRegistry, type ModelCard } from './model-registry'
 import { NotebookManager } from './notebook'
 import { registerOfficeTools } from './office-tools'
 import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
+import { enforceStepGrades, LlmOrchestratorBrain } from './orchestrator-brain'
 import { pickOrchestrator } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ProjectStore } from './projects'
 import { previewPublish, publishProjectToGitHub } from './publish'
+import { StepRunner, type StepRunResult } from './step-runner'
+import { verifyStep } from './verifier'
 import {
   createAdapterForProfile,
   formatModelDisplayName,
@@ -694,6 +697,187 @@ export class HarnessServer {
           ? body.mcpServerIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
           : []
         const extraTools = mcpServerIds.length > 0 ? await this.mcp.getToolsForSession(mcpServerIds) : undefined
+
+        // Critical #5: Wire LlmOrchestratorBrain + StepRunner + permission-gated verifyStep into live plan_execute
+        if (mode === 'plan_execute' && effectiveCwd) {
+          const brainCandidates = plannerCandidates && plannerCandidates.length > 0 ? plannerCandidates : candidates
+          const brain = new LlmOrchestratorBrain(async (sys, usr) => {
+            const r = await this.router.complete(brainCandidates, {
+              messages: [
+                { role: 'system', content: sys },
+                { role: 'user', content: usr }
+              ],
+              temperature: 0.1,
+              maxTokens: 1600,
+              cwd: effectiveCwd
+            })
+            return r.text
+          })
+
+          let plannedDraft: Awaited<ReturnType<LlmOrchestratorBrain['plan']>> | null = null
+          let gradedSteps: ReturnType<typeof enforceStepGrades> | null = null
+          try {
+            plannedDraft = await brain.plan({
+              goal: userText,
+              filesPreview: listWorkspacePreview(effectiveCwd)
+            })
+            gradedSteps = enforceStepGrades(plannedDraft.steps, projectNb)
+          } catch {
+            // Fall back gracefully to standard single-loop runTurn (marked done_unverified)
+          }
+
+          if (plannedDraft && gradedSteps && gradedSteps.length > 0) {
+            this.sessions.append(sessionId, {
+              type: 'user/message',
+              id: randomUUID(),
+              text: userText,
+              source: 'user',
+              ...(attachments.length > 0 ? { attachments } : {})
+            })
+            const nb = this.notebook.initOrLoad(effectiveCwd, userText.slice(0, 200))
+            nb.orchestrator = {
+              model: brainCandidates[0]?.model ?? candidates[0].model,
+              since: nb.orchestrator.since || new Date().toISOString(),
+              freeApproved: body.allowFreeOrchestrator === true || nb.orchestrator.freeApproved
+            }
+            nb.stage = plannedDraft.stage || 'build'
+            nb.steps = gradedSteps
+            this.notebook.save(effectiveCwd, nb)
+
+            const synthCardsFromCandidates = (): ModelCard[] =>
+              candidates.map((c) => ({
+                key: `${c.providerId}:${c.model}`,
+                accountId: c.providerId,
+                provider: c.providerId,
+                modelId: c.model,
+                cost: 'paid_key',
+                contextTokens: 200_000,
+                input: ['text', 'image'],
+                output: ['text'],
+                tools: 'yes',
+                structured: 'yes',
+                firstSeenAt: new Date().toISOString(),
+                scores: { intelligence: 85, coding: 85, agentic: 85 },
+                params: { maxTokensName: 'max_tokens', temperature: true },
+                confidentialOk: true
+              }))
+
+            const getCards = (): ModelCard[] => {
+              if (this.candidatesResolver) return synthCardsFromCandidates()
+              const activeAccountIds = new Set(effectiveProfiles.filter((p) => p.enabled !== false).map((p) => p.id))
+              const scoped = this.modelRegistry.listCards().filter((c) => activeAccountIds.has(c.accountId))
+              return scoped.length > 0 ? scoped : synthCardsFromCandidates()
+            }
+
+            const runner = new StepRunner({
+              notebookManager: this.notebook,
+              checkpoints: this.checkpoints,
+              skills: this.skills,
+              quota: this.quotaLedger,
+              getCards,
+              brain,
+              executeAttempt: async ({ turnId: attemptTurnId, card, brief, skillBody, cwd }) => {
+                const matchedCand = candidates.find(
+                  (c) => `${c.providerId}:${c.model}` === card.key
+                )
+                let stepCand = matchedCand
+                if (!stepCand) {
+                  const prof = effectiveProfiles.find((p) => p.id === card.accountId && p.enabled !== false)
+                  if (prof) {
+                    stepCand = {
+                      providerId: prof.id,
+                      providerLabel: prof.label,
+                      model: card.modelId,
+                      adapter: createAdapterForProfile(prof)
+                    }
+                  }
+                }
+                if (!stepCand) {
+                  return { ok: false, error: `No adapter available for ${card.key}` }
+                }
+                try {
+                  const turnRes = await this.loop.runTurn({
+                    sessionId,
+                    overrideTurnId: attemptTurnId,
+                    skipUserMessage: true,
+                    userText: skillBody ? `${brief}\n\n${skillBody}` : brief,
+                    candidates: [stepCand],
+                    routingMode: 'manual',
+                    permissionMode,
+                    effort,
+                    extraTools,
+                    cwd
+                  })
+                  return { ok: true, summary: turnRes.text }
+                } catch (err) {
+                  const code = err instanceof HarnessError ? err.code : ''
+                  const msg = err instanceof Error ? err.message : String(err)
+                  if (code === 'RATE_LIMIT' || code === 'BILLING') {
+                    return {
+                      ok: false,
+                      quotaExhausted: true,
+                      limitKind: code === 'BILLING' ? 'credits' : 'minute',
+                      error: msg
+                    }
+                  }
+                  return { ok: false, error: msg }
+                }
+              },
+              verify: (step, cwd) =>
+                verifyStep(step, cwd, {
+                  authorizeCommand: async (cmd) => {
+                    if (permissionMode === 'auto') return true
+                    const decision = await this.permissions.checkAndAwait({
+                      mode: permissionMode,
+                      sessionId,
+                      turnId: `verify_${step.id}`,
+                      callId: `verify_${step.id}_${Date.now()}`,
+                      toolName: 'shell_exec',
+                      parsedArgs: { command: cmd },
+                      onRequest: (ev) => this.broadcast(sessionId, ev),
+                      onResolved: (ev) => this.broadcast(sessionId, ev)
+                    })
+                    return decision === 'allow'
+                  }
+                }),
+              onEvent: (ev) => this.broadcast(sessionId, ev as unknown as HarnessEvent)
+            })
+
+            let lastStepResult: StepRunResult | undefined
+            for (const st of gradedSteps) {
+              const stepRes = await runner.runStep({
+                sessionId,
+                cwd: effectiveCwd,
+                stepId: st.id,
+                confidential: isConfidential
+              })
+              lastStepResult = stepRes
+              if (stepRes.outcome !== 'verified') {
+                sendJson(req, res, 200, {
+                  status: 'ask_owner',
+                  stepResult: stepRes,
+                  notebook: this.notebook.load(effectiveCwd)
+                })
+                return
+              }
+            }
+
+            const finalNb = this.notebook.load(effectiveCwd)
+            sendJson(req, res, 200, {
+              result: {
+                turnId: lastStepResult?.step.id ?? 'plan_done',
+                text: gradedSteps.map((s) => `✅ ${s.title}`).join('\n'),
+                model: brainCandidates[0]?.model ?? candidates[0].model,
+                provider: brainCandidates[0]?.providerId ?? candidates[0].providerId,
+                steps: gradedSteps.length,
+                toolCallsCount: 0,
+                ...(routingMeta ? { routing: routingMeta } : {})
+              },
+              notebook: finalNb
+            })
+            return
+          }
+        }
 
         const result = await this.loop.runTurn({
           sessionId,
