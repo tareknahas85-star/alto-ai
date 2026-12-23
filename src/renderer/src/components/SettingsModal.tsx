@@ -27,10 +27,13 @@ interface SettingsModalProps {
 }
 
 const PRESET_LIST: ProviderPreset[] = [
+  'cli_claude',
+  'cli_codex',
+  'cli_gemini',
+  'gemini',
   'openrouter',
   'apinex',
   'nvidia',
-  'gemini',
   'deepseek',
   'openai',
   'anthropic',
@@ -86,6 +89,30 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
     try {
       const list = await harnessClient.getCliStatuses()
       setCliEngines(list)
+      setProfiles((prev) => {
+        const next = [...prev]
+        let added = false
+        for (const eng of list) {
+          if (!eng.installed || !eng.loggedInHint) continue
+          if (eng.kind === 'gemini') continue
+          if (next.some((p) => p.preset === eng.preset)) continue
+          next.unshift({
+            id: `__cli_${eng.kind}__`,
+            label: eng.label,
+            preset: eng.preset,
+            baseURL: 'local-cli',
+            model: eng.defaultModel,
+            enabled: true,
+            autoPool: false,
+            role: 'planning',
+            apiKey: '',
+            hasKey: false,
+            keyHint: ''
+          })
+          added = true
+        }
+        return added ? next : prev
+      })
     } catch {
       /* ignore if harness not ready */
     }
@@ -132,6 +159,11 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
   }
 
   const addPreset = (preset: ProviderPreset): void => {
+    const cliMatch = cliEngines.find((e) => e.preset === preset)
+    if (cliMatch) {
+      addCliProfile(cliMatch)
+      return
+    }
     const meta = PRESET_META[preset]
     const id = `${preset}-${Date.now().toString(36)}`
     const next: DraftProfile = {
@@ -320,87 +352,40 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <strong style={{ fontSize: 13.5 }}>{s.personalAccountsTitle}</strong>
-              <button type="button" className="btn btn-sm" onClick={() => void refreshCli()}>
-                <RefreshCw size={12} />
-                {s.refreshStatus}
-              </button>
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
               {s.personalAccountsSub}
             </div>
-            <div className="cli-accounts-grid">
-              {cliEngines.map((eng) => (
-                <div key={eng.kind} className="cli-card">
-                  <div className="cli-card-head">
-                    <span>{eng.kind === 'claude' ? 'Claude Code' : eng.kind === 'codex' ? 'ChatGPT Codex' : 'Gemini CLI'}</span>
-                    <span
-                      className="chip"
-                      style={{
-                        fontSize: 10.5,
-                        padding: '2px 7px',
-                        color: !eng.installed ? 'var(--danger)' : eng.loggedInHint ? 'var(--ok)' : 'var(--gold)'
-                      }}
-                    >
-                      {!eng.installed ? s.cliNotInstalled : eng.loggedInHint ? s.cliConnected : s.cliNeedsLogin}
-                    </span>
-                  </div>
-                  {eng.kind === 'gemini' && (
-                    <div style={{ fontSize: 10.5, color: 'var(--muted)', lineHeight: 1.4 }}>
-                      {s.cliGeminiNote}
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={!eng.installed}
-                      onClick={() => void loginCli(eng.kind)}
-                    >
-                      <LogIn size={12} />
-                      {s.loginBtn}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-teal btn-sm"
-                      disabled={!eng.installed}
-                      onClick={() => addCliProfile(eng)}
-                    >
-                      <Plus size={12} />
-                      {s.addBtn}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            {cliMsg && <div style={{ fontSize: 12, color: 'var(--teal)' }}>{cliMsg}</div>}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                flexWrap: 'wrap',
-                padding: '7px 10px',
-                borderRadius: 9,
-                border: '1px solid var(--border)',
-                background: 'var(--bg)',
-                fontSize: 11.5,
-                color: 'var(--muted)'
-              }}
+            <button type="button" className="btn btn-sm" onClick={() => void refreshCli()}>
+              <RefreshCw size={12} />
+              {s.refreshStatus}
+            </button>
+          </div>
+          {cliMsg && <div style={{ fontSize: 12, color: 'var(--teal)' }}>{cliMsg}</div>}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              flexWrap: 'wrap',
+              padding: '7px 10px',
+              borderRadius: 9,
+              border: '1px solid var(--border)',
+              background: 'var(--bg)',
+              fontSize: 11.5,
+              color: 'var(--muted)'
+            }}
+          >
+            <span><strong>DeepSeek:</strong> {s.deepseekNote}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void window.altoClean.openExternal('https://platform.deepseek.com/api_keys')}
             >
-              <span><strong>DeepSeek:</strong> {s.deepseekNote}</span>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void window.altoClean.openExternal('https://platform.deepseek.com/api_keys')}
-              >
-                <ExternalLink size={12} />
-                {s.deepseekOpenKeys}
-              </button>
-            </div>
+              <ExternalLink size={12} />
+              {s.deepseekOpenKeys}
+            </button>
           </div>
 
           <div
@@ -455,10 +440,12 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
               const meta = PRESET_META[p.preset]
               const tr = testResults[p.id]
               const isPrimary = activeId === p.id
+              const isCli = p.preset.startsWith('cli_')
+              const cliEng = isCli ? cliEngines.find((e) => e.preset === p.preset) : undefined
               return (
                 <div key={p.id} className={`profile-card ${isPrimary ? 'active-card' : ''}`}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <input
                         type="radio"
                         name="activeProvider"
@@ -471,6 +458,30 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                       />
                       <strong>{p.label || meta.label}</strong>
                       {isPrimary && <span className="chip" style={{ fontSize: 11, padding: '2px 8px' }}>{s.primaryBadge}</span>}
+                      {isCli && cliEng && (
+                        <span
+                          className="chip"
+                          style={{
+                            fontSize: 10.5,
+                            padding: '2px 7px',
+                            color: !cliEng.installed
+                              ? 'var(--danger)'
+                              : cliEng.proxyUnreachable
+                                ? 'var(--warn)'
+                                : cliEng.loggedInHint
+                                  ? 'var(--ok)'
+                                  : 'var(--gold)'
+                          }}
+                        >
+                          {!cliEng.installed
+                            ? s.cliNotInstalled
+                            : cliEng.proxyUnreachable
+                              ? s.cliProxyClosedBadge
+                              : cliEng.loggedInHint
+                                ? s.cliConnected
+                                : s.cliNeedsLogin}
+                        </span>
+                      )}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                       <label style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 4, marginInlineEnd: 8 }}>
@@ -532,10 +543,11 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                         {fetchedModels[p.id] && fetchedModels[p.id].entries.length > 0 && (() => {
                         const fm = fetchedModels[p.id]
                         const isGeminiKey = p.preset === 'gemini'
+                        const isAccountOnly = p.preset.startsWith('cli_')
                         const freeCount = fm.entries.filter((e) => e.isFree).length
                         const paidCount = fm.entries.length - freeCount
                         const byTier =
-                          isGeminiKey
+                          isGeminiKey || isAccountOnly
                             ? fm.entries
                             : fm.tier === 'free'
                               ? fm.entries.filter((e) => e.isFree)
@@ -552,10 +564,10 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                           : byTier
                         return (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
-                            {isGeminiKey ? (
+                            {isGeminiKey || isAccountOnly ? (
                               <div className="tier-row">
                                 <span className="tier-pill active">
-                                  {s.apiKeyFreeBadge} ({fm.entries.length})
+                                  {isAccountOnly ? s.personalAccountBadge : s.apiKeyFreeBadge} ({fm.entries.length})
                                 </span>
                                 <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>
                                   {s.modelVersionsNote}
@@ -627,7 +639,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                                 const display = m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id
                                 return (
                                   <option key={m.id} value={m.id}>
-                                    {!isGeminiKey && m.isFree ? `🆓 ${display}` : display}
+                                    {!isGeminiKey && !isAccountOnly && m.isFree ? `🆓 ${display}` : display}
                                   </option>
                                 )
                               })}
@@ -713,14 +725,23 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                       <button className="btn btn-sm" disabled={testing[p.id]} onClick={() => void runTest(p)}>
                         {testing[p.id] ? s.testingBtn : s.testConnBtn}
                       </button>
-                      {!p.preset.startsWith('cli_') && (
+                      <button
+                        className="btn btn-sm"
+                        disabled={fetchedModels[p.id]?.loading}
+                        onClick={() => void fetchModels(p)}
+                      >
+                        <ListFilter size={13} />
+                        {fetchedModels[p.id]?.loading ? s.fetchingModelsBtn : s.fetchModelsBtn}
+                      </button>
+                      {isCli && cliEng && (
                         <button
+                          type="button"
                           className="btn btn-sm"
-                          disabled={fetchedModels[p.id]?.loading}
-                          onClick={() => void fetchModels(p)}
+                          disabled={!cliEng.installed}
+                          onClick={() => void loginCli(cliEng.kind)}
                         >
-                          <ListFilter size={13} />
-                          {fetchedModels[p.id]?.loading ? s.fetchingModelsBtn : s.fetchModelsBtn}
+                          <LogIn size={12} />
+                          {s.loginBtn}
                         </button>
                       )}
                       {tr &&

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronLeft, ExternalLink, FileDiff, FileText, FolderOpen, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Undo2, Wrench, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, Copy, ExternalLink, FileDiff, FileText, FolderOpen, GitBranch, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Undo2, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import { getUiStrings, type UiLang, type UiStrings } from '../lib/i18n'
@@ -48,10 +48,41 @@ interface TurnStats {
 }
 
 type TimelineItem =
-  | { kind: 'user'; key: string; text: string; source?: string; attachments?: AttachmentInput[] }
-  | { kind: 'assistant'; key: string; turnId?: string; text: string; meta?: string; stats?: TurnStats; changes?: TurnChangesSummary }
+  | { kind: 'user'; key: string; seq: number; ts: number; text: string; source?: string; attachments?: AttachmentInput[] }
+  | { kind: 'assistant'; key: string; seq: number; ts: number; turnId?: string; text: string; meta?: string; stats?: TurnStats; changes?: TurnChangesSummary }
   | { kind: 'tool'; key: string; tool: LiveToolCard }
   | { kind: 'error'; key: string; text: string }
+
+const EXACT_ARGS_APPROVAL_TOOLS = new Set([
+  'shell_exec',
+  'job_start',
+  'desktop_act',
+  'web_fetch',
+  'publish_project',
+  'memory_delete',
+  'app_open'
+])
+
+function formatMsgTime(ts: number, lang: UiLang): string {
+  if (!ts || !Number.isFinite(ts)) return ''
+  try {
+    return new Date(ts).toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', {
+      hour: '2-digit',
+      minute: '2-digit'
+    })
+  } catch {
+    return ''
+  }
+}
+
+function formatMsgDateTime(ts: number, lang: UiLang): string {
+  if (!ts || !Number.isFinite(ts)) return ''
+  try {
+    return new Date(ts).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US')
+  } catch {
+    return ''
+  }
+}
 
 function getSlashCommands(ui: UiStrings): ReadonlyArray<{ cmd: string; label: string; desc: string; template?: string }> {
   return [
@@ -123,6 +154,8 @@ function buildTimeline(events: SessionEvent[], ui: UiStrings): TimelineItem[] {
       items.push({
         kind: 'user',
         key: `u-${ev.seq}`,
+        seq: ev.seq,
+        ts: ev.ts,
         text: ev.text ?? '',
         source: ev.source,
         attachments: ev.attachments
@@ -139,6 +172,8 @@ function buildTimeline(events: SessionEvent[], ui: UiStrings): TimelineItem[] {
         const item: Extract<TimelineItem, { kind: 'assistant' }> = {
           kind: 'assistant',
           key: `a-${ev.seq}`,
+          seq: ev.seq,
+          ts: ev.ts,
           turnId: ev.turnId,
           text: ev.text,
           meta: ev.model ? `${ev.provider ? `${ev.provider}:` : ''}${ev.model}` : undefined
@@ -302,6 +337,7 @@ interface ChatViewProps {
   onInbox: (text: string) => void
   onAbort: () => void
   onApprovalDecision: (approvalId: string, decision: ApprovalDecision) => void
+  onFork?: (upToSeq: number) => void
   onOpenSettings: () => void
   onOpenMemory: () => void
   onOpenSkills?: () => void
@@ -377,6 +413,7 @@ export function ChatView({
   onInbox,
   onAbort,
   onApprovalDecision,
+  onFork,
   onOpenSettings,
   onOpenMemory,
   onOpenSkills,
@@ -396,7 +433,15 @@ export function ChatView({
   const [openDiffTurnId, setOpenDiffTurnId] = useState<string | null>(null)
   const [diffMap, setDiffMap] = useState<Record<string, TurnDiffView>>({})
   const [undoneTurns, setUndoneTurns] = useState<Record<string, boolean>>({})
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [slashIdx, setSlashIdx] = useState(0)
+
+  const copyMessage = (key: string, text: string): void => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1800)
+    }).catch(() => {})
+  }
   const mediaRecRef = useRef<MediaRecorder | null>(null)
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const recChunksRef = useRef<Blob[]>([])
@@ -820,6 +865,34 @@ export function ChatView({
                     {item.source === 'inbox' && (
                       <div className="msg-meta">{ui.inboxBadge}</div>
                     )}
+                    <div className="msg-footer msg-footer-user">
+                      <span className="msg-time" title={formatMsgDateTime(item.ts, lang)}>
+                        {formatMsgTime(item.ts, lang)}
+                      </span>
+                      <div className="msg-actions">
+                        <button
+                          type="button"
+                          className="msg-action-btn"
+                          onClick={() => copyMessage(item.key, body || item.text)}
+                          title={copiedKey === item.key ? ui.copiedMsg : ui.copyMsg}
+                        >
+                          {copiedKey === item.key ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedKey === item.key ? ui.copiedMsg : ui.copyMsg}</span>
+                        </button>
+                        {onFork && item.seq > 0 && item.seq < 1_000_000_000 && (
+                          <button
+                            type="button"
+                            className="msg-action-btn"
+                            disabled={running}
+                            onClick={() => onFork(item.seq)}
+                            title={ui.forkFromHere}
+                          >
+                            <GitBranch size={12} />
+                            <span>{ui.forkFromHere}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )
               }
@@ -897,11 +970,39 @@ export function ChatView({
                         )}
                       </>
                     )}
-                    {(item.stats || item.meta) && (
-                      <div className="msg-stats">
-                        {item.stats ? renderStatsNodes(item.stats, ui) : <bdi dir="ltr">{item.meta}</bdi>}
+                    <div className="msg-footer">
+                      <div className="msg-actions">
+                        <span className="msg-time" title={formatMsgDateTime(item.ts, lang)}>
+                          {formatMsgTime(item.ts, lang)}
+                        </span>
+                        <button
+                          type="button"
+                          className="msg-action-btn"
+                          onClick={() => copyMessage(item.key, item.text)}
+                          title={copiedKey === item.key ? ui.copiedMsg : ui.copyMsg}
+                        >
+                          {copiedKey === item.key ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedKey === item.key ? ui.copiedMsg : ui.copyMsg}</span>
+                        </button>
+                        {onFork && item.seq > 0 && (
+                          <button
+                            type="button"
+                            className="msg-action-btn"
+                            disabled={running}
+                            onClick={() => onFork(item.seq)}
+                            title={ui.forkFromHere}
+                          >
+                            <GitBranch size={12} />
+                            <span>{ui.forkFromHere}</span>
+                          </button>
+                        )}
                       </div>
-                    )}
+                      {(item.stats || item.meta) && (
+                        <div className="msg-stats">
+                          {item.stats ? renderStatsNodes(item.stats, ui) : <bdi dir="ltr">{item.meta}</bdi>}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )
               }
@@ -954,6 +1055,15 @@ export function ChatView({
                 >
                   {ui.allowSession}
                 </button>
+                {EXACT_ARGS_APPROVAL_TOOLS.has(pendingApproval.toolName) && (
+                  <button
+                    type="button"
+                    className="btn btn-teal btn-sm"
+                    onClick={() => onApprovalDecision(pendingApproval.approvalId, 'allow_tool_session')}
+                  >
+                    {ui.allowToolSession}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-danger btn-sm"

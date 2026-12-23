@@ -196,6 +196,18 @@ class HarnessClient {
     return status === 200 ? data.session ?? null : null
   }
 
+  async forkSession(sessionId: string, upToSeq?: number): Promise<SessionMeta> {
+    const { status, data } = await this.req<{ session?: SessionMeta; error?: string }>(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/fork`,
+      {
+        method: 'POST',
+        body: JSON.stringify(upToSeq !== undefined ? { upToSeq } : {})
+      }
+    )
+    if (status >= 400 || !data.session) throw new Error(data.error ?? `HTTP ${status}`)
+    return data.session
+  }
+
   async deleteSession(sessionId: string): Promise<boolean> {
     const { status } = await this.req<{ ok?: boolean }>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE'

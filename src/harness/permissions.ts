@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 export type PermissionMode = 'smart' | 'strict' | 'auto'
-export type ApprovalDecision = 'allow_once' | 'allow_session' | 'deny'
+export type ApprovalDecision = 'allow_once' | 'allow_session' | 'allow_tool_session' | 'deny'
 
 export interface ApprovalRequestEvent {
   type: 'approval/request'
@@ -151,7 +151,7 @@ export class PermissionGate {
   hasSessionGrant(sessionId: string, toolName: string, parsedArgs: Record<string, unknown> = {}): boolean {
     const grants = this.sessionGrants.get(sessionId)
     if (!grants) return false
-    return grants.has(grantKeyFor(toolName, parsedArgs))
+    return grants.has(grantKeyFor(toolName, parsedArgs)) || grants.has(toolName)
   }
 
   requiresApproval(
@@ -352,11 +352,15 @@ export class PermissionGate {
       const grants = this.sessionGrants.get(opts.sessionId) ?? new Set<string>()
       grants.add(key)
       this.sessionGrants.set(opts.sessionId, grants)
+    } else if (decision === 'allow_tool_session') {
+      const grants = this.sessionGrants.get(opts.sessionId) ?? new Set<string>()
+      grants.add(opts.toolName)
+      this.sessionGrants.set(opts.sessionId, grants)
     }
     if (decision !== 'aborted') {
       opts.onResolved({ type: 'approval/resolved', approvalId, decision })
     }
-    return decision === 'allow_once' || decision === 'allow_session' ? 'allow' : 'deny'
+    return decision === 'allow_once' || decision === 'allow_session' || decision === 'allow_tool_session' ? 'allow' : 'deny'
   }
 
   resolve(approvalId: string, decision: ApprovalDecision): boolean {

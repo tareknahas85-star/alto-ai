@@ -43,7 +43,7 @@ const CLI_IDLE_TIMEOUT_MS = 600_000 // 10 minutes smart idle timeout (ن1)
 export const CLI_MAX_TOTAL_MS = 3 * 60 * 60 * 1000 // 3 hours hard wall-clock cap
 const CLI_CACHE_TTL_MS = 10 * 60_000 // 10 minutes cache
 
-let cliStatusCache: { at: number; items: CliEngineStatus[] } | null = null
+let cliStatusCache: { at: number; probed: boolean; items: CliEngineStatus[] } | null = null
 
 export function invalidateCliStatusCache(): void {
   cliStatusCache = null
@@ -88,6 +88,81 @@ export function resolveCliBinary(kind: CliEngineKind): string | null {
     if (c && fs.existsSync(c)) return c
   }
   return findOnPath(kind)
+}
+
+export function readClaudeModelEntries(opts?: {
+  claudeJsonPath?: string
+  binaryPath?: string | null
+}): CliModelEntry[] {
+  const familyLatest = new Map<
+    'opus' | 'sonnet' | 'haiku',
+    { major: number; minor: number; id: string }
+  >()
+  const familyLabel = {
+    opus: 'Opus',
+    sonnet: 'Sonnet',
+    haiku: 'Haiku'
+  } as const
+  const re = /\bclaude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?!-\d{8})\b/gi
+
+  const scanText = (txt: string): void => {
+    re.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = re.exec(txt)) !== null) {
+      const fam = m[1].toLowerCase() as 'opus' | 'sonnet' | 'haiku'
+      const major = Number(m[2])
+      const minor = m[3] !== undefined ? Number(m[3]) : 0
+      if (!Number.isFinite(major) || major < 4) continue
+      const id = m[3] !== undefined ? `claude-${fam}-${major}-${minor}` : `claude-${fam}-${major}`
+      const prev = familyLatest.get(fam)
+      if (!prev || major > prev.major || (major === prev.major && minor > prev.minor)) {
+        familyLatest.set(fam, { major, minor, id })
+      }
+    }
+  }
+
+  try {
+    const jsonPath = opts?.claudeJsonPath ?? path.join(os.homedir(), '.claude.json')
+    if (fs.existsSync(jsonPath)) {
+      scanText(fs.readFileSync(jsonPath, 'utf8'))
+    }
+  } catch {
+    /* ignore */
+  }
+
+  if (familyLatest.size < 3) {
+    try {
+      const cmdPath = opts?.binaryPath !== undefined ? opts.binaryPath : resolveCliBinary('claude')
+      if (cmdPath) {
+        const exeCandidates = [
+          cmdPath.toLowerCase().endsWith('.exe')
+            ? cmdPath
+            : path.join(path.dirname(cmdPath), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+        ]
+        for (const exePath of exeCandidates) {
+          if (fs.existsSync(exePath)) {
+            const stat = fs.statSync(exePath)
+            if (stat.size > 0 && stat.size < 300 * 1024 * 1024) {
+              scanText(fs.readFileSync(exePath).toString('latin1'))
+            }
+            break
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const order: Array<'opus' | 'sonnet' | 'haiku'> = ['opus', 'sonnet', 'haiku']
+  return order.map((fam) => {
+    const hit = familyLatest.get(fam)
+    if (hit) {
+      const ver = hit.minor > 0 ? `${hit.major}.${hit.minor}` : `${hit.major}`
+      return { id: hit.id, displayName: `Claude ${familyLabel[fam]} ${ver}` }
+    }
+    return { id: fam, displayName: `Claude ${familyLabel[fam]} (Latest)` }
+  })
 }
 
 function readCodexModelEntries(): CliModelEntry[] {
@@ -150,16 +225,13 @@ export function detectCliStatuses(forceRefresh: boolean = false): CliEngineStatu
     return cliStatusCache.items
   }
   const codexEntries = readCodexModelEntries()
-  const claudeEntries: CliModelEntry[] = [
-    { id: 'opus', displayName: 'Claude Opus 4.6' },
-    { id: 'sonnet', displayName: 'Claude Sonnet 4.6' },
-    { id: 'haiku', displayName: 'Claude Haiku 4.5' }
-  ]
+  const claudeEntries = readClaudeModelEntries()
   const geminiEntries: CliModelEntry[] = [
     { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite' },
     { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
     { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }
   ]
+  const claudeDefault = claudeEntries.find((e) => /sonnet/i.test(e.id))?.id ?? claudeEntries[0]?.id ?? 'sonnet'
   const specs: Array<{
     kind: CliEngineKind
     preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
@@ -172,7 +244,7 @@ export function detectCliStatuses(forceRefresh: boolean = false): CliEngineStatu
       kind: 'claude',
       preset: 'cli_claude',
       label: 'Claude (حساب شخصي)',
-      defaultModel: 'sonnet',
+      defaultModel: claudeDefault,
       models: claudeEntries.map((e) => e.id),
       modelEntries: claudeEntries
     },
@@ -203,7 +275,7 @@ export function detectCliStatuses(forceRefresh: boolean = false): CliEngineStatu
       loggedInHint: binaryPath ? checkLoggedInHint(s.kind) : false
     }
   })
-  cliStatusCache = { at: Date.now(), items }
+  cliStatusCache = { at: Date.now(), probed: false, items }
   return items
 }
 
@@ -258,22 +330,19 @@ function getCliSpecs(): Array<{
   modelEntries: CliModelEntry[]
 }> {
   const codexEntries = readCodexModelEntries()
-  const claudeEntries: CliModelEntry[] = [
-    { id: 'opus', displayName: 'Claude Opus 4.6' },
-    { id: 'sonnet', displayName: 'Claude Sonnet 4.6' },
-    { id: 'haiku', displayName: 'Claude Haiku 4.5' }
-  ]
+  const claudeEntries = readClaudeModelEntries()
   const geminiEntries: CliModelEntry[] = [
     { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite' },
     { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
     { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }
   ]
+  const claudeDefault = claudeEntries.find((e) => /sonnet/i.test(e.id))?.id ?? claudeEntries[0]?.id ?? 'sonnet'
   return [
     {
       kind: 'claude',
       preset: 'cli_claude',
       label: 'Claude (حساب شخصي)',
-      defaultModel: 'sonnet',
+      defaultModel: claudeDefault,
       models: claudeEntries.map((e) => e.id),
       modelEntries: claudeEntries
     },
@@ -368,7 +437,7 @@ export function probeTcpPort(host: string, port: number, timeoutMs: number = 250
 }
 
 export async function detectCliStatusesAsync(forceRefresh: boolean = false): Promise<CliEngineStatus[]> {
-  if (!forceRefresh && cliStatusCache && Date.now() - cliStatusCache.at < CLI_CACHE_TTL_MS) {
+  if (!forceRefresh && cliStatusCache && cliStatusCache.probed && Date.now() - cliStatusCache.at < CLI_CACHE_TTL_MS) {
     return cliStatusCache.items
   }
   const specs = getCliSpecs()
@@ -398,7 +467,7 @@ export async function detectCliStatusesAsync(forceRefresh: boolean = false): Pro
       }
     })
   )
-  cliStatusCache = { at: Date.now(), items }
+  cliStatusCache = { at: Date.now(), probed: true, items }
   return items
 }
 
@@ -501,7 +570,7 @@ function isAuthErrorText(text: string): boolean {
 }
 
 function isRateLimitText(text: string): boolean {
-  return /429|rate limit|too many requests|quota|overloaded|usage limit|spending cap|billing|credit/i.test(text)
+  return /429|rate limit|too many requests|quota|overloaded|usage limit|hit your usage limit|spending cap|billing|credit/i.test(text)
 }
 
 function isConnectionErrorText(text: string): boolean {

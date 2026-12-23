@@ -471,6 +471,61 @@ html, body, #root {
   direction: ltr;
   text-align: right;
 }
+.msg-footer {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.msg-footer .msg-stats {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+.msg-footer-user {
+  justify-content: flex-end;
+  border-top-color: rgba(255, 255, 255, 0.08);
+  margin-top: 6px;
+  padding-top: 4px;
+}
+.msg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.msg-time {
+  font-size: 10.5px;
+  color: var(--muted);
+  direction: ltr;
+  padding: 0 2px;
+}
+.msg-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.msg-action-btn:hover:not(:disabled) {
+  background: var(--card-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.msg-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .msg-error {
   background: rgba(248, 113, 113, 0.1);
   border-color: rgba(248, 113, 113, 0.42);

@@ -180,6 +180,62 @@ export class SessionStore {
     return next
   }
 
+  forkSession(sessionId: string, upToSeq?: number): SessionMeta | null {
+    this.assertValidId(sessionId)
+    const source = this.getSession(sessionId)
+    if (!source) return null
+    const { events } = this.readEvents(sessionId)
+    const toCopy = events.filter(
+      (ev) => ev.type !== 'session/created' && (upToSeq === undefined || ev.seq <= upToSeq)
+    )
+    const baseTitle = source.title.replace(/\s*\(فرع\)$/, '').trim().slice(0, 72) || 'محادثة'
+    const forked = this.createSession({ title: `${baseTitle} (فرع)`, cwd: source.cwd })
+    const newDir = this.sessionDir(forked.id)
+    const newEventsPath = this.eventsFile(forked.id)
+    const newAttDir = path.join(newDir, 'attachments')
+
+    let nextSeq = 1
+    let lastTs = forked.updatedAt
+    const lines: string[] = []
+    for (const ev of toCopy) {
+      nextSeq += 1
+      let persisted: Record<string, unknown> = { ...ev, seq: nextSeq }
+      if (ev.type === 'user/message' && ev.attachments?.length) {
+        const externalized = ev.attachments.map((att) => {
+          if (att.data.length <= INLINE_ATTACHMENT_EXTERNALIZE_THRESHOLD) return att
+          fs.mkdirSync(newAttDir, { recursive: true })
+          const hash = createHash('sha256').update(att.data).digest('hex').slice(0, 24)
+          const refFile = path.join(newAttDir, `${hash}.att`)
+          if (!fs.existsSync(refFile)) {
+            fs.writeFileSync(refFile, att.data, 'utf8')
+          }
+          return { ...att, data: `__alto_att_ref__:${hash}` }
+        })
+        persisted = { ...persisted, attachments: externalized }
+      }
+      if (typeof ev.ts === 'number' && ev.ts > 0) lastTs = ev.ts
+      lines.push(JSON.stringify(persisted))
+    }
+
+    if (lines.length > 0) {
+      const fd = fs.openSync(newEventsPath, 'a', 0o600)
+      try {
+        fs.writeSync(fd, `${lines.join('\n')}\n`, null, 'utf8')
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+    }
+
+    const finalMeta: SessionMeta = {
+      ...forked,
+      eventCount: nextSeq,
+      updatedAt: Math.max(forked.updatedAt, lastTs)
+    }
+    writeMetaAtomic(this.metaFile(forked.id), finalMeta)
+    return finalMeta
+  }
+
   deleteSession(sessionId: string): boolean {
     this.assertValidId(sessionId)
     const dir = this.sessionDir(sessionId)

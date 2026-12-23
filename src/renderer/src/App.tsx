@@ -867,6 +867,24 @@ export function App(): ReactElement {
     })
   }
 
+  const forkFromMessage = (upToSeq: number): void => {
+    const sid = activeSessionId
+    if (!sid || activeRunState.running) return
+    void harnessClient
+      .forkSession(sid, upToSeq)
+      .then(async (forked) => {
+        setSessions((prev) => [forked, ...prev])
+        setActiveSessionId(forked.id)
+        setWorkspace(forked.cwd ?? null)
+        await loadSessionEvents(forked.id)
+        setGlobalNote(ui.forkCreatedNote)
+        setTimeout(() => setGlobalNote(''), 3000)
+      })
+      .catch((err) => {
+        setGlobalNote(ui.noteSendFail(err instanceof Error ? err.message : String(err)))
+      })
+  }
+
   const refreshCatalog = async (): Promise<void> => {
     if (poolRefreshing) return
     setPoolRefreshing(true)
@@ -1232,6 +1250,7 @@ export function App(): ReactElement {
           onInbox={sendInbox}
           onAbort={abortTurn}
           onApprovalDecision={decideApproval}
+          onFork={forkFromMessage}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenMemory={() => setMemoryOpen(true)}
           onOpenSkills={() => setSkillsOpen(true)}

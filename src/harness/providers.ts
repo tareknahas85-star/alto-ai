@@ -1,5 +1,5 @@
 import OpenAI from 'openai'
-import { CliProviderAdapter, detectCliStatuses, type CliEngineKind } from './cli-providers'
+import { CliProviderAdapter, detectCliStatuses, detectCliStatusesAsync, type CliEngineKind } from './cli-providers'
 import type { LoopMessage, LoopToolCall } from './compaction'
 import { HarnessError, classifyError, type LlmErrorCode } from './errors'
 import { checkNetworkOnline } from './net-health'
@@ -764,6 +764,23 @@ export class ProviderRouter {
         source: err.retryAfterMs && !shouldRecordTransportOrCliServer ? 'provider' : 'estimate',
         reason: err.message
       })
+      // Block the entire virtual CLI account on account-level failures so we never waste minutes retrying sibling aliases.
+      const isAccountLevelCliFail =
+        key.startsWith('__cli_') &&
+        (err.code === 'AUTH' ||
+          err.code === 'BILLING' ||
+          (err.code === 'RATE_LIMIT' && /usage limit|week|day|spending cap/i.test(err.message)) ||
+          (err.code === 'TRANSPORT' && (!err.retryable || /econnrefused|connection refused|proxy/i.test(err.message))))
+      if (isAccountLevelCliFail && accountId !== key) {
+        this.quotaLedger.recordLimit({
+          key: accountId,
+          accountId,
+          kind,
+          resetsAt,
+          source: err.retryAfterMs && !shouldRecordTransportOrCliServer ? 'provider' : 'estimate',
+          reason: err.message
+        })
+      }
     }
 
     this.health.set(key, {
@@ -1382,7 +1399,8 @@ export async function listProviderModels(
   const started = Date.now()
   const cliKind = cliKindOfPreset(profile.preset)
   if (cliKind) {
-    const found = detectCliStatuses().find((s) => s.kind === cliKind)
+    const cliList = await detectCliStatusesAsync(true).catch(() => detectCliStatuses(false))
+    const found = cliList.find((s) => s.kind === cliKind)
     const cliEntries = found?.modelEntries
     const entries: ProviderModelEntry[] = cliEntries?.length
       ? cliEntries.map((m) => ({
@@ -1390,14 +1408,14 @@ export async function listProviderModels(
           displayName: m.displayName,
           isFree: true,
           tier: 'account',
-          supportsTools: false
+          supportsTools: true
         }))
       : (found?.models ?? (profile.model.trim() ? [profile.model.trim()] : [])).map((id) => ({
           id,
           displayName: formatModelDisplayName(id, profile.preset),
           isFree: true,
           tier: 'account',
-          supportsTools: false
+          supportsTools: true
         }))
     return {
       ok: Boolean(found?.installed),

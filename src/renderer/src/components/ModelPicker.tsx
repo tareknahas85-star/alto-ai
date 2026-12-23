@@ -102,7 +102,10 @@ export function ModelPicker({
       .map((g) => ({
         ...g,
         models: g.models.filter(
-          (m) => m.id.toLowerCase().includes(q) || g.providerLabel.toLowerCase().includes(q)
+          (m) =>
+            m.id.toLowerCase().includes(q) ||
+            (m.displayName ?? '').toLowerCase().includes(q) ||
+            g.providerLabel.toLowerCase().includes(q)
         )
       }))
       .filter((g) => g.models.length > 0)

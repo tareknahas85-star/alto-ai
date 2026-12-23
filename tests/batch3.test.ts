@@ -11,7 +11,7 @@ import { PDFDocument } from 'pdf-lib'
 import { AgentLoop } from '../src/harness/agent-loop'
 import { isBlockedShellCommand, registerCoreTools, translateAndChainForPowerShell } from '../src/harness/builtin-tools'
 import { CheckpointManager } from '../src/harness/checkpoints'
-import { CLI_MAX_TOTAL_MS, detectConfiguredLocalProxy, makeCliFailureError, probeTcpPort } from '../src/harness/cli-providers'
+import { CLI_MAX_TOTAL_MS, detectCliStatuses, detectCliStatusesAsync, detectConfiguredLocalProxy, invalidateCliStatusCache, makeCliFailureError, probeTcpPort, readClaudeModelEntries } from '../src/harness/cli-providers'
 import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
 import {
@@ -2098,5 +2098,142 @@ test('v2.1.2: CLI ECONNREFUSED cooldown, local proxy probe, clean title, ask_own
     await new Promise<void>((resolve) => mockFree.close(() => resolve()))
     fs.rmSync(srvWs, { recursive: true, force: true })
     fs.rmSync(srvMeta, { recursive: true, force: true })
+  }
+})
+
+test('v2.2.0: dynamic Claude models, probed cache, account-level CLI cooldown, allow_tool_session, and session fork', async () => {
+  // 1. Dynamic Claude model discovery (never hardcoded stale 4.6)
+  const tmpDir = mkTmp('alto-v220-claude-')
+  try {
+    const fakeJson = path.join(tmpDir, '.claude.json')
+    fs.writeFileSync(
+      fakeJson,
+      JSON.stringify({
+        models: ['claude-opus-4-6', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+      }),
+      'utf8'
+    )
+    const entries = readClaudeModelEntries({ claudeJsonPath: fakeJson, binaryPath: null })
+    assert.deepEqual(entries, [
+      { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' },
+      { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5' },
+      { id: 'claude-haiku-5-5', displayName: 'Claude Haiku 5.5' }
+    ])
+
+    const emptyEntries = readClaudeModelEntries({ claudeJsonPath: path.join(tmpDir, 'missing.json'), binaryPath: null })
+    assert.equal(emptyEntries.length, 3)
+    assert.equal(emptyEntries.some((e) => e.displayName.includes('4.6')), false)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  // 2. Sync detectCliStatuses does not poison async probe cache
+  invalidateCliStatusCache()
+  const syncList = detectCliStatuses(false)
+  assert.ok(syncList.length >= 2)
+  const asyncList = await detectCliStatusesAsync(false)
+  assert.ok(asyncList.length >= 2)
+
+  // 3. Codex curly-apostrophe usage limit classifies as RATE_LIMIT & account-level cooldown blocks sibling CLI aliases
+  const codexLimitErr = makeCliFailureError('codex', '__cli_codex__', 'ERROR: You’ve hit your usage limit. Try again at Jan 6th, 2027.')
+  assert.equal(codexLimitErr.code, 'RATE_LIMIT')
+
+  const qDir = mkTmp('alto-v220-q-')
+  const q = new QuotaLedger(path.join(qDir, 'quota.json'))
+  const router = new ProviderRouter({ quotaLedger: q })
+  try {
+    await assert.rejects(() =>
+      router.complete(
+        [
+          {
+            providerId: '__cli_claude__',
+            model: 'claude-opus-5-5',
+            adapter: {
+              id: '__cli_claude__',
+              name: 'Claude CLI',
+              capabilities: { nativeTools: false, streaming: false, systemRole: true },
+              complete: async () => {
+                throw makeCliFailureError('claude', '__cli_claude__', 'Connection refused (ECONNREFUSED)')
+              }
+            }
+          }
+        ],
+        { messages: [{ role: 'user', content: 'hi' }] }
+      )
+    )
+    // Sibling alias MUST be blocked immediately at account level!
+    assert.equal(q.isOpen({ key: '__cli_claude__:claude-sonnet-5-5', accountId: '__cli_claude__' }), false)
+    assert.equal(q.isOpen({ key: '__cli_claude__:claude-haiku-5-5', accountId: '__cli_claude__' }), false)
+  } finally {
+    fs.rmSync(qDir, { recursive: true, force: true })
+  }
+
+  // 4. PermissionGate: allow_session stays exact-args, allow_tool_session grants all shell_exec calls in session
+  const gate = new PermissionGate()
+  const p1 = gate.checkAndAwait({
+    mode: 'smart',
+    sessionId: 'sess-perm',
+    turnId: 't1',
+    callId: 'c1',
+    toolName: 'shell_exec',
+    parsedArgs: { command: 'echo first' },
+    onRequest: (ev) => {
+      queueMicrotask(() => gate.resolve(ev.approvalId, 'allow_session'))
+    },
+    onResolved: () => {}
+  })
+  assert.equal(await p1, 'allow')
+  assert.equal(gate.requiresApproval('smart', 'sess-perm', 'shell_exec', { command: 'echo first' }).needed, false)
+  assert.equal(gate.requiresApproval('smart', 'sess-perm', 'shell_exec', { command: 'echo second' }).needed, true)
+
+  const p2 = gate.checkAndAwait({
+    mode: 'smart',
+    sessionId: 'sess-perm',
+    turnId: 't2',
+    callId: 'c2',
+    toolName: 'shell_exec',
+    parsedArgs: { command: 'echo second' },
+    onRequest: (ev) => {
+      queueMicrotask(() => gate.resolve(ev.approvalId, 'allow_tool_session'))
+    },
+    onResolved: () => {}
+  })
+  assert.equal(await p2, 'allow')
+  assert.equal(gate.requiresApproval('smart', 'sess-perm', 'shell_exec', { command: 'echo third' }).needed, false)
+
+  // 5. SessionStore.forkSession + live POST /v1/sessions/:id/fork
+  const fMeta = mkTmp('alto-v220-fork-')
+  const srv = new HarnessServer({ sessionsRoot: path.join(fMeta, 'sessions'), port: 0, includeVirtualCli: false })
+  try {
+    const started = await srv.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+    const created = srv.sessions.createSession({ title: 'أصلية', cwd: fMeta })
+    const e1 = srv.sessions.append(created.id, { type: 'user/message', id: 'u1', text: 'first' })
+    const e2 = srv.sessions.append(created.id, {
+      type: 'assistant/message',
+      turnId: 't1',
+      text: 'reply 1',
+      model: 'claude-sonnet-5-5',
+      provider: '__cli_claude__'
+    })
+    srv.sessions.append(created.id, { type: 'user/message', id: 'u2', text: 'later message' })
+
+    const forkRes = await fetch(`${started.url}/v1/sessions/${created.id}/fork`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ upToSeq: e2.seq })
+    })
+    assert.equal(forkRes.status, 201)
+    const forkJson = (await forkRes.json()) as { session: { id: string; title: string; cwd?: string } }
+    assert.equal(forkJson.session.title, 'أصلية (فرع)')
+    assert.equal(forkJson.session.cwd, fMeta)
+    const forkedEvents = srv.sessions.readEvents(forkJson.session.id).events
+    const userTexts = forkedEvents.filter((e) => e.type === 'user/message').map((e) => (e as { text: string }).text)
+    assert.deepEqual(userTexts, ['first'])
+    const origUserTs = forkedEvents.find((e) => e.type === 'user/message')?.ts
+    assert.equal(origUserTs, e1.ts)
+  } finally {
+    await srv.stop()
+    fs.rmSync(fMeta, { recursive: true, force: true })
   }
 })

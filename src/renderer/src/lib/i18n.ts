@@ -104,7 +104,13 @@ export interface UiStrings {
   longCmdWarn: (len: number) => string
   allowOnce: string
   allowSession: string
+  allowToolSession: string
   deny: string
+  copyMsg: string
+  copiedMsg: string
+  forkFromHere: string
+  forkCreatedNote: string
+  cliProxyClosedBadge: string
   continueBtn: string
   continuePrompt: string
   fileModifiedOne: string
@@ -467,8 +473,14 @@ const AR: UiStrings = {
   okStatus: 'نجح',
   longCmdWarn: (len) => `⚠️ أمر طويل (${len} حرف) — انزل لتحت وشوفه كلو قبل ما توافق.`,
   allowOnce: 'اسمح مرة وحدة',
-  allowSession: '✔✔ اسمح لهالمحادثة',
+  allowSession: '✔ اسمح لهالأمر بالجلسة',
+  allowToolSession: '✔✔ اسمح لكل أوامر هالأداة بالجلسة',
   deny: 'رفض',
+  copyMsg: 'نسخ',
+  copiedMsg: 'تم النسخ',
+  forkFromHere: 'فرّع من هون (Fork)',
+  forkCreatedNote: 'انعمل فرع جديد للمحادثة لهي النقطة.',
+  cliProxyClosedBadge: 'بروكسي مسكّر',
   continueBtn: 'كمّل من وين وقفت',
   continuePrompt: 'كمل من وين وقفت، تأكد من آخر خطوة وكمّل المهمة للآخر.',
   fileModifiedOne: 'ملف تعدّل',
@@ -826,8 +838,14 @@ const EN: UiStrings = {
   okStatus: 'Done',
   longCmdWarn: (len) => `⚠️ Long command (${len} chars) — scroll down to review the full command before approving.`,
   allowOnce: 'Allow once',
-  allowSession: '✔✔ Allow for session',
+  allowSession: '✔ Allow this command',
+  allowToolSession: '✔✔ Allow all calls of this tool in session',
   deny: 'Deny',
+  copyMsg: 'Copy',
+  copiedMsg: 'Copied',
+  forkFromHere: 'Fork from here',
+  forkCreatedNote: 'Created a new branched chat from this message.',
+  cliProxyClosedBadge: 'Proxy closed',
   continueBtn: 'Continue where I left off',
   continuePrompt: 'Continue from where you stopped, verify the last step, and finish the task.',
   fileModifiedOne: 'file modified',

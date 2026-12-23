@@ -459,6 +459,23 @@ export class HarnessServer {
         return
       }
 
+      const forkMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/fork$/)
+      if (method === 'POST' && forkMatch) {
+        const sessionId = decodeURIComponent(forkMatch[1])
+        const body = await readJsonBody(req)
+        const upToSeq =
+          typeof body.upToSeq === 'number' && Number.isFinite(body.upToSeq)
+            ? Math.floor(body.upToSeq)
+            : undefined
+        const forked = this.sessions.forkSession(sessionId, upToSeq)
+        if (!forked) {
+          sendJson(req, res, 404, { error: 'Session not found' })
+          return
+        }
+        sendJson(req, res, 201, { session: forked })
+        return
+      }
+
       const abortMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/abort$/)
       if (method === 'POST' && abortMatch) {
         sendJson(req, res, 200, { aborted: this.loop.abortSession(decodeURIComponent(abortMatch[1])) })
@@ -1158,8 +1175,13 @@ export class HarnessServer {
         const approvalId = decodeURIComponent(approvalMatch[1])
         const body = await readJsonBody(req)
         const decision = body.decision
-        if (decision !== 'allow_once' && decision !== 'allow_session' && decision !== 'deny') {
-          sendJson(req, res, 400, { error: 'decision must be allow_once, allow_session, or deny' })
+        if (
+          decision !== 'allow_once' &&
+          decision !== 'allow_session' &&
+          decision !== 'allow_tool_session' &&
+          decision !== 'deny'
+        ) {
+          sendJson(req, res, 400, { error: 'decision must be allow_once, allow_session, allow_tool_session, or deny' })
           return
         }
         const ok = this.permissions.resolve(approvalId, decision as ApprovalDecision)

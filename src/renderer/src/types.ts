@@ -27,6 +27,8 @@ export interface CliEngineStatus {
   defaultModel: string
   models: string[]
   modelEntries?: CliModelEntry[]
+  proxyUrl?: string
+  proxyUnreachable?: boolean
 }
 
 export interface VoiceTranscribeResult {
@@ -78,7 +80,7 @@ export type ProviderRole = 'auto' | 'fast' | 'coding' | 'planning'
 export type ModelCostTier = 'free' | 'account' | 'paid_key'
 export type RoutingMode = 'auto' | 'manual' | 'plan_execute'
 export type PermissionMode = 'smart' | 'strict' | 'auto'
-export type ApprovalDecision = 'allow_once' | 'allow_session' | 'deny'
+export type ApprovalDecision = 'allow_once' | 'allow_session' | 'allow_tool_session' | 'deny'
 
 export interface PendingApproval {
   approvalId: string
