@@ -357,4 +357,121 @@ export class CheckpointManager {
     writeJsonAtomic(this.filePath(sessionId, turnId), data)
     return { ok: true, restoredCount, deletedCount, files, skippedModified }
   }
+
+  private walkSnapshotFiles(root: string, maxFiles: number): string[] {
+    const SKIP = new Set(['.git', 'node_modules', 'dist', 'out', '.alto'])
+    const out: string[] = []
+    const walk = (dir: string): void => {
+      if (out.length >= maxFiles) return
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const ent of entries) {
+        if (out.length >= maxFiles) break
+        if (SKIP.has(ent.name)) continue
+        const full = path.join(dir, ent.name)
+        if (ent.isDirectory()) {
+          walk(full)
+        } else if (ent.isFile()) {
+          out.push(path.resolve(full))
+        }
+      }
+    }
+    walk(path.resolve(root))
+    return out
+  }
+
+  snapshotWorkspaceBeforeExternalRun(
+    sessionId: string,
+    turnId: string,
+    cwd: string,
+    maxFiles: number = 150
+  ): Set<string> {
+    const existing = new Set<string>()
+    if (!fs.existsSync(cwd)) return existing
+    const files = this.walkSnapshotFiles(cwd, maxFiles)
+    for (const full of files) {
+      existing.add(full.toLowerCase())
+      this.captureBeforeWrite(sessionId, turnId, full, cwd)
+    }
+    return existing
+  }
+
+  reconcileWorkspaceAfterExternalRun(
+    sessionId: string,
+    turnId: string,
+    cwd: string,
+    preExisting: Set<string>,
+    maxFiles: number = 150
+  ): void {
+    const data = this.load(sessionId, turnId)
+    const afterFiles = fs.existsSync(cwd) ? this.walkSnapshotFiles(cwd, maxFiles) : []
+
+    // Register newly created files so undoTurn deletes them
+    const nextData: TurnCheckpointData = data ?? {
+      turnId,
+      cwd,
+      createdAt: Date.now(),
+      files: []
+    }
+    const known = new Set(nextData.files.map((f) => path.resolve(f.path).toLowerCase()))
+    for (const full of afterFiles) {
+      const lower = full.toLowerCase()
+      if (!preExisting.has(lower) && !known.has(lower)) {
+        nextData.files.push({
+          path: full,
+          relPath: path.relative(cwd, full).replace(/\\/g, '/') || path.basename(full),
+          existed: false,
+          beforeContent: '',
+          addedLines: 0,
+          removedLines: 0,
+          diff: '',
+          reverted: false
+        })
+        known.add(lower)
+      }
+    }
+
+    // Keep only files that actually changed, were deleted, or were newly created
+    const changed: FileCheckpointRecord[] = []
+    for (const f of nextData.files) {
+      const existsNow = fs.existsSync(f.path)
+      if (!f.existed) {
+        if (existsNow) {
+          changed.push(f)
+        }
+        continue
+      }
+      if (!existsNow) {
+        changed.push(f)
+        continue
+      }
+      try {
+        const curBuf = fs.readFileSync(f.path)
+        const beforeBuf =
+          f.beforeBytesBase64 !== undefined
+            ? Buffer.from(f.beforeBytesBase64, 'base64')
+            : Buffer.from(f.beforeContent, 'utf8')
+        if (!curBuf.equals(beforeBuf)) {
+          changed.push(f)
+        }
+      } catch {
+        changed.push(f)
+      }
+    }
+
+    const fp = this.filePath(sessionId, turnId)
+    if (changed.length === 0) {
+      fs.rmSync(fp, { force: true })
+      return
+    }
+    nextData.files = changed
+    writeJsonAtomic(fp, nextData)
+    for (const f of changed) {
+      this.recordAfterWrite(sessionId, turnId, f.path)
+    }
+  }
 }

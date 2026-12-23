@@ -6,8 +6,10 @@ import path from 'node:path'
 import test from 'node:test'
 import ExcelJS from 'exceljs'
 import { PDFDocument } from 'pdf-lib'
+import { AgentLoop } from '../src/harness/agent-loop'
 import { registerCoreTools, translateAndChainForPowerShell } from '../src/harness/builtin-tools'
 import { CheckpointManager } from '../src/harness/checkpoints'
+import { CLI_MAX_TOTAL_MS } from '../src/harness/cli-providers'
 import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
 import { isBlockedWindowTitle, isSensitiveFieldLabel, registerDesktopTools, resetUiActionCount } from '../src/harness/desktop-tools'
@@ -25,6 +27,7 @@ import { isVisionRequest, visionBonusForModel } from '../src/harness/orchestrato
 import { createAdapterForProfile, ProviderRouter } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
 import { HarnessServer } from '../src/harness/server'
+import { SessionStore } from '../src/harness/session-store'
 import { SkillStore } from '../src/harness/skills'
 import { StepRunner } from '../src/harness/step-runner'
 import { fenceUntrusted, ToolRegistry } from '../src/harness/tools'
@@ -1140,6 +1143,86 @@ test('Critical #9: publish scans exact staged/unignored files, ignores .env, pre
     assert.equal(allowedOrig.ok, true)
   } finally {
     fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('Critical #10: CLI timeout after mutating files never retries/fails over, snapshots workspace for undo, and exposes 3h cap', async () => {
+  assert.equal(CLI_MAX_TOTAL_MS, 3 * 60 * 60 * 1000)
+
+  const ws = mkTmp('alto-c10-ws-')
+  const meta = mkTmp('alto-c10-meta-')
+  try {
+    const targetPath = path.join(ws, 'target.txt')
+    const extraPath = path.join(ws, 'extra.tmp')
+    fs.writeFileSync(targetPath, 'BEFORE', 'utf8')
+
+    const sessions = new SessionStore(path.join(meta, 'sessions'))
+    const checkpoints = new CheckpointManager(path.join(meta, 'sessions'))
+    const registry = new ToolRegistry()
+    const router = new ProviderRouter({ retryPolicy: { maxRetries: 2, initialDelayMs: 5, maxDelayMs: 10 } })
+    const loop = new AgentLoop({ sessions, tools: registry, router, checkpoints })
+    const session = sessions.createSession({ title: 'c10', cwd: ws })
+
+    let cliCalls = 0
+    let fallbackCalls = 0
+    await assert.rejects(
+      () =>
+        loop.runTurn({
+          sessionId: session.id,
+          userText: 'edit target',
+          cwd: ws,
+          candidates: [
+            {
+              providerId: '__cli_claude__',
+              model: 'sonnet',
+              adapter: {
+                id: '__cli_claude__',
+                name: 'Mock CLI',
+                capabilities: { nativeTools: false, streaming: true, systemRole: true, maxContextTokens: 128_000 },
+                complete: async () => {
+                  cliCalls += 1
+                  fs.writeFileSync(targetPath, 'HALF_WRITTEN', 'utf8')
+                  fs.writeFileSync(extraPath, 'TEMP_CREATED', 'utf8')
+                  throw new HarnessError('TIMEOUT', 'CLI stopped after modifying files', {
+                    retryable: false,
+                    status: 504
+                  })
+                }
+              }
+            },
+            {
+              providerId: 'backup',
+              model: 'backup-1',
+              adapter: {
+                id: 'backup',
+                name: 'Backup',
+                capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 128_000 },
+                complete: async () => {
+                  fallbackCalls += 1
+                  return { text: 'should never run', toolCalls: [], model: 'backup-1', provider: 'backup' }
+                }
+              }
+            }
+          ]
+        }),
+      (err: unknown) => err instanceof HarnessError && err.code === 'TIMEOUT'
+    )
+
+    assert.equal(cliCalls, 1, 'Mutating CLI timeout must NOT retry')
+    assert.equal(fallbackCalls, 0, 'Mutating CLI timeout must NOT fail over to second model')
+    assert.equal(fs.readFileSync(targetPath, 'utf8'), 'HALF_WRITTEN')
+    assert.equal(fs.existsSync(extraPath), true)
+
+    const { events } = sessions.readEvents(session.id)
+    const started = events.find((e) => e.type === 'turn/started')
+    assert.ok(started && started.type === 'turn/started')
+    const undone = checkpoints.undoTurn(session.id, started.turnId, { force: true })
+    assert.equal(undone.ok, true)
+    assert.equal(fs.readFileSync(targetPath, 'utf8'), 'BEFORE', 'Undo must restore modified CLI file')
+    assert.equal(fs.existsSync(extraPath), false, 'Undo must remove newly created CLI file')
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(meta, { recursive: true, force: true })
   }
 })
 

@@ -540,44 +540,62 @@ export class AgentLoop {
         }
 
         steps = step
-        const response = await this.router.complete(
-          workingCandidates,
-          {
-            messages,
-            tools: selectedTools.length > 0 ? selectedTools : undefined,
-            temperature: resolvedTemp,
-            maxTokens: resolvedMaxTokens,
-            cwd: effectiveCwd,
-            effort: opts.effort,
-            permissionMode: permMode,
-            onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta }),
-            onCliToolEvent: (ev) => {
-              if (ev.phase === 'start') {
-                this.emit(sessionId, {
-                  type: 'tool/start',
-                  turnId,
-                  callId: ev.callId,
-                  name: ev.name,
-                  argsPreview: ev.summary ?? ''
-                })
-              } else {
-                this.emit(sessionId, {
-                  type: 'tool/end',
-                  turnId,
-                  callId: ev.callId,
-                  name: ev.name,
-                  isError: Boolean(ev.isError),
-                  durationMs: 0,
-                  outputPreview: ev.summary ?? ''
-                })
-              }
-            }
-          },
-          {
-            signal: controller.signal,
-            onEvent: (ev) => this.emit(sessionId, ev)
-          }
+        const isExternalCli = Boolean(
+          workingCandidates[0] && workingCandidates[0].adapter.capabilities.nativeTools === false
         )
+        const preSnap =
+          isExternalCli && this.checkpoints && effectiveCwd
+            ? this.checkpoints.snapshotWorkspaceBeforeExternalRun(sessionId, turnId, effectiveCwd)
+            : null
+        let response
+        try {
+          response = await this.router.complete(
+            workingCandidates,
+            {
+              messages,
+              tools: selectedTools.length > 0 ? selectedTools : undefined,
+              temperature: resolvedTemp,
+              maxTokens: resolvedMaxTokens,
+              cwd: effectiveCwd,
+              effort: opts.effort,
+              permissionMode: permMode,
+              onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta }),
+              onCliToolEvent: (ev) => {
+                if (ev.phase === 'start') {
+                  this.emit(sessionId, {
+                    type: 'tool/start',
+                    turnId,
+                    callId: ev.callId,
+                    name: ev.name,
+                    argsPreview: ev.summary ?? ''
+                  })
+                } else {
+                  this.emit(sessionId, {
+                    type: 'tool/end',
+                    turnId,
+                    callId: ev.callId,
+                    name: ev.name,
+                    isError: Boolean(ev.isError),
+                    durationMs: 0,
+                    outputPreview: ev.summary ?? ''
+                  })
+                }
+              }
+            },
+            {
+              signal: controller.signal,
+              onEvent: (ev) => this.emit(sessionId, ev)
+            }
+          )
+        } finally {
+          if (preSnap && this.checkpoints && effectiveCwd) {
+            try {
+              this.checkpoints.reconcileWorkspaceAfterExternalRun(sessionId, turnId, effectiveCwd, preSnap)
+            } catch {
+              /* ignore reconciliation failure */
+            }
+          }
+        }
 
         const winIdx = workingCandidates.findIndex(
           (c) => c.providerId === response.provider && c.model === response.model

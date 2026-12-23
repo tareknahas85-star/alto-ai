@@ -842,6 +842,11 @@ export class ProviderRouter {
             cause: err
           })
         }
+        // Critical #10: never retry or fail over after a CLI timed out mid-mutation
+        if (classified.code === 'TIMEOUT' && classified.retryable === false) {
+          this.recordFailure(key, classified)
+          throw classified
+        }
         // Distinguish user offline network from individual provider outage (ن7)
         if (classified.code === 'TRANSPORT') {
           const online = await checkNetworkOnline()
@@ -919,6 +924,11 @@ export class ProviderRouter {
             provider: candidate.providerId,
             cause: err
           })
+        }
+        // Critical #10: never retry or fail over after a CLI timed out mid-mutation
+        if (classified.code === 'TIMEOUT' && classified.retryable === false) {
+          this.recordFailure(key, classified)
+          throw classified
         }
         // Distinguish user offline network from individual provider outage (ن7)
         if (classified.code === 'TRANSPORT') {

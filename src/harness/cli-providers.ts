@@ -37,6 +37,7 @@ export interface CliEngineStatus {
 const isWin = process.platform === 'win32'
 
 const CLI_IDLE_TIMEOUT_MS = 600_000 // 10 minutes smart idle timeout (ن1)
+export const CLI_MAX_TOTAL_MS = 3 * 60 * 60 * 1000 // 3 hours hard wall-clock cap
 const CLI_CACHE_TTL_MS = 30_000
 
 let cliStatusCache: { at: number; items: CliEngineStatus[] } | null = null
@@ -316,6 +317,8 @@ function runCliProcess(opts: {
   env: NodeJS.ProcessEnv
   signal?: AbortSignal
   timeoutMs?: number
+  maxTotalMs?: number
+  didMutate?: () => boolean
   onLine: (line: string) => void
 }): Promise<{ code: number | null; stderr: string; stdout: string }> {
   return new Promise((resolve, reject) => {
@@ -337,9 +340,22 @@ function runCliProcess(opts: {
     let stderr = ''
     let settled = false
     const idleMs = opts.timeoutMs ?? CLI_IDLE_TIMEOUT_MS
+    const maxTotalMs = opts.maxTotalMs ?? CLI_MAX_TOTAL_MS
+
+    const makeTimeoutErr = (reason: string): HarnessError => {
+      const mutated = Boolean(opts.didMutate?.())
+      return new HarnessError(
+        'TIMEOUT',
+        mutated
+          ? `${reason} — paused safely without retrying because workspace files were already modified. Review changes or press Continue.`
+          : reason,
+        { retryable: !mutated, status: 504 }
+      )
+    }
 
     const cleanup = (): void => {
       clearTimeout(timer)
+      clearTimeout(totalTimer)
       opts.signal?.removeEventListener('abort', onAbort)
     }
 
@@ -356,15 +372,19 @@ function runCliProcess(opts: {
       abortAndReject(new HarnessError('ABORTED', 'CLI run aborted by user', { retryable: false }))
     }
 
+    const totalTimer = setTimeout(() => {
+      abortAndReject(makeTimeoutErr(`CLI run hit hard limit (${Math.round(maxTotalMs / 60_000)}m)`))
+    }, maxTotalMs)
+
     let timer = setTimeout(() => {
-      abortAndReject(new HarnessError('TIMEOUT', 'CLI run timed out waiting for output', { retryable: true }))
+      abortAndReject(makeTimeoutErr('CLI run timed out waiting for output'))
     }, idleMs)
 
     const bump = (): void => {
       if (settled) return
       clearTimeout(timer)
       timer = setTimeout(() => {
-        abortAndReject(new HarnessError('TIMEOUT', 'CLI run timed out waiting for output', { retryable: true }))
+        abortAndReject(makeTimeoutErr('CLI run timed out waiting for output'))
       }, idleMs)
     }
 
@@ -471,6 +491,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         cwd,
         env,
         signal,
+        didMutate: () => didMutate,
         onLine: (line) => {
           try {
             const j = JSON.parse(line) as {
@@ -575,6 +596,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
           cwd,
           env,
           signal,
+          didMutate: () => didMutate,
           onLine: (line) => {
             try {
               const j = JSON.parse(line) as {

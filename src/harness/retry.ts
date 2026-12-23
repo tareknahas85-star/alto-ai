@@ -60,6 +60,7 @@ export function computeLocalDelay(
 export interface RetryFailure {
   code: LlmErrorCode
   retryAfterMs?: number
+  retryable?: boolean
 }
 
 export type RetryDecision = { retry: false } | { retry: true; delayMs: number; nextAttemptCount: number }
@@ -70,7 +71,7 @@ export function decideRetry(
   attemptCount: number,
   random: () => number = Math.random
 ): RetryDecision {
-  if (failure.code === 'ABORTED') return { retry: false }
+  if (failure.code === 'ABORTED' || failure.retryable === false) return { retry: false }
 
   if (policy.mode === 'normal') {
     if (!policy.retryableCodes.includes(failure.code)) return { retry: false }
@@ -144,7 +145,7 @@ export async function withRetry<T>(
     } catch (err) {
       const classified = classifyError(err, opts.provider)
       const decision = decideRetry(
-        { code: classified.code, retryAfterMs: classified.retryAfterMs },
+        { code: classified.code, retryAfterMs: classified.retryAfterMs, retryable: classified.retryable },
         policy,
         attemptCount,
         random
