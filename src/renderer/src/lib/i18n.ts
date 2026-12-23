@@ -162,6 +162,7 @@ export interface UiStrings {
   noteRestartFail: (err: string) => string
   noteAddProjectFail: (err: string) => string
   noteSendFail: (err: string) => string
+  noteAborted: string
   noteInboxQueued: string
   noteInboxClaimed: string
   noteAborting: string
@@ -524,6 +525,7 @@ const AR: UiStrings = {
   noteRestartFail: (err) => `فشل إعادة التشغيل: ${err}`,
   noteAddProjectFail: (err) => `ما قدرنا نضيف المشروع: ${err}`,
   noteSendFail: (err) => `ما قدرنا نبعت الرسالة: ${err}`,
+  noteAborted: 'وقّفناها.',
   noteInboxQueued: 'وصلت رسالتك ورح تنضاف بأول الخطوة الجاية...',
   noteInboxClaimed: 'انضافت رسالتك وسط الشغل',
   noteAborting: 'عم يوقّف المهمة والعمليات...',
@@ -881,6 +883,7 @@ const EN: UiStrings = {
   noteRestartFail: (err) => `Restart failed: ${err}`,
   noteAddProjectFail: (err) => `Failed to add project: ${err}`,
   noteSendFail: (err) => `Failed to send message: ${err}`,
+  noteAborted: 'Stopped.',
   noteInboxQueued: 'Message queued — will be injected at the next step...',
   noteInboxClaimed: 'Mid-run message applied',
   noteAborting: 'Stopping task and child processes...',

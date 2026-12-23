@@ -708,9 +708,28 @@ export function App(): ReactElement {
         setPendingPrompt(null)
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      setGlobalNote(ui.noteSendFail(msg))
-      setRestoredDraft({ seq: Date.now(), text, attachments })
+      const code = (err as { code?: string })?.code
+      if (code === 'ABORTED') {
+        setGlobalNote(ui.noteAborted)
+      } else {
+        const msg = err instanceof Error ? err.message : String(err)
+        setGlobalNote(ui.noteSendFail(msg))
+        // Avoid duplicating a user message that was already persisted on the server
+        let alreadyPersisted = false
+        try {
+          const serverEvents = await harnessClient.getEvents(runSid)
+          const trimmed = text.trim()
+          const tail = serverEvents.slice(-8)
+          alreadyPersisted = tail.some(
+            (ev) => ev.type === 'user/message' && (ev.text ?? '').trim() === trimmed
+          )
+        } catch {
+          alreadyPersisted = false
+        }
+        if (!alreadyPersisted) {
+          setRestoredDraft({ seq: Date.now(), text, attachments })
+        }
+      }
     } finally {
       unsub()
       patchRunState(runSid, () => EMPTY_RUN_STATE)
@@ -1067,7 +1086,12 @@ export function App(): ReactElement {
             resetsAt={orchAsk.resetsAt}
             hasFreeOption={Boolean(orchAsk.freeOption)}
             lang={lang}
-            onWait={() => setOrchAsk(null)}
+            onWait={() => {
+              const p = pendingPrompt
+              if (p) setRestoredDraft({ seq: Date.now(), text: p.text, attachments: p.attachments })
+              setOrchAsk(null)
+              setPendingPrompt(null)
+            }}
             onUseFree={() => {
               const p = pendingPrompt
               setOrchAsk(null)
@@ -1080,6 +1104,8 @@ export function App(): ReactElement {
               }
             }}
             onStop={() => {
+              const p = pendingPrompt
+              if (p) setRestoredDraft({ seq: Date.now(), text: p.text, attachments: p.attachments })
               setOrchAsk(null)
               setPendingPrompt(null)
             }}
