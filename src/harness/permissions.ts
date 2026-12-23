@@ -96,20 +96,42 @@ export function isSafeReadOnlyShellCommand(command: string): boolean {
   return SAFE_SHELL_REGEXES.some((re) => re.test(trimmed))
 }
 
+const EXACT_ARGS_GRANT_TOOLS = new Set([
+  'shell_exec',
+  'job_start',
+  'desktop_act',
+  'web_fetch',
+  'publish_project',
+  'memory_delete',
+  'app_open'
+])
+
+function stableStringify(val: unknown): string {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val)
+  if (Array.isArray(val)) return `[${val.map((item) => stableStringify(item)).join(',')}]`
+  const rec = val as Record<string, unknown>
+  const keys = Object.keys(rec).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(rec[k])}`).join(',')}}`
+}
+
 function grantKeyFor(toolName: string, parsedArgs: Record<string, unknown>): string {
   if (toolName === 'shell_exec') {
-    const cmd = typeof parsedArgs.command === 'string' ? parsedArgs.command.trim() : JSON.stringify(parsedArgs)
+    const cmd = typeof parsedArgs.command === 'string' ? parsedArgs.command.trim() : stableStringify(parsedArgs)
     return `shell_exec:${cmd}`
+  }
+  if (EXACT_ARGS_GRANT_TOOLS.has(toolName)) {
+    return `${toolName}:${stableStringify(parsedArgs)}`
   }
   return toolName
 }
 
-function normalizeUrlForAllowCheck(raw: string): string {
+export function normalizeUrlForAllowCheck(raw: string): string {
   try {
     const u = new URL(raw.trim())
-    return `${u.protocol}//${u.host}${u.pathname}`.toLowerCase().replace(/\/+$/, '')
+    const cleanPath = u.pathname.replace(/\/+$/, '')
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${cleanPath}${u.search}`
   } catch {
-    return raw.trim().toLowerCase()
+    return raw.trim()
   }
 }
 

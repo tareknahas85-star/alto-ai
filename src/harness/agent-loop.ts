@@ -9,6 +9,7 @@ import { classifyError, HarnessError, type LlmErrorCode } from './errors'
 import type { MemoryStore } from './memory'
 import type { SkillStore } from './skills'
 import {
+  normalizeUrlForAllowCheck,
   PermissionGate,
   type ApprovalRequestEvent,
   type ApprovalResolvedEvent,
@@ -217,9 +218,11 @@ function extractUrlsFromText(text: string): string[] {
   const matches = text.match(/https?:\/\/[^\s"'`<>)\]]+/gi) ?? []
   const out: string[] = []
   for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;:!?؟،]+$/, '')
+    if (!cleaned) continue
     try {
-      const u = new URL(raw.replace(/[.,;:!?؟،]+$/, ''))
-      out.push(`${u.protocol}//${u.host}${u.pathname}`.toLowerCase().replace(/\/+$/, ''))
+      new URL(cleaned)
+      out.push(normalizeUrlForAllowCheck(cleaned))
     } catch {
       /* ignore malformed URL */
     }
