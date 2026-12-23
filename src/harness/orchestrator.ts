@@ -34,7 +34,7 @@ const PLANNING_RE =
   /خطة|خطط|صمم|معمارية|قارن|راجع|حلل بعمق|استراتيجية|architecture|design doc|roadmap|audit|refactor plan|compare/i
 
 const CODING_RE =
-  /ابني|ابنيلي|ابنيها|ساوي|ساويلي|سويلي|اعمل|اعملي|طلعلي|جهزلي|صمملي|برمجلي|عدّل|عدل|صلح|صلحلي|أصلح|ضبط|ضبطلي|أنشئ|انشئ|اختبر|شغّل|شغل|ملف|مجلد|كود|سيرفر|برمج|مشروع|نقطة|خطأ|ابحث في الانترنت|ابحث بالنت|ابحث على النت|آخر أخبار|(?:بدي|اعطيني|عطيني)\s+(?:موقع|صفحة|تطبيق|برنامج|لعبة|بوت|سكربت|أداة|اداة|داشبورد|تقرير|ملف|كود)|\b(build|create|fix|edit|test|run|npm|node|git|debug|bug|error|script|function|server|api|component|refactor|install|write|read|shell|search the web|web search)\b|https?:\/\//i
+  /ابني|ابنيلي|ابنيها|ساوي|ساويلي|سويلي|اعمل|اعملي|طلعلي|جهزلي|صمملي|برمجلي|عدّل|عدل|صلح|صلحلي|أصلح|ضبط|ضبطلي|أنشئ|انشئ|اختبر|شغّل|شغل|ملف|مجلد|كود|سيرفر|برمج|مشروع|نقطة|خطأ|ابحث في الانترنت|ابحث بالنت|ابحث على النت|آخر أخبار|(?:بدي|اعطيني|عطيني)\s+(?:متجر|محل|موقع|صفحة|تطبيق|برنامج|لعبة|بوت|سكربت|أداة|اداة|داشبورد|تقرير|ملف|كود)|\b(build|create|fix|edit|test|run|npm|node|git|debug|bug|error|script|function|server|api|component|refactor|install|write|read|shell|search the web|web search)\b|https?:\/\//i
 
 const CONTINUATION_RE =
   /^(?:اي|إي|ايه|آه|تمام|اوك|أوكي|يلا|بلش|نفذ|نفّذ|كمل|كمّل|تابع|استمر|موافق|go ahead|continue|proceed|yes|ok|do it|start)(?:\s+(?:بلش|نفذ|نفّذ|كمل|كمّل|من وين وقفت|شغّل|شغل))?[.!؟]*$/i
@@ -112,7 +112,7 @@ const CODING_STRONG_RE =
 const PLANNING_STRONG_RE =
   /opus|sonnet|pro|max|ultra|reasoner|\br1\b|thinking|480b|550b|120b|kimi-k3|qwen-?3\.8-max|gpt-5|\bo3\b/i
 
-const FAST_STRONG_RE = /flash-lite|flash|mini|haiku|35b|8b|fast|lightning|openrouter\/free/i
+const FAST_STRONG_RE = /(?:flash-lite|flash|\bmini\b|haiku|35b|8b|fast|lightning|openrouter\/free)/i
 
 const SMALL_MODEL_RE = /(?:^|[-_/])(?:lite|mini|3b|4b)(?=$|[-_/])/i
 

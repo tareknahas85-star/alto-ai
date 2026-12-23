@@ -32,7 +32,7 @@ import { enforceStepGrades, parseStrictJson, type OrchestratorBrain } from '../s
 import { pickCrossVendorReviewer, pickOrchestrator, pickStepExecutor } from '../src/harness/orchestrator-picker'
 import { normalizeUrlForAllowCheck, PermissionGate } from '../src/harness/permissions'
 import { previewPublish, publishProjectToGitHub, scanWorkspaceForSecrets } from '../src/harness/publish'
-import { isVisionRequest, visionBonusForModel } from '../src/harness/orchestrator'
+import { classifyTask, isVisionRequest, scoreModelForIntent, visionBonusForModel } from '../src/harness/orchestrator'
 import { createAdapterForProfile, ProviderRouter } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
 import { HarnessServer } from '../src/harness/server'
@@ -1464,6 +1464,13 @@ test('Important #14: OpenAIResponsesAdapter sends input_image, reasoning effort,
   } finally {
     globalThis.fetch = origFetch
   }
+})
+
+test('Important #16: FAST_STRONG_RE word-bounds mini and CODING_RE includes متجر/محل', () => {
+  assert.ok(scoreModelForIntent('gemini-3.5-pro', 'gemini', 'fast', true) < 42, 'gemini must not match mini')
+  assert.ok(scoreModelForIntent('gpt-5-mini', 'openai', 'fast', true) >= 42, 'gpt-5-mini must match \\bmini\\b')
+  assert.equal(classifyTask('بدي متجر لبيع الموبايلات').intent, 'coding')
+  assert.equal(classifyTask('بدي محل إلكتروني').intent, 'coding')
 })
 
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
