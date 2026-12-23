@@ -724,7 +724,7 @@ export class HarnessServer {
               title: userText.trim().slice(0, 80) || 'Turn',
               kind: routingMeta?.intent === 'coding' ? 'code' : 'text',
               grade: mode === 'plan_execute' ? 3 : 2,
-              status: 'verified',
+              status: 'done_unverified',
               files: [],
               checks: [],
               attempts: [

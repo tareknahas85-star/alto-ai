@@ -764,6 +764,48 @@ test('Critical #3: fix build script does not trigger design options, TaNa Lab pa
   }
 })
 
+test('Critical #4: unverified normal turns are recorded as done_unverified, NEVER verified', async () => {
+  const ws = mkTmp('alto-c4-ws-')
+  const metaDir = mkTmp('alto-c4-meta-')
+  const server = new HarnessServer({
+    sessionsRoot: path.join(metaDir, 'sessions'),
+    port: 0,
+    includeVirtualCli: false,
+    candidatesResolver: () => [
+      {
+        providerId: 'mock',
+        model: 'mock-1',
+        adapter: {
+          id: 'mock',
+          name: 'Mock',
+          capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 128_000 },
+          complete: async () => ({ text: 'Done without running checks', toolCalls: [], model: 'mock-1', provider: 'mock' })
+        }
+      }
+    ]
+  })
+  try {
+    const started = await server.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+    server.notebook.initOrLoad(ws, 'Test project')
+    const sid = ((await (await fetch(`${started.url}/v1/sessions`, { method: 'POST', headers, body: JSON.stringify({ title: 'c4', cwd: ws }) })).json()) as { session: { id: string } }).session.id
+    const turn = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'write a helper', mode: 'manual', cwd: ws })
+    })
+    assert.equal(turn.status, 200)
+    const nb = server.notebook.load(ws)
+    assert.ok(nb && nb.steps.length === 1)
+    assert.equal(nb!.steps[0].status, 'done_unverified')
+    assert.equal(nb!.steps.some((s) => s.status === 'verified'), false)
+  } finally {
+    await server.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')

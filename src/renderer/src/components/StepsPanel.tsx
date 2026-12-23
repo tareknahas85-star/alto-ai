@@ -15,6 +15,7 @@ interface StepsPanelProps {
 
 function StatusIcon({ status }: { status: NotebookStep['status'] }): ReactElement {
   if (status === 'verified') return <CheckCircle2 size={14} style={{ color: 'var(--teal)' }} />
+  if (status === 'done_unverified') return <Clock size={14} style={{ color: 'var(--muted)' }} />
   if (status === 'running') return <PlayCircle size={14} style={{ color: 'var(--orange)' }} />
   if (status === 'failed' || status === 'blocked') return <XCircle size={14} style={{ color: 'var(--danger)' }} />
   if (status === 'interrupted') return <ShieldAlert size={14} style={{ color: 'var(--orange)' }} />
@@ -177,7 +178,7 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
                 <div style={{ fontSize: 10.5, color: 'var(--muted)', display: 'flex', justifyContent: 'space-between' }}>
                   <span>{st.kind}</span>
                   <span>
-                    {st.status} · {st.attempts.length}
+                    {st.status === 'done_unverified' ? s.stepsDoneUnverified : st.status} · {st.attempts.length}
                   </span>
                 </div>
               </div>

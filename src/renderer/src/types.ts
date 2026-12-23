@@ -510,7 +510,7 @@ export const PRESET_META: Record<
   }
 }
 
-export type NotebookStepStatus = 'todo' | 'running' | 'interrupted' | 'failed' | 'verified' | 'blocked'
+export type NotebookStepStatus = 'todo' | 'running' | 'interrupted' | 'failed' | 'verified' | 'done_unverified' | 'blocked'
 export type StepGrade = 1 | 2 | 3 | 4
 
 export interface NotebookStepAttempt {

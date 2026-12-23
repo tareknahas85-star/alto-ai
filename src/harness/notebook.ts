@@ -4,7 +4,7 @@ import { quarantineCorruptFile, writeAtomicText, writeJsonAtomic } from './atomi
 import type { StepGrade } from './orchestrator-picker'
 import { ensureProjectAltoDir } from './projects'
 
-export type NotebookStepStatus = 'todo' | 'running' | 'interrupted' | 'failed' | 'verified' | 'blocked'
+export type NotebookStepStatus = 'todo' | 'running' | 'interrupted' | 'failed' | 'verified' | 'done_unverified' | 'blocked'
 export type NotebookStepKind = 'code' | 'ui' | 'doc' | 'image' | 'audio' | 'video' | 'research' | 'text'
 
 export interface StepCheck {
@@ -74,7 +74,9 @@ function renderNotebookMarkdown(nb: ProjectNotebook): string {
       const badge =
         st.status === 'verified'
           ? '✅'
-          : st.status === 'running'
+          : st.status === 'done_unverified'
+            ? '⚪'
+            : st.status === 'running'
             ? '⏳'
             : st.status === 'failed'
               ? '❌'

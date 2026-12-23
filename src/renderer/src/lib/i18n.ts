@@ -365,6 +365,7 @@ export interface UiStrings {
   stepsStageLabel: string
   stepsOrchLabel: string
   stepsStoppedTitle: string
+  stepsDoneUnverified: string
   stepsPublishBtn: string
   stepsDesignBtn: string
   stepsPublishPrivateOnly: string
@@ -716,6 +717,7 @@ const AR: UiStrings = {
   stepsStageLabel: 'المرحلة',
   stepsOrchLabel: 'الأوركستريتور',
   stepsStoppedTitle: 'وين وقف الشغل',
+  stepsDoneUnverified: 'خلص وما انفحص',
   stepsPublishBtn: 'نشر خاص على GitHub',
   stepsDesignBtn: 'اقترح 3 تصاميم',
   stepsPublishPrivateOnly: 'النشر بيكون خاص (Private) تلقائياً وبيفحص الأسرار قبل الرفع.',
@@ -1067,6 +1069,7 @@ const EN: UiStrings = {
   stepsStageLabel: 'Stage',
   stepsOrchLabel: 'Orchestrator',
   stepsStoppedTitle: 'Stopped At',
+  stepsDoneUnverified: 'Done (unverified)',
   stepsPublishBtn: 'Publish private to GitHub',
   stepsDesignBtn: 'Suggest 3 designs',
   stepsPublishPrivateOnly: 'Always defaults to Private and runs a secret scan before pushing.',
