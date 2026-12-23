@@ -40,6 +40,15 @@ class HarnessClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private attempts = 0
   private readonly listeners = new Map<string, Set<Listener>>()
+  private readonly reconnectListeners = new Set<() => void>()
+  private hasConnectedOnce = false
+
+  onReconnect(cb: () => void): () => void {
+    this.reconnectListeners.add(cb)
+    return () => {
+      this.reconnectListeners.delete(cb)
+    }
+  }
 
   private async getConn(force: boolean = false): Promise<RuntimeConn | null> {
     if (!force && this.conn) return this.conn
@@ -108,7 +117,12 @@ class HarnessClient {
       const ws = new WebSocket(`${conn.wsUrl}?token=${encodeURIComponent(conn.token)}`)
       this.ws = ws
       ws.addEventListener('open', () => {
+        const isReconnect = this.hasConnectedOnce || this.attempts > 0
+        this.hasConnectedOnce = true
         this.attempts = 0
+        if (isReconnect) {
+          for (const cb of this.reconnectListeners) cb()
+        }
       })
       ws.addEventListener('message', (msg) => {
         try {
@@ -690,6 +704,7 @@ class HarnessClient {
   }
 
   async listPendingApprovals(sessionId?: string): Promise<Array<{
+    sessionId?: string
     approvalId: string
     turnId: string
     callId: string
@@ -701,6 +716,7 @@ class HarnessClient {
     const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
     const { status, data } = await this.req<{
       approvals?: Array<{
+        sessionId?: string
         approvalId: string
         turnId: string
         callId: string

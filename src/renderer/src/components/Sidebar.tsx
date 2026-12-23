@@ -7,6 +7,7 @@ interface SidebarProps {
   sessions: SessionMeta[]
   activeId: string | null
   runningSessionIds: string[]
+  pendingApprovalSessionIds?: string[]
   projects: ProjectRecord[]
   activeProjectId: string | null
   searchQuery: string
@@ -34,6 +35,7 @@ export function Sidebar({
   sessions,
   activeId,
   runningSessionIds,
+  pendingApprovalSessionIds = [],
   projects,
   activeProjectId,
   searchQuery,
@@ -169,6 +171,18 @@ export function Sidebar({
               title={sess.title}
             >
               <span className="session-title">{sess.title}</span>
+              {pendingApprovalSessionIds.includes(sess.id) && (
+                <span
+                  title={s.waitingApprovalHint}
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: 'var(--orange)',
+                    flexShrink: 0
+                  }}
+                />
+              )}
               {runningSessionIds.includes(sess.id) && (
                 <span className="session-running-dot" title={s.runningInBg} />
               )}

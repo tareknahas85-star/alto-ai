@@ -168,6 +168,7 @@ export interface UiStrings {
   noteAborting: string
   noteCompacted: string
   noteWaitingApproval: (tool: string) => string
+  waitingApprovalHint: string
   noteToolRunning: (name: string) => string
   noteToolError: (name: string) => string
   noteToolDone: (name: string, ms: number) => string
@@ -531,6 +532,7 @@ const AR: UiStrings = {
   noteAborting: 'عم يوقّف المهمة والعمليات...',
   noteCompacted: 'انضغط السياق تلقائياً ليضل الشغل سريع ونظيف',
   noteWaitingApproval: (tool) => `🛡️ ناطر موافقتك على: ${tool}`,
+  waitingApprovalHint: 'بانتظار موافقتك',
   noteToolRunning: (name) => `أداة: ${name}`,
   noteToolError: (name) => `خطأ بـ ${name}`,
   noteToolDone: (name, ms) => `خلصت ${name} (${ms}ms)`,
@@ -889,6 +891,7 @@ const EN: UiStrings = {
   noteAborting: 'Stopping task and child processes...',
   noteCompacted: 'Context compacted automatically to stay fast',
   noteWaitingApproval: (tool) => `🛡️ Waiting for approval: ${tool}`,
+  waitingApprovalHint: 'Waiting for your approval',
   noteToolRunning: (name) => `Tool: ${name}`,
   noteToolError: (name) => `Error in ${name}`,
   noteToolDone: (name, ms) => `Finished ${name} (${ms}ms)`,

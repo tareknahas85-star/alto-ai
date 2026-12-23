@@ -353,6 +353,54 @@ export function App(): ReactElement {
     [runStates]
   )
 
+  const pendingApprovalSessionIds = useMemo(
+    () => Object.keys(runStates).filter((id) => Boolean(runStates[id]?.pendingApproval)),
+    [runStates]
+  )
+
+  const syncPendingApprovals = useCallback(async (): Promise<void> => {
+    try {
+      const list = await harnessClient.listPendingApprovals()
+      const bySession = new Map<string, (typeof list)[number]>()
+      for (const item of list) {
+        if (item.sessionId && !bySession.has(item.sessionId)) {
+          bySession.set(item.sessionId, item)
+        }
+      }
+      setRunStates((prev) => {
+        const next: Record<string, SessionRunState> = { ...prev }
+        let changed = false
+        for (const [sid, cur] of Object.entries(prev)) {
+          const hit = bySession.get(sid) ?? null
+          if ((cur.pendingApproval?.approvalId ?? null) !== (hit?.approvalId ?? null)) {
+            next[sid] = { ...cur, pendingApproval: hit }
+            changed = true
+          }
+        }
+        for (const [sid, hit] of bySession.entries()) {
+          if (!prev[sid]) {
+            next[sid] = { ...EMPTY_RUN_STATE, pendingApproval: hit }
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    } catch {
+      /* ignore transient fetch error */
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!health.ok) return
+    void syncPendingApprovals()
+  }, [health.ok, activeSessionId, syncPendingApprovals])
+
+  useEffect(() => {
+    return harnessClient.onReconnect(() => {
+      void syncPendingApprovals()
+    })
+  }, [syncPendingApprovals])
+
   const activeRunState = activeSessionId ? runStates[activeSessionId] ?? EMPTY_RUN_STATE : EMPTY_RUN_STATE
   const activeEvents = activeSessionId ? eventsBySession[activeSessionId] ?? [] : []
 
@@ -942,6 +990,7 @@ export function App(): ReactElement {
         sessions={filteredSessions}
         activeId={activeSessionId}
         runningSessionIds={runningSessionIds}
+        pendingApprovalSessionIds={pendingApprovalSessionIds}
         projects={projects}
         activeProjectId={activeProjectId}
         searchQuery={searchQuery}

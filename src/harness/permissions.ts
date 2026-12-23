@@ -368,10 +368,12 @@ export class PermissionGate {
     return true
   }
 
-  listPending(sessionId?: string): Array<Omit<ApprovalRequestEvent, 'type'>> {
-    const out: Array<Omit<ApprovalRequestEvent, 'type'>> = []
+  listPending(sessionId?: string): Array<Omit<ApprovalRequestEvent, 'type'> & { sessionId: string }> {
+    const out: Array<Omit<ApprovalRequestEvent, 'type'> & { sessionId: string }> = []
     for (const entry of this.pending.values()) {
-      if (!sessionId || entry.sessionId === sessionId) out.push(entry.meta)
+      if (!sessionId || entry.sessionId === sessionId) {
+        out.push({ ...entry.meta, sessionId: entry.sessionId })
+      }
     }
     return out
   }
