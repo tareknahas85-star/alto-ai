@@ -121,7 +121,7 @@ export function classifyError(err: unknown, provider?: string): HarnessError {
     status?: number
     message?: string
     headers?: unknown
-    cause?: { code?: string; name?: string; message?: string }
+    cause?: { code?: string; name?: string; message?: string; cause?: { code?: string; name?: string; message?: string } }
   }
   const message =
     err instanceof Error
@@ -130,8 +130,16 @@ export function classifyError(err: unknown, provider?: string): HarnessError {
         ? obj.message
         : String(err ?? 'Unknown error')
 
-  const errCode =
-    typeof obj.code === 'string' ? obj.code : typeof obj.cause?.code === 'string' ? obj.cause.code : undefined
+  let errCode: string | undefined
+  let cur: unknown = obj
+  for (let depth = 0; depth < 4 && cur && typeof cur === 'object'; depth++) {
+    const c = (cur as { code?: unknown }).code
+    if (typeof c === 'string' && c.trim()) {
+      errCode = c.trim()
+      break
+    }
+    cur = (cur as { cause?: unknown }).cause
+  }
 
   if (
     obj.name === 'APIConnectionTimeoutError' ||
@@ -182,11 +190,15 @@ export function classifyError(err: unknown, provider?: string): HarnessError {
 
   if (
     (errCode && NETWORK_CODES.has(errCode)) ||
-    /fetch failed|econnreset|etimedout|enotfound|econnrefused|epipe/i.test(message)
+    /fetch failed|econnreset|etimedout|enotfound|econnrefused|epipe|connection error/i.test(message)
   ) {
     const isTimeout =
       errCode === 'ETIMEDOUT' || errCode === 'UND_ERR_CONNECT_TIMEOUT' || /timed?\s*out/i.test(message)
-    return new HarnessError(isTimeout ? 'TIMEOUT' : 'TRANSPORT', message, {
+    const enrichedMsg =
+      errCode && !message.toUpperCase().includes(errCode.toUpperCase())
+        ? `${message} (${errCode})`
+        : message
+    return new HarnessError(isTimeout ? 'TIMEOUT' : 'TRANSPORT', enrichedMsg, {
       retryable: true,
       provider,
       cause: err

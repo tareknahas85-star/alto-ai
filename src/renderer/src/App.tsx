@@ -174,6 +174,7 @@ export function App(): ReactElement {
   const [designOptions, setDesignOptions] = useState<DesignOption[]>([])
   const [orchAsk, setOrchAsk] = useState<Extract<OrchestratorStateResponse['pick'], { kind: 'ask_owner' }> | null>(null)
   const [pendingPrompt, setPendingPrompt] = useState<{ text: string; attachments?: AttachmentInput[] } | null>(null)
+  const [freeApprovedSessions, setFreeApprovedSessions] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId
@@ -611,7 +612,8 @@ export function App(): ReactElement {
         ? activeProject.path
         : undefined
     if (!sid) {
-      const title = text.trim() || attachments?.[0]?.name || ui.defaultSessionTitle
+      const cleanedTitle = text.replace(/\[Saved attachment on disk:[^\]]*\]/gi, '').replace(/\s+/g, ' ').trim()
+      const title = cleanedTitle || attachments?.[0]?.name || ui.defaultSessionTitle
       const created = await harnessClient.createSession({ title: title.slice(0, 60), cwd: targetCwd })
       sid = created.id
       setActiveSessionId(sid)
@@ -731,6 +733,7 @@ export function App(): ReactElement {
     }))
 
     try {
+      const effectiveAllowFree = opts?.allowFreeOrchestrator === true || Boolean(freeApprovedSessions[runSid])
       const turnResp = await harnessClient.runTurn(runSid, {
         text,
         providerId: selectedModel?.providerId ?? providers.activeId,
@@ -744,7 +747,7 @@ export function App(): ReactElement {
         permissionMode,
         mcpServerIds: activeMcpIds,
         checkDesign: !opts?.skipDesignCheck && Boolean(targetCwd),
-        allowFreeOrchestrator: opts?.allowFreeOrchestrator === true
+        allowFreeOrchestrator: effectiveAllowFree
       })
       if (turnResp.status === 'needs_design') {
         setDesignOptions(turnResp.options)
@@ -1133,6 +1136,7 @@ export function App(): ReactElement {
         {orchAsk && (
           <OwnerAskCard
             resetsAt={orchAsk.resetsAt}
+            reason={orchAsk.reason}
             hasFreeOption={Boolean(orchAsk.freeOption)}
             lang={lang}
             onWait={() => {
@@ -1143,6 +1147,9 @@ export function App(): ReactElement {
             }}
             onUseFree={() => {
               const p = pendingPrompt
+              if (activeSessionId) {
+                setFreeApprovedSessions((prev) => ({ ...prev, [activeSessionId]: true }))
+              }
               setOrchAsk(null)
               setPendingPrompt(null)
               if (p) {

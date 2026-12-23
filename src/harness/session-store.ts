@@ -86,6 +86,14 @@ export interface SessionMeta {
   eventCount: number
 }
 
+export function cleanTitleFromUserText(text: string): string {
+  return text
+    .replace(/\[Saved attachment on disk:[^\]]*\]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60)
+}
+
 function writeMetaAtomic(filePath: string, meta: SessionMeta): void {
   writeJsonAtomic(filePath, meta)
 }
@@ -260,7 +268,7 @@ export class SessionStore {
 
     const nextTitle =
       payload.type === 'user/message' && existing && existing.title === 'محادثة جديدة'
-        ? payload.text.replace(/\s+/g, ' ').trim().slice(0, 60) || existing.title
+        ? cleanTitleFromUserText(payload.text) || existing.title
         : existing?.title ?? 'محادثة جديدة'
 
     const nextMeta: SessionMeta = {

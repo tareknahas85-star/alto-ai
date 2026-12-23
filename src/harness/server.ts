@@ -21,7 +21,7 @@ import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type Memo
 import { ModelRegistry, type ModelCard } from './model-registry'
 import { NotebookManager } from './notebook'
 import { registerOfficeTools } from './office-tools'
-import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
+import { BAD_MODEL_RE, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
 import { enforceStepGrades, LlmOrchestratorBrain } from './orchestrator-brain'
 import { pickOrchestrator } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
@@ -569,6 +569,9 @@ export class HarnessServer {
           this.sessions.getSession(sessionId)?.cwd ??
           undefined
         resetUiActionCount(sessionId)
+        if (this.includeVirtualCli && !this.candidatesResolver) {
+          await detectCliStatusesAsync(false).catch(() => [])
+        }
         const { profiles: effectiveProfiles, confidential: isConfidential } = this.getAllowedProfiles(effectiveCwd)
         if (isConfidential && !effectiveProfiles.some((p) => p.enabled)) {
           sendJson(req, res, 400, {
@@ -597,23 +600,54 @@ export class HarnessServer {
 
         // Stage 3 (#1): Auto / Plan-Execute always starts with pickOrchestrator (latest Opus -> paid Gemini -> OpenAI), NEVER silent free!
         let pickedOrchCard: ReturnType<typeof pickOrchestrator> | undefined
-        if (
-          (mode === 'auto' || mode === 'plan_execute') &&
-          !this.candidatesResolver
-        ) {
+        let orchestratorScopedCards: ModelCard[] = []
+        const hasImageAttachment = attachments.some((a) => a.kind === 'image')
+        const isImageTurn = hasImageAttachment && isVisionRequest(userText, true)
+        const getFreshScopedCards = (): ModelCard[] => {
           const activeAccountIds = new Set(effectiveProfiles.filter((p) => p.enabled !== false).map((p) => p.id))
           if (!this.modelRegistry.listCards().some((c) => activeAccountIds.has(c.accountId))) {
             this.modelRegistry.syncFromProfilesDirect(effectiveProfiles)
           }
-          const scopedCards = this.modelRegistry.listCards().filter((c) => activeAccountIds.has(c.accountId))
-          const orchPick = pickOrchestrator(scopedCards, this.quotaLedger, {
+          const nowTs = Date.now()
+          const cooledKeys = new Set(
+            this.router
+              .getHealth()
+              .filter((h) => h.blockedUntil && h.blockedUntil > nowTs)
+              .map((h) => h.key)
+          )
+          const base = this.modelRegistry
+            .listCards()
+            .filter((c) => activeAccountIds.has(c.accountId) && !cooledKeys.has(c.key))
+          if (isImageTurn) {
+            const hasNonCliVision = base.some((c) => !c.accountId.startsWith('__cli_') && c.input.includes('image'))
+            if (hasNonCliVision) {
+              return base.filter((c) => !c.accountId.startsWith('__cli_'))
+            }
+          }
+          return base
+        }
+        if (
+          (mode === 'auto' || mode === 'plan_execute') &&
+          !this.candidatesResolver
+        ) {
+          orchestratorScopedCards = getFreshScopedCards()
+          const orchPick = pickOrchestrator(orchestratorScopedCards, this.quotaLedger, {
             minOrchestratorContext: 200_000,
             orchestratorOrder: ['claude', 'gemini', 'openai'],
             confidential: isConfidential
           })
           pickedOrchCard = orchPick
           if (orchPick.kind === 'ask_owner' && body.allowFreeOrchestrator !== true) {
-            sendJson(req, res, 200, { status: 'ask_owner', pick: orchPick })
+            const unreachableProxies = detectCliStatuses().filter((s) => s.proxyUnreachable)
+            const proxyUrls = [...new Set(unreachableProxies.map((s) => s.proxyUrl).filter((x): x is string => Boolean(x)))]
+            const reason =
+              unreachableProxies.length > 0
+                ? `بروكسي ${unreachableProxies.map((s) => s.kind).join('/')} المحلي (${proxyUrls.join(', ')}) مسكّر حالياً.`
+                : undefined
+            sendJson(req, res, 200, {
+              status: 'ask_owner',
+              pick: reason ? { ...orchPick, reason } : orchPick
+            })
             return
           }
         }
@@ -664,13 +698,44 @@ export class HarnessServer {
                 adapter: createAdapterForProfile(prof)
               }
               const orchKey = `${orchCand.providerId}:${orchCand.model}`
-              const paidOnlyRest = candidates.filter((c) => {
-                if (`${c.providerId}:${c.model}` === orchKey) return false
-                const card = this.modelRegistry.getCard(`${c.providerId}:${c.model}`)
-                if (card) return card.cost !== 'free'
-                const cp = effectiveProfiles.find((p) => p.id === c.providerId)
-                return cp ? cp.preset !== 'openrouter' && cp.preset !== 'apinex' && cp.preset !== 'nvidia' && cp.preset !== 'ollama' : false
-              })
+              const paidOnlyMap = new Map<string, ProviderCandidate>()
+              for (const c of candidates) {
+                const ck = `${c.providerId}:${c.model}`
+                if (ck === orchKey) continue
+                const card = this.modelRegistry.getCard(ck)
+                const isPaid = card
+                  ? card.cost !== 'free'
+                  : (() => {
+                      const cp = effectiveProfiles.find((p) => p.id === c.providerId)
+                      return cp ? cp.preset !== 'openrouter' && cp.preset !== 'apinex' && cp.preset !== 'nvidia' && cp.preset !== 'ollama' : false
+                    })()
+                if (isPaid) paidOnlyMap.set(ck, c)
+              }
+              // Include other open paid/account orchestrator cards (e.g. Codex, paid Gemini, OpenAI)
+              const orderRank = (provider: string): number => {
+                const idx = ['claude', 'gemini', 'openai'].indexOf(provider)
+                return idx >= 0 ? idx : 99
+              }
+              const extraPaidCards = orchestratorScopedCards
+                .filter(
+                  (c) =>
+                    c.key !== orchKey &&
+                    !paidOnlyMap.has(c.key) &&
+                    c.cost !== 'free' &&
+                    this.quotaLedger.isOpen(c)
+                )
+                .sort((a, b) => orderRank(a.provider) - orderRank(b.provider))
+              for (const card of extraPaidCards) {
+                const cp = effectiveProfiles.find((p) => p.id === card.accountId && p.enabled !== false)
+                if (!cp) continue
+                paidOnlyMap.set(card.key, {
+                  providerId: cp.id,
+                  providerLabel: cp.label,
+                  model: card.modelId,
+                  adapter: createAdapterForProfile(cp)
+                })
+              }
+              const paidOnlyRest = [...paidOnlyMap.values()]
               candidates = body.allowFreeOrchestrator === true
                 ? [orchCand, ...candidates.filter((c) => `${c.providerId}:${c.model}` !== orchKey)]
                 : [orchCand, ...paidOnlyRest]
@@ -908,21 +973,48 @@ export class HarnessServer {
           }
         }
 
-        const result = await this.loop.runTurn({
-          sessionId,
-          userText,
-          candidates,
-          plannerCandidates,
-          routingMode: mode,
-          permissionMode,
-          effort,
-          routing: routingMeta,
-          attachments: attachments.length > 0 ? attachments : undefined,
-          extraTools,
-          systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
-          maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
-          cwd: effectiveCwd
-        })
+        let result: Awaited<ReturnType<AgentLoop['runTurn']>>
+        try {
+          result = await this.loop.runTurn({
+            sessionId,
+            userText,
+            candidates,
+            plannerCandidates,
+            routingMode: mode,
+            permissionMode,
+            effort,
+            routing: routingMeta,
+            attachments: attachments.length > 0 ? attachments : undefined,
+            extraTools,
+            systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
+            maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
+            cwd: effectiveCwd
+          })
+        } catch (err) {
+          if (
+            !isConfidential &&
+            !this.candidatesResolver &&
+            pickedOrchCard?.kind === 'use' &&
+            body.allowFreeOrchestrator !== true
+          ) {
+            const retryPick = pickOrchestrator(getFreshScopedCards(), this.quotaLedger, {
+              minOrchestratorContext: 200_000,
+              orchestratorOrder: ['claude', 'gemini', 'openai'],
+              confidential: false
+            })
+            if (retryPick.kind === 'ask_owner' && retryPick.freeOption) {
+              sendJson(req, res, 200, {
+                status: 'ask_owner',
+                pick: {
+                  ...retryPick,
+                  reason: err instanceof Error ? err.message.slice(0, 220) : undefined
+                }
+              })
+              return
+            }
+          }
+          throw err
+        }
         if (effectiveCwd && (projectNb || mode === 'plan_execute')) {
           try {
             const nb = this.notebook.initOrLoad(effectiveCwd, userText.slice(0, 200))

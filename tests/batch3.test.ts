@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -9,7 +11,7 @@ import { PDFDocument } from 'pdf-lib'
 import { AgentLoop } from '../src/harness/agent-loop'
 import { isBlockedShellCommand, registerCoreTools, translateAndChainForPowerShell } from '../src/harness/builtin-tools'
 import { CheckpointManager } from '../src/harness/checkpoints'
-import { CLI_MAX_TOTAL_MS } from '../src/harness/cli-providers'
+import { CLI_MAX_TOTAL_MS, detectConfiguredLocalProxy, makeCliFailureError, probeTcpPort } from '../src/harness/cli-providers'
 import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
 import {
@@ -36,7 +38,7 @@ import { classifyTask, isVisionRequest, scoreModelForIntent, visionBonusForModel
 import { createAdapterForProfile, ProviderRouter } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
 import { HarnessServer, resolveOpenPathAction } from '../src/harness/server'
-import { SessionStore } from '../src/harness/session-store'
+import { cleanTitleFromUserText, SessionStore } from '../src/harness/session-store'
 import { SkillStore } from '../src/harness/skills'
 import { StepRunner } from '../src/harness/step-runner'
 import { fenceUntrusted, ToolRegistry } from '../src/harness/tools'
@@ -1898,5 +1900,203 @@ test('Regression fixes (#1-#6, #9): confidential enforcement, needs_design & ask
     await server.stop()
     fs.rmSync(ws, { recursive: true, force: true })
     fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
+test('v2.1.2: CLI ECONNREFUSED cooldown, local proxy probe, clean title, ask_owner fallback, and vision safety', async () => {
+  // 1. makeCliFailureError classification
+  const connErr = makeCliFailureError('claude', '__cli_claude__', 'API Error: Connection refused (ECONNREFUSED)')
+  assert.equal(connErr.code, 'TRANSPORT')
+  assert.equal(connErr.retryable, false)
+  assert.equal(connErr.status, 503)
+
+  const rlErr = makeCliFailureError('codex', '__cli_codex__', '429 rate limit exceeded')
+  assert.equal(rlErr.code, 'RATE_LIMIT')
+  assert.equal(rlErr.status, 429)
+
+  const authErr = makeCliFailureError('claude', '__cli_claude__', 'Not logged in. Please run login.')
+  assert.equal(authErr.code, 'AUTH')
+  assert.equal(authErr.status, 401)
+
+  const srvErr = makeCliFailureError('claude', '__cli_claude__', 'Unexpected crash code 2')
+  assert.equal(srvErr.code, 'SERVER')
+  assert.equal(srvErr.retryable, false)
+
+  // 2. probeTcpPort on open vs closed ephemeral port
+  const tcpServer = net.createServer()
+  await new Promise<void>((resolve) => tcpServer.listen(0, '127.0.0.1', () => resolve()))
+  const openPort = (tcpServer.address() as net.AddressInfo).port
+  try {
+    assert.equal(await probeTcpPort('127.0.0.1', openPort, 400), true)
+  } finally {
+    await new Promise<void>((resolve) => tcpServer.close(() => resolve()))
+  }
+  assert.equal(await probeTcpPort('127.0.0.1', openPort, 250), false)
+
+  // 3. detectConfiguredLocalProxy respects ANTHROPIC_BASE_URL for loopback only
+  const prevBase = process.env.ANTHROPIC_BASE_URL
+  try {
+    process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:31415'
+    const detected = detectConfiguredLocalProxy('claude')
+    assert.deepEqual(detected, { url: 'http://127.0.0.1:31415', host: '127.0.0.1', port: 31415 })
+    process.env.ANTHROPIC_BASE_URL = 'https://api.anthropic.com'
+    assert.equal(detectConfiguredLocalProxy('claude'), null)
+  } finally {
+    if (prevBase === undefined) delete process.env.ANTHROPIC_BASE_URL
+    else process.env.ANTHROPIC_BASE_URL = prevBase
+  }
+
+  // 4. cleanTitleFromUserText strips [Saved attachment on disk: ...]
+  assert.equal(
+    cleanTitleFromUserText('شو رأيك ب هي الهوية البصرية [Saved attachment on disk: C:\\x\\foo.png (image/png, 4443.4 KB)]'),
+    'شو رأيك ب هي الهوية البصرية'
+  )
+
+  // 5. ProviderRouter cools down CLI ECONNREFUSED and records in QuotaLedger, then falls back cleanly
+  const qDir = mkTmp('alto-v212-q-')
+  const q = new QuotaLedger(path.join(qDir, 'quota.json'))
+  const router = new ProviderRouter({ quotaLedger: q })
+  try {
+    let fallbackCalled = false
+    const res = await router.complete(
+      [
+        {
+          providerId: '__cli_claude__',
+          model: 'opus',
+          adapter: {
+            id: '__cli_claude__',
+            name: 'Claude CLI',
+            capabilities: { nativeTools: false, streaming: false, systemRole: true },
+            complete: async () => {
+              throw makeCliFailureError('claude', '__cli_claude__', 'Connection refused (ECONNREFUSED) http://127.0.0.1:31415')
+            }
+          }
+        },
+        {
+          providerId: 'free-gem',
+          model: 'gemini-3.5-flash-lite',
+          adapter: {
+            id: 'free-gem',
+            name: 'Gemini',
+            capabilities: { nativeTools: true, streaming: false, systemRole: true },
+            complete: async () => {
+              fallbackCalled = true
+              return { text: 'ok from free', toolCalls: [], model: 'gemini-3.5-flash-lite', provider: 'free-gem' }
+            }
+          }
+        }
+      ],
+      { messages: [{ role: 'user', content: 'hi' }] }
+    )
+    assert.equal(fallbackCalled, true)
+    assert.equal(res.text, 'ok from free')
+    const h = router.getHealth().find((e) => e.key === '__cli_claude__:opus')
+    assert.ok(h?.blockedUntil && h.blockedUntil > Date.now())
+    assert.equal(q.isOpen({ key: '__cli_claude__:opus', accountId: '__cli_claude__' }), false)
+  } finally {
+    fs.rmSync(qDir, { recursive: true, force: true })
+  }
+
+  // 6. HarnessServer live test: paid orchestrator fails with ECONNREFUSED -> returns ask_owner with freeOption -> allowFreeOrchestrator succeeds
+  const mockFree = http.createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: 'chatcmpl-free',
+          model: 'gemini-3.5-flash-lite',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'FREE_OK' }, finish_reason: 'stop' }]
+        })
+      )
+    })
+  })
+  await new Promise<void>((resolve) => mockFree.listen(0, '127.0.0.1', () => resolve()))
+  const mockFreePort = (mockFree.address() as net.AddressInfo).port
+  const deadSrv = net.createServer()
+  await new Promise<void>((resolve) => deadSrv.listen(0, '127.0.0.1', () => resolve()))
+  const deadPort = (deadSrv.address() as net.AddressInfo).port
+  await new Promise<void>((resolve) => deadSrv.close(() => resolve()))
+
+  const srvMeta = mkTmp('alto-v212-srv-')
+  const srvWs = mkTmp('alto-v212-ws-')
+  const server = new HarnessServer({ sessionsRoot: path.join(srvMeta, 'sessions'), port: 0, includeVirtualCli: false })
+  try {
+    const started = await server.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+    const sRes = await fetch(`${started.url}/v1/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ title: 'محادثة جديدة', cwd: srvWs })
+    })
+    const sid = ((await sRes.json()) as { session: { id: string } }).session.id
+
+    await fetch(`${started.url}/v1/config/providers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        activeId: 'paid-dead',
+        profiles: [
+          {
+            id: 'paid-dead',
+            label: 'Claude Dead',
+            preset: 'anthropic',
+            baseURL: `http://127.0.0.1:${deadPort}/v1/`,
+            apiKey: 'sk-ant-dead',
+            model: 'claude-opus-4-6',
+            enabled: true,
+            costTier: 'paid_key'
+          },
+          {
+            id: 'gem-free',
+            label: 'Gemini Free',
+            preset: 'custom',
+            baseURL: `http://127.0.0.1:${mockFreePort}/v1`,
+            apiKey: 'fake-key',
+            model: 'gemini-3.5-flash-lite',
+            enabled: true,
+            costTier: 'free',
+            streaming: false
+          }
+        ]
+      })
+    })
+    server.modelRegistry.upsertCard(
+      makeCard({ key: 'paid-dead:claude-opus-4-6', accountId: 'paid-dead', provider: 'claude', modelId: 'claude-opus-4-6', cost: 'paid_key' })
+    )
+    server.modelRegistry.upsertCard(
+      makeCard({ key: 'gem-free:gemini-3.5-flash-lite', accountId: 'gem-free', provider: 'gemini', modelId: 'gemini-3.5-flash-lite', cost: 'free' })
+    )
+
+    const turn1 = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'مرحبا [Saved attachment on disk: C:\\x\\a.png (image/png, 10 KB)]', mode: 'auto', checkDesign: false, cwd: srvWs })
+    })
+    assert.equal(turn1.status, 200)
+    const j1 = (await turn1.json()) as { status?: string; pick?: { kind?: string; freeOption?: { modelId?: string }; reason?: string } }
+    assert.equal(j1.status, 'ask_owner')
+    assert.equal(j1.pick?.kind, 'ask_owner')
+    assert.equal(j1.pick?.freeOption?.modelId, 'gemini-3.5-flash-lite')
+    assert.ok(j1.pick?.reason)
+
+    const turn2 = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'مرحبا [Saved attachment on disk: C:\\x\\a.png (image/png, 10 KB)]', mode: 'auto', allowFreeOrchestrator: true, checkDesign: false, cwd: srvWs })
+    })
+    assert.equal(turn2.status, 200)
+    const j2 = (await turn2.json()) as { result?: { text?: string; model?: string } }
+    assert.equal(j2.result?.text, 'FREE_OK')
+    assert.equal(j2.result?.model, 'gemini-3.5-flash-lite')
+
+    // Confirm auto-title stripped [Saved attachment on disk: ...]
+    const metaAfter = server.sessions.getSession(sid)
+    assert.equal(metaAfter?.title, 'مرحبا')
+  } finally {
+    await server.stop()
+    await new Promise<void>((resolve) => mockFree.close(() => resolve()))
+    fs.rmSync(srvWs, { recursive: true, force: true })
+    fs.rmSync(srvMeta, { recursive: true, force: true })
   }
 })

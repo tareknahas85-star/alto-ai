@@ -1,6 +1,7 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { killProcessTree } from './builtin-tools'
@@ -32,6 +33,8 @@ export interface CliEngineStatus {
   defaultModel: string
   models: string[]
   modelEntries?: CliModelEntry[]
+  proxyUrl?: string
+  proxyUnreachable?: boolean
 }
 
 const isWin = process.platform === 'win32'
@@ -293,19 +296,105 @@ function getCliSpecs(): Array<{
   ]
 }
 
+export function detectConfiguredLocalProxy(
+  kind: CliEngineKind
+): { url: string; host: string; port: number } | null {
+  try {
+    let rawUrl: string | undefined
+    if (kind === 'claude') {
+      if (process.env.ANTHROPIC_BASE_URL?.trim()) {
+        rawUrl = process.env.ANTHROPIC_BASE_URL.trim()
+      } else {
+        const settingsPath = path.join(os.homedir(), '.claude', 'settings.json')
+        if (fs.existsSync(settingsPath)) {
+          const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
+            env?: Record<string, unknown>
+          }
+          if (typeof parsed.env?.ANTHROPIC_BASE_URL === 'string' && parsed.env.ANTHROPIC_BASE_URL.trim()) {
+            rawUrl = parsed.env.ANTHROPIC_BASE_URL.trim()
+          }
+        }
+      }
+    } else if (kind === 'codex') {
+      const configPath = path.join(os.homedir(), '.codex', 'config.toml')
+      if (fs.existsSync(configPath)) {
+        const toml = fs.readFileSync(configPath, 'utf8')
+        const provMatch = toml.match(/^\s*model_provider\s*=\s*"([^"]+)"/m)
+        const provName = provMatch?.[1]?.trim()
+        if (provName) {
+          const escaped = provName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          const sectionRe = new RegExp(`^\\s*\\[model_providers\\.${escaped}\\]\\s*$([\\s\\S]*?)(?=^\\s*\\[|\\s*$)`, 'm')
+          const sectionMatch = toml.match(sectionRe)
+          const baseMatch = sectionMatch?.[1]?.match(/^\s*base_url\s*=\s*"([^"]+)"/m)
+          if (baseMatch?.[1]?.trim()) rawUrl = baseMatch[1].trim()
+        } else {
+          const fallbackMatch = toml.match(/^\s*base_url\s*=\s*"([^"]+)"/m)
+          if (fallbackMatch?.[1]?.trim()) rawUrl = fallbackMatch[1].trim()
+        }
+      }
+    } else {
+      return null
+    }
+    if (!rawUrl) return null
+    const u = new URL(rawUrl)
+    const hostLower = u.hostname.toLowerCase()
+    if (hostLower !== '127.0.0.1' && hostLower !== 'localhost' && hostLower !== '::1' && hostLower !== '[::1]') {
+      return null
+    }
+    const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80)
+    const host = hostLower === 'localhost' ? '127.0.0.1' : hostLower === '[::1]' ? '::1' : u.hostname
+    return { url: rawUrl, host, port }
+  } catch {
+    return null
+  }
+}
+
+export function probeTcpPort(host: string, port: number, timeoutMs: number = 250): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const socket = net.createConnection({ host, port })
+    const finish = (ok: boolean): void => {
+      if (settled) return
+      settled = true
+      socket.removeAllListeners()
+      socket.destroy()
+      resolve(ok)
+    }
+    socket.setTimeout(timeoutMs)
+    socket.once('connect', () => finish(true))
+    socket.once('timeout', () => finish(false))
+    socket.once('error', () => finish(false))
+  })
+}
+
 export async function detectCliStatusesAsync(forceRefresh: boolean = false): Promise<CliEngineStatus[]> {
   if (!forceRefresh && cliStatusCache && Date.now() - cliStatusCache.at < CLI_CACHE_TTL_MS) {
     return cliStatusCache.items
   }
   const specs = getCliSpecs()
   const items = await Promise.all(
-    specs.map(async (s) => {
+    specs.map(async (s): Promise<CliEngineStatus> => {
       const binaryPath = await resolveCliBinaryAsync(s.kind)
+      const loggedInHint = binaryPath ? checkLoggedInHint(s.kind) : false
+      let proxyUrl: string | undefined
+      let proxyUnreachable: boolean | undefined
+      if (binaryPath && loggedInHint) {
+        const proxy = detectConfiguredLocalProxy(s.kind)
+        if (proxy) {
+          const ok = await probeTcpPort(proxy.host, proxy.port, 250)
+          if (!ok) {
+            proxyUrl = proxy.url
+            proxyUnreachable = true
+          }
+        }
+      }
       return {
         ...s,
         installed: Boolean(binaryPath),
         binaryPath,
-        loggedInHint: binaryPath ? checkLoggedInHint(s.kind) : false
+        loggedInHint,
+        ...(proxyUrl ? { proxyUrl } : {}),
+        ...(proxyUnreachable ? { proxyUnreachable } : {})
       }
     })
   )
@@ -316,7 +405,7 @@ export async function detectCliStatusesAsync(forceRefresh: boolean = false): Pro
 export function createVirtualCliProfiles(): ConfiguredProviderProfile[] {
   const hasGcpProject = Boolean(process.env.GOOGLE_CLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT_ID)
   return detectCliStatuses()
-    .filter((s) => s.installed && s.loggedInHint && (s.kind !== 'gemini' || hasGcpProject))
+    .filter((s) => s.installed && s.loggedInHint && !s.proxyUnreachable && (s.kind !== 'gemini' || hasGcpProject))
     .map((s) => ({
       id: `__cli_${s.kind}__`,
       label: s.label,
@@ -409,6 +498,51 @@ function isAuthErrorText(text: string): boolean {
   return /not logged in|please log ?in|unauthorized|authentication|invalid api key|auth login|token expired|\b401\b|\b403\b/i.test(
     text
   )
+}
+
+function isRateLimitText(text: string): boolean {
+  return /429|rate limit|too many requests|quota|overloaded|usage limit|spending cap|billing|credit/i.test(text)
+}
+
+function isConnectionErrorText(text: string): boolean {
+  return /econnrefused|connection refused|enotfound|etimedout|firewall|proxy.*blocking|fetch failed|network error|connect econn/i.test(
+    text
+  )
+}
+
+export function makeCliFailureError(kind: CliEngineKind, providerId: string, msg: string): HarnessError {
+  if (isAuthErrorText(msg)) {
+    const label =
+      kind === 'claude'
+        ? `يرجى تسجيل الدخول إلى حساب Claude أولاً من الإعدادات: ${msg.slice(0, 220)}`
+        : kind === 'codex'
+          ? `يرجى تسجيل الدخول إلى حساب ChatGPT Codex أولاً من الإعدادات: ${msg.slice(0, 220)}`
+          : `تعذّر استخدام حساب Gemini CLI (${msg.slice(0, 180)}). يمكنك بدلاً من ذلك إضافة مفتاح Gemini المجاني من Google AI Studio.`
+    return new HarnessError('AUTH', label, {
+      retryable: false,
+      status: 401,
+      provider: providerId
+    })
+  }
+  if (isRateLimitText(msg)) {
+    return new HarnessError('RATE_LIMIT', msg.slice(0, 320), {
+      retryable: false,
+      status: 429,
+      provider: providerId
+    })
+  }
+  if (isConnectionErrorText(msg)) {
+    return new HarnessError(
+      'TRANSPORT',
+      `تعذّر اتصال ${kind} CLI (${msg.slice(0, 180)}). تأكّد إذا في بروكسي محلي مسكّر بإعدادات ${kind}.`,
+      { retryable: false, status: 503, provider: providerId }
+    )
+  }
+  return new HarnessError('SERVER', msg.slice(0, 320), {
+    retryable: false,
+    status: 502,
+    provider: providerId
+  })
 }
 
 function runCliProcess(opts: {
@@ -655,14 +789,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
       const text = (finalText || streamedText).trim()
       if (isErr || (!text && res.code !== 0)) {
         const msg = text || res.stderr.trim() || `Claude CLI failed (code ${res.code})`
-        if (isAuthErrorText(msg)) {
-          throw new HarnessError('AUTH', `يرجى تسجيل الدخول إلى حساب Claude أولاً من الإعدادات: ${msg.slice(0, 220)}`, {
-            retryable: false,
-            status: 401,
-            provider: this.id
-          })
-        }
-        throw new HarnessError('SERVER', msg.slice(0, 320), { retryable: false, provider: this.id })
+        throw makeCliFailureError('claude', this.id, msg)
       }
       if (!text) {
         throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Claude CLI', {
@@ -750,15 +877,12 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         }
         const text = (fileText || lastMsg).trim()
         if (!text) {
-          const msg = res.stderr.trim() || `Codex CLI failed (code ${res.code})`
-          if (isAuthErrorText(msg)) {
-            throw new HarnessError('AUTH', `يرجى تسجيل الدخول إلى حساب ChatGPT Codex أولاً من الإعدادات: ${msg.slice(0, 220)}`, {
-              retryable: false,
-              status: 401,
-              provider: this.id
-            })
+          const stderrText = res.stderr.trim()
+          if (res.code !== 0 || stderrText) {
+            const msg = stderrText || `Codex CLI failed (code ${res.code})`
+            throw makeCliFailureError('codex', this.id, msg)
           }
-          throw new HarnessError('EMPTY_RESPONSE', msg.slice(0, 320), {
+          throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Codex CLI', {
             retryable: !didMutate,
             provider: this.id
           })
@@ -796,12 +920,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     try {
       const parsed = JSON.parse(res.stdout.trim()) as { response?: string; text?: string; error?: { message?: string } }
       if (parsed.error?.message) {
-        const em = parsed.error.message
-        throw new HarnessError(isAuthErrorText(em) ? 'AUTH' : 'SERVER', em.slice(0, 300), {
-          retryable: false,
-          status: isAuthErrorText(em) ? 401 : 500,
-          provider: this.id
-        })
+        throw makeCliFailureError('gemini', this.id, parsed.error.message)
       }
       text = (parsed.response ?? parsed.text ?? '').trim()
     } catch (err) {
@@ -809,15 +928,12 @@ export class CliProviderAdapter implements LlmProviderAdapter {
       text = res.stdout.trim()
     }
     if (!text) {
-      const msg = res.stderr.trim() || `Gemini CLI failed (code ${res.code})`
-      if (isAuthErrorText(msg)) {
-        throw new HarnessError(
-          'AUTH',
-          `تعذّر استخدام حساب Gemini CLI (${msg.slice(0, 180)}). يمكنك بدلاً من ذلك إضافة مفتاح Gemini المجاني من Google AI Studio.`,
-          { retryable: false, status: 401, provider: this.id }
-        )
+      const stderrText = res.stderr.trim()
+      if (res.code !== 0 || stderrText) {
+        const msg = stderrText || `Gemini CLI failed (code ${res.code})`
+        throw makeCliFailureError('gemini', this.id, msg)
       }
-      throw new HarnessError('EMPTY_RESPONSE', msg.slice(0, 320), { provider: this.id })
+      throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Gemini CLI', { provider: this.id })
     }
     req.onDelta?.(text)
     return { text, toolCalls: [], model: req.model, provider: this.id }

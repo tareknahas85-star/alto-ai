@@ -17,7 +17,7 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
 
 export type OrchestratorPick =
   | { kind: 'use'; card: ModelCard }
-  | { kind: 'ask_owner'; resetsAt?: number; freeOption?: ModelCard }
+  | { kind: 'ask_owner'; resetsAt?: number; freeOption?: ModelCard; reason?: string }
 
 export function isCardExpired(card: Pick<ModelCard, 'expiresAt'>, now: number = Date.now()): boolean {
   if (!card.expiresAt) return false

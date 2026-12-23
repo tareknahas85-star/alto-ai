@@ -4,6 +4,7 @@ import { getUiStrings, type UiLang } from '../lib/i18n'
 
 interface OwnerAskCardProps {
   resetsAt?: number
+  reason?: string
   hasFreeOption: boolean
   lang: UiLang
   onWait: () => void
@@ -13,6 +14,7 @@ interface OwnerAskCardProps {
 
 export function OwnerAskCard({
   resetsAt,
+  reason,
   hasFreeOption,
   lang,
   onWait,
@@ -43,6 +45,11 @@ export function OwnerAskCard({
             {s.ownerAskSub}
             {resetText ? ` · ${s.ownerAskResetHint(resetText)}` : ''}
           </div>
+          {reason && (
+            <div style={{ fontSize: 11, color: 'var(--muted)', opacity: 0.85, marginTop: 2 }}>
+              {reason}
+            </div>
+          )}
         </div>
       </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

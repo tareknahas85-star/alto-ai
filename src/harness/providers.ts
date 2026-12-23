@@ -715,18 +715,29 @@ export class ProviderRouter {
       blockedUntil = this.now() + (err.retryAfterMs && err.retryAfterMs > 0 ? err.retryAfterMs : 60_000)
     } else if (err.code === 'TIMEOUT') {
       blockedUntil = this.now() + 2 * 60 * 1000
+    } else if (err.code === 'TRANSPORT' && (!err.retryable || /econnrefused|connection refused|proxy|firewall/i.test(err.message))) {
+      blockedUntil = this.now() + 5 * 60 * 1000
+    } else if (err.code === 'SERVER' && !err.retryable && key.startsWith('__cli_')) {
+      blockedUntil = this.now() + 2 * 60 * 1000
     } else if (err.code === 'SERVER' && DEGRADED_SERVER_RE.test(err.message)) {
       blockedUntil = this.now() + 5 * 60 * 1000
     } else if (consecutiveFailures >= 2 && err.retryable) {
       blockedUntil = this.now() + 60_000
     }
 
-    if (this.quotaLedger && (err.code === 'RATE_LIMIT' || err.code === 'BILLING' || err.code === 'AUTH')) {
+    const shouldRecordTransportOrCliServer =
+      blockedUntil !== undefined &&
+      (err.code === 'TRANSPORT' || (err.code === 'SERVER' && !err.retryable && key.startsWith('__cli_')))
+
+    if (
+      this.quotaLedger &&
+      (err.code === 'RATE_LIMIT' || err.code === 'BILLING' || err.code === 'AUTH' || shouldRecordTransportOrCliServer)
+    ) {
       const colonIdx = key.indexOf(':')
       const accountId = colonIdx > 0 ? key.slice(0, colonIdx) : key
       const modelId = colonIdx > 0 ? key.slice(colonIdx + 1) : undefined
       const kind =
-        err.code === 'AUTH'
+        err.code === 'AUTH' || shouldRecordTransportOrCliServer
           ? 'auth'
           : err.code === 'BILLING'
             ? 'credits'
@@ -737,8 +748,9 @@ export class ProviderRouter {
                 : 'minute'
       // Only pass provider-supplied retryAfterMs; for day/week/credits without Retry-After,
       // pass undefined so QuotaLedger applies its full default reset window (24h / 7d / 6h) instead of 60s.
-      const resetsAt =
-        err.retryAfterMs && err.retryAfterMs > 0
+      const resetsAt = shouldRecordTransportOrCliServer
+        ? blockedUntil
+        : err.retryAfterMs && err.retryAfterMs > 0
           ? this.now() + err.retryAfterMs
           : kind === 'day' || kind === 'week' || kind === 'credits'
             ? undefined
@@ -749,7 +761,7 @@ export class ProviderRouter {
         modelId,
         kind,
         resetsAt,
-        source: err.retryAfterMs ? 'provider' : 'estimate',
+        source: err.retryAfterMs && !shouldRecordTransportOrCliServer ? 'provider' : 'estimate',
         reason: err.message
       })
     }
@@ -860,8 +872,13 @@ export class ProviderRouter {
           this.recordFailure(key, classified)
           throw classified
         }
-        // Distinguish user offline network from individual provider outage (ن7)
-        if (classified.code === 'TRANSPORT') {
+        // Distinguish user offline network from individual provider outage (ن7).
+        // ECONNREFUSED means a host/port actively refused the connection (e.g. closed local proxy / Ollama),
+        // never "user offline".
+        const isLocalRefusedErr =
+          /econnrefused|connection refused/i.test(classified.message) ||
+          (key.startsWith('__cli_') && /127\.0\.0\.1|localhost|proxy/i.test(classified.message))
+        if (classified.code === 'TRANSPORT' && !isLocalRefusedErr) {
           const online = await checkNetworkOnline()
           if (!online) {
             throw new HarnessError('TRANSPORT', 'لا يوجد اتصال بالإنترنت حالياً — لم يتم تعطيل النماذج.', {
@@ -943,8 +960,13 @@ export class ProviderRouter {
           this.recordFailure(key, classified)
           throw classified
         }
-        // Distinguish user offline network from individual provider outage (ن7)
-        if (classified.code === 'TRANSPORT') {
+        // Distinguish user offline network from individual provider outage (ن7).
+        // ECONNREFUSED means a host/port actively refused the connection (e.g. closed local proxy / Ollama),
+        // never "user offline".
+        const isLocalRefusedErr =
+          /econnrefused|connection refused/i.test(classified.message) ||
+          (key.startsWith('__cli_') && /127\.0\.0\.1|localhost|proxy/i.test(classified.message))
+        if (classified.code === 'TRANSPORT' && !isLocalRefusedErr) {
           const online = await checkNetworkOnline()
           if (!online) {
             throw new HarnessError('TRANSPORT', 'لا يوجد اتصال بالإنترنت حالياً — لم يتم تعطيل النماذج.', {

@@ -560,7 +560,7 @@ export interface DesignOption {
 export interface OrchestratorStateResponse {
   pick:
     | { kind: 'use'; card: { key: string; provider: string; modelId: string; cost: ModelCostTier } }
-    | { kind: 'ask_owner'; resetsAt?: number; freeOption?: { key: string; provider: string; modelId: string } }
+    | { kind: 'ask_owner'; resetsAt?: number; reason?: string; freeOption?: { key: string; provider: string; modelId: string } }
   cardsCount: number
   activeQuotas: Array<{ key: string; accountId: string; modelId?: string; kind: string; resetsAt: number; reason: string }>
 }
