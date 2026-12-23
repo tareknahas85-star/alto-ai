@@ -5,6 +5,7 @@ import path from 'node:path'
 import { resolveSafePath } from './builtin-tools'
 import type { CheckpointManager, TurnChangesSummary } from './checkpoints'
 import { compactMessages, type LoopAttachment, type LoopMessage } from './compaction'
+import { DESKTOP_TOOL_NAMES, isDesktopIntent } from './desktop-tools'
 import { classifyError, HarnessError, type LlmErrorCode } from './errors'
 import type { MemoryStore } from './memory'
 import type { SkillStore } from './skills'
@@ -438,7 +439,12 @@ export class AgentLoop {
       }
       const allowedUrls = new Set<string>(extractUrlsFromText(opts.userText))
       const permMode: PermissionMode = opts.permissionMode ?? 'smart'
-      const selectedTools = [...this.tools.selectForTask(opts.maxTools ?? 26), ...(opts.extraTools ?? [])]
+      const includeDesktop = isDesktopIntent(opts.userText)
+      const baseTools = this.tools
+        .listAll()
+        .filter((t) => includeDesktop || !DESKTOP_TOOL_NAMES.has(t.name))
+        .slice(0, opts.maxTools ?? (includeDesktop ? 30 : 26))
+      const selectedTools = [...baseTools, ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)
       const workingCandidates = [...opts.candidates]
 

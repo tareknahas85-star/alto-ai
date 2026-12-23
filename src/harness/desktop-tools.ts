@@ -13,10 +13,25 @@ export const ALLOWED_APPS: Record<string, { exe: string; label: string }> = {
   paint: { exe: 'mspaint.exe', label: 'Paint' }
 }
 
+export const DESKTOP_TOOL_NAMES = new Set([
+  'app_open',
+  'desktop_list_windows',
+  'desktop_snapshot',
+  'desktop_act'
+])
+
+const DESKTOP_INTENT_RE =
+  /\b(window|desktop|notepad|calculator|calc|paint|explorer|open app|click button|type into|uiautomation|app_open|desktop_)\b|افتح\s+(?:برنامج|تطبيق|النوتباد|الحاسبة|الرسام|إكسبلورر)|اضغط\s+على\s+زر|نافذة\s+البرنامج/i
+
+export function isDesktopIntent(text: string): boolean {
+  return DESKTOP_INTENT_RE.test(text)
+}
+
 export const BLOCKED_WINDOW_PATTERNS: readonly RegExp[] = [
   /alto[\s_-]*clean/i,
   /alto[\s_-]*ai/i,
   /powershell/i,
+  /\bpwsh\b/i,
   /\bcmd\.exe\b|command prompt/i,
   /windows terminal/i,
   /1password|bitwarden|keepass|lastpass|dashlane/i,
@@ -25,6 +40,22 @@ export const BLOCKED_WINDOW_PATTERNS: readonly RegExp[] = [
   /windows security|defender/i,
   /user account control/i
 ]
+
+export const BLOCKED_WINDOW_PS_REGEX =
+  'alto[\\s_-]*clean|alto[\\s_-]*ai|powershell|pwsh|\\bcmd\\.exe\\b|command prompt|windows terminal|1password|bitwarden|keepass|lastpass|dashlane|registry editor|regedit|task manager|windows security|defender|user account control'
+
+export const SENSITIVE_FIELD_PS_REGEX =
+  'password|passcode|pin\\b|otp\\b|cvv\\b|cvc\\b|card\\s*number|credit\\s*card|secret|token'
+
+export function buildBlockedTitlePsCheck(): string {
+  return `if ($p.MainWindowTitle -match '${BLOCKED_WINDOW_PS_REGEX}' -or $p.ProcessName -match '${BLOCKED_WINDOW_PS_REGEX}') { throw "Blocked actual window title for safety: $($p.MainWindowTitle)" }`
+}
+
+export function assertActualWindowAllowed(actualTitle: string, processName: string = ''): void {
+  if (isBlockedWindowTitle(actualTitle) || (processName && isBlockedWindowTitle(processName))) {
+    throw new Error(`Blocked actual window title for safety: "${actualTitle || processName}".`)
+  }
+}
 
 export const SENSITIVE_FIELD_RE =
   /password|passcode|pin\b|otp\b|cvv\b|cvc\b|card\s*number|credit\s*card|secret|token|كلمة\s*(?:المرور|السر)|رمز\s*التحقق|بطاقة/i
@@ -139,6 +170,7 @@ export function registerDesktopTools(registry: ToolRegistry): void {
         `$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${titleB64}'))`,
         '$p = Get-Process | Where-Object { $_.MainWindowTitle -like "*$t*" } | Select-Object -First 1',
         'if (-not $p) { Write-Output "WINDOW_NOT_FOUND"; exit 0 }',
+        buildBlockedTitlePsCheck(),
         '$el = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)',
         '$cond = [System.Windows.Automation.Condition]::TrueCondition',
         '$items = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)',
@@ -205,13 +237,14 @@ export function registerDesktopTools(registry: ToolRegistry): void {
         `$tx = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${txtB64}'))`,
         '$p = Get-Process | Where-Object { $_.MainWindowTitle -like "*$w*" } | Select-Object -First 1',
         'if (-not $p) { throw "Window not found" }',
+        buildBlockedTitlePsCheck(),
         '$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)',
         '$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)',
         '$el = $null; foreach ($item in $all) { if ($item.Current.Name -eq $tg -or $item.Current.AutomationId -eq $tg) { $el = $item; break } }',
         'if (-not $el) { throw "Control not found" }',
         action === 'click'
           ? '$pat = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern); $pat.Invoke(); Write-Output "CLICKED"'
-          : '$pat = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $pat.SetValue($tx); Write-Output "TYPED"'
+          : `if ($el.Current.IsPassword) { throw "Refused to type into password control (IsPassword=true)" }; if ($el.Current.Name -match '${SENSITIVE_FIELD_PS_REGEX}' -or $el.Current.AutomationId -match '${SENSITIVE_FIELD_PS_REGEX}') { throw "Refused to type into sensitive control" }; $pat = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $pat.SetValue($tx); Write-Output "TYPED"`
       ].join('; ')
 
       const out = await runPowerShellUtf8(script, 20_000)

@@ -12,7 +12,16 @@ import { CheckpointManager } from '../src/harness/checkpoints'
 import { CLI_MAX_TOTAL_MS } from '../src/harness/cli-providers'
 import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
-import { isBlockedWindowTitle, isSensitiveFieldLabel, registerDesktopTools, resetUiActionCount } from '../src/harness/desktop-tools'
+import {
+  assertActualWindowAllowed,
+  buildBlockedTitlePsCheck,
+  DESKTOP_TOOL_NAMES,
+  isBlockedWindowTitle,
+  isDesktopIntent,
+  isSensitiveFieldLabel,
+  registerDesktopTools,
+  resetUiActionCount
+} from '../src/harness/desktop-tools'
 import { HarnessError } from '../src/harness/errors'
 import { McpManager } from '../src/harness/mcp'
 import { registerMediaTools, resolveGeminiMultimodalChain } from '../src/harness/media-tools'
@@ -1315,6 +1324,67 @@ test('Critical #11: confidential mode blocks free Gemini across chat, voice tran
     await server.stop()
     fs.rmSync(ws, { recursive: true, force: true })
     fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
+test('Important #13: desktop tools gated on intent, actual matched window title blocked, and IsPassword guarded', async () => {
+  assert.equal(isDesktopIntent('fix package.json scripts'), false)
+  assert.equal(isDesktopIntent('افتح برنامج الحاسبة'), true)
+  assert.equal(isDesktopIntent('click button Save in Notepad window'), true)
+  assert.throws(() => assertActualWindowAllowed('Windows PowerShell', 'powershell'), /Blocked actual window title/)
+  assert.throws(() => assertActualWindowAllowed('Untitled', 'pwsh'), /Blocked actual window title/)
+  assert.doesNotThrow(() => assertActualWindowAllowed('Untitled - Notepad', 'notepad'))
+  assert.ok(buildBlockedTitlePsCheck().includes('$p.MainWindowTitle'))
+  assert.ok(buildBlockedTitlePsCheck().includes('powershell'))
+
+  const ws = mkTmp('alto-i13-ws-')
+  const meta = mkTmp('alto-i13-meta-')
+  try {
+    const sessions = new SessionStore(path.join(meta, 'sessions'))
+    const registry = new ToolRegistry()
+    registerCoreTools(registry)
+    registerDesktopTools(registry)
+    const session = sessions.createSession({ title: 'i13', cwd: ws })
+
+    const seenToolNames: string[][] = []
+    const loop = new AgentLoop({
+      sessions,
+      tools: registry,
+      router: new ProviderRouter()
+    })
+
+    const mockAdapter = {
+      id: 'm',
+      name: 'M',
+      capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 128_000 },
+      complete: async (req: { tools?: Array<{ name: string }> }) => {
+        seenToolNames.push((req.tools ?? []).map((t) => t.name))
+        return { text: 'ok', toolCalls: [], model: 'm1', provider: 'm' }
+      }
+    }
+
+    // Normal coding prompt -> NO desktop tools
+    await loop.runTurn({
+      sessionId: session.id,
+      userText: 'fix package.json build script',
+      cwd: ws,
+      candidates: [{ providerId: 'm', model: 'm1', adapter: mockAdapter }]
+    })
+    assert.equal(seenToolNames[0].some((n) => DESKTOP_TOOL_NAMES.has(n)), false)
+
+    // Desktop prompt -> ALL 4 desktop tools included
+    await loop.runTurn({
+      sessionId: session.id,
+      userText: 'افتح برنامج الحاسبة',
+      cwd: ws,
+      candidates: [{ providerId: 'm', model: 'm1', adapter: mockAdapter }]
+    })
+    for (const dt of DESKTOP_TOOL_NAMES) {
+      assert.ok(seenToolNames[1].includes(dt), `Expected desktop tool ${dt} to be included`)
+    }
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(meta, { recursive: true, force: true })
   }
 })
 
