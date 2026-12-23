@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import ExcelJS from 'exceljs'
 import { PDFDocument } from 'pdf-lib'
-import { registerCoreTools } from '../src/harness/builtin-tools'
+import { registerCoreTools, translateAndChainForPowerShell } from '../src/harness/builtin-tools'
 import { CheckpointManager } from '../src/harness/checkpoints'
 import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
@@ -978,6 +979,48 @@ test('Critical #6: exact-args session grants, URL query/case preservation, and r
   const m = wrapped.match(/<untrusted_data_([0-9a-f]{16}) tool="web_fetch">([\s\S]*)<\/untrusted_data_\1>/)
   assert.ok(m, 'Must wrap with matching randomized boundary tag')
   assert.ok(m![2].includes(forged), 'Original forged payload must remain fully enclosed')
+})
+
+test('Critical #7: PowerShell 5.1 nested $? chaining stops on cmdlet failure and rejects unsafe ||', async () => {
+  assert.throws(
+    () => translateAndChainForPowerShell('echo a || echo b'),
+    /Unsupported shell operator "\|\|"/
+  )
+  // Quoted || is allowed
+  assert.equal(translateAndChainForPowerShell('echo "a || b"'), 'echo "a || b"')
+
+  if (process.platform === 'win32') {
+    const translated = translateAndChainForPowerShell('node -v && cd no-such-folder-xyz-999 && echo BAD')
+    const ps = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', translated], {
+      encoding: 'utf8',
+      windowsHide: true
+    })
+    assert.notEqual(ps.status, 0, 'Chained cmdlet failure must return non-zero exit code')
+    assert.equal(ps.stdout.includes('BAD'), false, 'Command after failed cd must NOT run')
+
+    const registry = new ToolRegistry()
+    registerCoreTools(registry)
+    const ws = mkTmp('alto-c7-ws-')
+    try {
+      const badRes = await registry.execute(
+        'shell_exec',
+        { command: 'node -v && cd no-such-folder-xyz-999 && echo BAD' },
+        { sessionId: 's-c7', callId: 'c1', cwd: ws }
+      )
+      assert.equal(badRes.isError, true)
+      assert.equal(badRes.content.includes('BAD'), false)
+
+      const goodRes = await registry.execute(
+        'shell_exec',
+        { command: 'node -v && echo GOOD_OK' },
+        { sessionId: 's-c7', callId: 'c2', cwd: ws }
+      )
+      assert.equal(goodRes.isError, false)
+      assert.ok(goodRes.content.includes('GOOD_OK'))
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true })
+    }
+  }
 })
 
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {

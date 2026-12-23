@@ -180,7 +180,8 @@ test('Batch 2 (#31/#39/ن4/ن5): gemini not penalized as mini, Shami verbs & con
   // ن4: PowerShell && translation ignores quoted &&
   assert.equal(translateAndChainForPowerShell('echo "a && b"'), 'echo "a && b"')
   const chained = translateAndChainForPowerShell('npm run build && npm test')
-  assert.ok(chained.includes('if ($LASTEXITCODE -eq 0'))
+  assert.ok(chained.includes('if ($?)'))
+  assert.ok(chained.includes('exit 1'))
 })
 
 test('Batch 2 (ن3/ن7): BackgroundJobManager lifecycle & net-health skips cooldown when offline', async () => {

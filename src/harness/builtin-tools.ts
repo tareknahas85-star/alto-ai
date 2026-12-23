@@ -95,6 +95,11 @@ export function translateAndChainForPowerShell(command: string): string {
       current += ch
       continue
     }
+    if (ch === '|' && command[i + 1] === '|') {
+      throw new Error(
+        'Unsupported shell operator "||" on Windows PowerShell 5.1. Split into separate shell_exec calls instead.'
+      )
+    }
     if (ch === '&' && command[i + 1] === '&') {
       const part = current.trim()
       if (part) segments.push(part)
@@ -107,9 +112,9 @@ export function translateAndChainForPowerShell(command: string): string {
   const tail = current.trim()
   if (tail) segments.push(tail)
   if (segments.length <= 1) return command
-  let out = segments[0]
-  for (let i = 1; i < segments.length; i++) {
-    out = `${out}; if ($LASTEXITCODE -eq 0 -or ($null -eq $LASTEXITCODE -and $?)) { $global:LASTEXITCODE = 0; ${segments[i]} }`
+  let out = `${segments[segments.length - 1]}; if (-not $?) { exit 1 }`
+  for (let i = segments.length - 2; i >= 0; i--) {
+    out = `${segments[i]}; if ($?) { ${out} } else { exit 1 }`
   }
   return out
 }
@@ -448,7 +453,7 @@ export function registerCoreTools(registry: ToolRegistry): void {
         const safeEnv = buildChildEnv()
         const winShell = isWin ? resolveWindowsShell() : ''
         const winCmd = isWin
-          ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${winShell.toLowerCase().includes('pwsh') ? command : translateAndChainForPowerShell(command)}`
+          ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${winShell.toLowerCase().includes('pwsh') ? (command.includes('&&') ? `${command}; if (-not $?) { exit 1 }` : command) : translateAndChainForPowerShell(command)}`
           : command
         const child = isWin
           ? spawn(winShell, ['-NoProfile', '-NonInteractive', '-Command', winCmd], {
