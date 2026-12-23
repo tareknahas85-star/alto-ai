@@ -231,28 +231,29 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;')
 }
 
-function findHeadlessBrowser(): string | null {
+function findHeadlessBrowsers(): string[] {
   const candidates =
     process.platform === 'win32'
       ? [
-          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
           'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'
+          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
         ]
       : [
           '/usr/bin/google-chrome',
           '/usr/bin/chromium',
           '/usr/bin/chromium-browser'
         ]
+  const found: string[] = []
   for (const fp of candidates) {
     try {
-      if (fs.existsSync(fp)) return fp
+      if (fs.existsSync(fp)) found.push(fp)
     } catch {
       /* ignore */
     }
   }
-  return null
+  return found
 }
 
 function buildPdfHtml(opts: {
@@ -350,36 +351,51 @@ function buildPdfHtml(opts: {
 }
 
 async function renderHtmlToPdfBuffer(html: string): Promise<Buffer | null> {
-  const browser = findHeadlessBrowser()
-  if (!browser) return null
+  const browsers = findHeadlessBrowsers()
+  if (browsers.length === 0) return null
   const id = `${process.pid}-${randomUUID()}`
   const tmpHtml = path.join(os.tmpdir(), `alto-pdf-${id}.html`)
   const tmpPdf = path.join(os.tmpdir(), `alto-pdf-${id}.pdf`)
+  const tmpProfile = path.join(os.tmpdir(), `alto-pdf-prof-${id}`)
   try {
+    fs.mkdirSync(tmpProfile, { recursive: true })
     fs.writeFileSync(tmpHtml, html, 'utf8')
-    await new Promise<void>((resolve, reject) => {
-      execFile(
-        browser,
-        [
-          '--headless',
-          '--disable-gpu',
-          '--no-first-run',
-          '--no-pdf-header-footer',
-          `--print-to-pdf=${tmpPdf}`,
-          pathToFileURL(tmpHtml).href
-        ],
-        { timeout: 20_000, windowsHide: true },
-        (err) => (err ? reject(err) : resolve())
-      )
-    })
-    if (!fs.existsSync(tmpPdf)) return null
-    const buf = fs.readFileSync(tmpPdf)
-    return buf.length > 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-' ? buf : null
-  } catch {
+    for (const browser of browsers) {
+      try {
+        fs.rmSync(tmpPdf, { force: true })
+        await new Promise<void>((resolve, reject) => {
+          execFile(
+            browser,
+            [
+              '--headless=new',
+              '--disable-gpu',
+              '--no-sandbox',
+              '--no-first-run',
+              '--disable-extensions',
+              `--user-data-dir=${tmpProfile}`,
+              '--no-pdf-header-footer',
+              `--print-to-pdf=${tmpPdf}`,
+              pathToFileURL(tmpHtml).href
+            ],
+            { timeout: 25_000, windowsHide: true },
+            (err) => (err ? reject(err) : resolve())
+          )
+        })
+        if (fs.existsSync(tmpPdf)) {
+          const buf = fs.readFileSync(tmpPdf)
+          if (buf.length > 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
+            return buf
+          }
+        }
+      } catch {
+        /* try next available browser */
+      }
+    }
     return null
   } finally {
     fs.rmSync(tmpHtml, { force: true })
     fs.rmSync(tmpPdf, { force: true })
+    fs.rmSync(tmpProfile, { recursive: true, force: true })
   }
 }
 

@@ -41,6 +41,32 @@ const CONTINUATION_RE =
 
 const CODE_EXT_RE = /\.(ts|tsx|js|mjs|cjs|py|json|html|css|yml|yaml|sql|sh|ps1)\b/i
 
+const VISION_REF_RE =
+  /image\/(?:png|jpe?g|webp|gif|bmp)|(?:^|[\s\\/'"])[^\s\\/'"]+\.(?:png|jpe?g|webp|gif|bmp)\b|هوية\s*بصرية|بوستر|صورة|لوغو|شعار|سكرين|لقطة\s*شاشة|\[Saved attachment on disk:[^\]]*\.(?:png|jpe?g|webp|gif|bmp)/i
+
+const VISION_CAPABLE_MODEL_RE =
+  /gemini-|gpt-4o|gpt-4\.1|gpt-5|claude-|vision|qwen.*vl|pixtral|llava/i
+
+const TEXT_ONLY_MODEL_RE =
+  /deepseek-v4|deepseek-v3|deepseek-chat|deepseek-reasoner|llama-3\.3/i
+
+export function isVisionRequest(userText: string, hasAttachments: boolean = false): boolean {
+  if (hasAttachments) return true
+  return VISION_REF_RE.test(userText)
+}
+
+export function visionBonusForModel(modelId: string, preset: ProviderPreset, isVision: boolean): number {
+  if (!isVision) return 0
+  const id = modelId.toLowerCase()
+  if (VISION_CAPABLE_MODEL_RE.test(id) || preset === 'gemini' || preset === 'cli_claude' || preset === 'cli_codex' || preset === 'cli_gemini') {
+    return 65
+  }
+  if (TEXT_ONLY_MODEL_RE.test(id)) {
+    return -50
+  }
+  return 0
+}
+
 export function classifyTask(userText: string, hasAttachments: boolean = false): TaskClassification {
   const text = userText.trim()
   if (
@@ -48,6 +74,9 @@ export function classifyTask(userText: string, hasAttachments: boolean = false):
     (text.length > 650 && /\n\s*(1\.|-|\*)/.test(text) && !CODING_RE.test(text.slice(0, 140)))
   ) {
     return { intent: 'planning', labelAr: 'تخطيط وتفكير', reason: 'طلب تخطيط أو تحليل معقّد' }
+  }
+  if (isVisionRequest(text, hasAttachments) && !/\b(npm|node|git|server|script|refactor|debug|api)\b/i.test(text)) {
+    return { intent: 'fast', labelAr: 'تحليل بصري / مرفق', reason: 'طلب تحليل صورة أو تصميم مرفق' }
   }
   if (CODING_RE.test(text) || text.includes('```') || CODE_EXT_RE.test(text)) {
     return { intent: 'coding', labelAr: 'برمجة وأدوات', reason: 'مهمة كود أو تنفيذ أدوات' }
@@ -387,6 +416,8 @@ export async function resolveOrchestratedRoute(opts: {
     if (timeoutId) clearTimeout(timeoutId)
   }
 
+  const visionTask = isVisionRequest(opts.userText, Boolean(opts.hasAttachments))
+
   for (let pIdx = 0; pIdx < autoProfiles.length; pIdx++) {
     const p = autoProfiles[pIdx]
     const adapter = createAdapterForProfile(p)
@@ -402,7 +433,7 @@ export async function resolveOrchestratedRoute(opts: {
         : undefined
     if (explicitMatch && !seen.has(`${p.id}:${explicitMatch}`)) {
       seen.add(`${p.id}:${explicitMatch}`)
-      const baseScore = scoreModelForIntent(explicitMatch, p.preset, intent)
+      const baseScore = scoreModelForIntent(explicitMatch, p.preset, intent) + visionBonusForModel(explicitMatch, p.preset, visionTask)
       const orchBonus = intent === 'planning' ? 80 : intent === 'coding' ? 35 : 15
       expanded.push({
         candidate: { providerId: p.id, providerLabel: p.label, model: explicitMatch, adapter },
@@ -415,7 +446,7 @@ export async function resolveOrchestratedRoute(opts: {
     const primaryModel = p.model.trim()
     if (primaryModel && !seen.has(`${p.id}:${primaryModel}`)) {
       seen.add(`${p.id}:${primaryModel}`)
-      const baseScore = scoreModelForIntent(primaryModel, p.preset, intent)
+      const baseScore = scoreModelForIntent(primaryModel, p.preset, intent) + visionBonusForModel(primaryModel, p.preset, visionTask)
       const orchBonus =
         opts.orchestratorProviderId && p.id === opts.orchestratorProviderId && !explicitMatch
           ? intent === 'planning'
@@ -445,8 +476,8 @@ export async function resolveOrchestratedRoute(opts: {
       const rankedPool = filtered
         .sort(
           (a, b) =>
-            scoreModelForIntent(b.id, p.preset, intent, b.supportsTools) -
-            scoreModelForIntent(a.id, p.preset, intent, a.supportsTools)
+            (scoreModelForIntent(b.id, p.preset, intent, b.supportsTools) + visionBonusForModel(b.id, p.preset, visionTask)) -
+            (scoreModelForIntent(a.id, p.preset, intent, a.supportsTools) + visionBonusForModel(a.id, p.preset, visionTask))
         )
         .slice(0, 4)
 
@@ -457,7 +488,7 @@ export async function resolveOrchestratedRoute(opts: {
         expanded.push({
           candidate: { providerId: p.id, providerLabel: p.label, model: entry.id, adapter },
           healthy: isHealthy(p.id, entry.id),
-          score: roleBonus + scoreModelForIntent(entry.id, p.preset, intent, entry.supportsTools) + healthBonusOf(p.id, entry.id),
+          score: roleBonus + scoreModelForIntent(entry.id, p.preset, intent, entry.supportsTools) + visionBonusForModel(entry.id, p.preset, visionTask) + healthBonusOf(p.id, entry.id),
           order: orderCounter++
         })
       }

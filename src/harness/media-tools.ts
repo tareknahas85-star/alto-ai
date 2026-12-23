@@ -9,6 +9,7 @@ import type { ToolRegistry } from './tools'
 import { transcribeWithGoogleOrFallback } from './voice'
 
 const MAX_INLINE_MEDIA_BYTES = 3.5 * 1024 * 1024
+const MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024
 const MAX_UPLOAD_MEDIA_BYTES = 200 * 1024 * 1024
 
 function isAccountLevelGeminiError(status: number, body: string): boolean {
@@ -173,6 +174,8 @@ async function uploadToGeminiFilesApi(
   doFetch: typeof fetch,
   signal?: AbortSignal
 ): Promise<{ name: string; uri: string }> {
+  const makeTimeoutSignal = (ms: number): AbortSignal =>
+    signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
   const buf = fs.readFileSync(filePath)
   const startRes = await doFetch(
     'https://generativelanguage.googleapis.com/upload/v1beta/files',
@@ -187,7 +190,7 @@ async function uploadToGeminiFilesApi(
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ file: { display_name: path.basename(filePath) } }),
-      signal
+      signal: makeTimeoutSignal(25_000)
     }
   )
   if (!startRes.ok) {
@@ -204,7 +207,7 @@ async function uploadToGeminiFilesApi(
       'X-Goog-Upload-Command': 'upload, finalize'
     },
     body: new Uint8Array(buf),
-    signal
+    signal: makeTimeoutSignal(45_000)
   })
   if (!putRes.ok) {
     throw new Error(`Gemini Files upload failed (${putRes.status})`)
@@ -215,11 +218,11 @@ async function uploadToGeminiFilesApi(
   if (!name || !uri) throw new Error('Invalid Gemini Files API response.')
 
   let state = meta.file?.state ?? 'ACTIVE'
-  for (let i = 0; i < 30 && state === 'PROCESSING'; i++) {
-    await sleepAbortable(2000, signal)
+  for (let i = 0; i < 12 && state === 'PROCESSING'; i++) {
+    await sleepAbortable(1500, signal)
     const poll = await doFetch(
       `https://generativelanguage.googleapis.com/v1beta/${name}`,
-      { headers: { 'x-goog-api-key': apiKey }, signal }
+      { headers: { 'x-goog-api-key': apiKey }, signal: makeTimeoutSignal(15_000) }
     )
     if (!poll.ok) break
     const pJson = (await poll.json()) as { state?: string }
@@ -310,7 +313,8 @@ export function registerMediaTools(
         let uploadedName: string | undefined
         try {
           let mediaPart: Record<string, unknown>
-          if (stat.size <= MAX_INLINE_MEDIA_BYTES) {
+          const inlineLimit = isImage ? MAX_INLINE_IMAGE_BYTES : MAX_INLINE_MEDIA_BYTES
+          if (stat.size <= inlineLimit) {
             const b64 = fs.readFileSync(target).toString('base64')
             mediaPart = { inline_data: { mime_type: mimeType, data: b64 } }
           } else {
@@ -322,8 +326,8 @@ export function registerMediaTools(
           for (const model of modelChain) {
             const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
             const callSignal = ctx.signal
-              ? AbortSignal.any([ctx.signal, AbortSignal.timeout(45_000)])
-              : AbortSignal.timeout(45_000)
+              ? AbortSignal.any([ctx.signal, AbortSignal.timeout(25_000)])
+              : AbortSignal.timeout(25_000)
             let res: Response
             try {
               res = await doFetch(endpoint, {
@@ -414,7 +418,7 @@ export function registerMediaTools(
                 }
               ]
             }),
-            signal: ctx.signal
+              signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
           })
           if (res.ok) {
             const json = (await res.json()) as {
@@ -494,7 +498,7 @@ export function registerMediaTools(
                   contents: [{ parts: [{ text: prompt }] }],
                   generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
                 }),
-                signal: ctx.signal
+                  signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
               }
             )
             if (flashRes.ok) {
@@ -534,7 +538,7 @@ export function registerMediaTools(
                 instances: [{ prompt }],
                 parameters: { sampleCount: 1, aspectRatio }
               }),
-              signal: ctx.signal
+                signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
             }
           )
           if (imgRes.ok) {
@@ -575,7 +579,7 @@ export function registerMediaTools(
               authorization: `Bearer ${openai.apiKey.trim()}`
             },
             body: JSON.stringify(reqBody),
-            signal: ctx.signal
+              signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
           })
           if (res.ok) {
             const json = (await res.json()) as { data?: Array<{ b64_json?: string }> }
@@ -652,7 +656,7 @@ export function registerMediaTools(
                   }
                 }
               }),
-              signal: ctx.signal
+                signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
             }
           )
           if (!res.ok) {
@@ -790,7 +794,7 @@ export function registerMediaTools(
               instances: [{ prompt }],
               parameters: { aspectRatio, sampleCount: 1 }
             }),
-            signal: ctx.signal
+              signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
           }
         )
         if (startRes.ok) {
@@ -832,7 +836,7 @@ export function registerMediaTools(
           if (!uri) throw new Error('Veo completed without returning a video URI.')
           const dlRes = await doFetch(uri, {
             headers: { 'x-goog-api-key': geminiKey },
-            signal: ctx.signal
+            signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000)
           })
           if (!dlRes.ok) throw new Error(`Failed to download generated video (${dlRes.status})`)
           const buf = Buffer.from(await dlRes.arrayBuffer())

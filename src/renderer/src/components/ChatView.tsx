@@ -204,6 +204,28 @@ function buildTimeline(events: SessionEvent[], ui: UiStrings): TimelineItem[] {
   return items
 }
 
+function splitSavedAttachmentRefs(text: string): {
+  body: string
+  refs: Array<{ fileName: string; sizeLabel: string; fullPath: string }>
+} {
+  const re = /\[(?:Saved attachment on disk|مرفق محفوظ على القرص):\s*(.+?)\s*\(([^,]+),\s*([^)]+)\)\]/g
+  const refs: Array<{ fileName: string; sizeLabel: string; fullPath: string }> = []
+  const body = text
+    .replace(re, (_m, fullPath: string, _mime: string, sizeLabel: string) => {
+      const cleanPath = fullPath.trim()
+      const parts = cleanPath.split(/[\\/]/)
+      refs.push({
+        fileName: parts[parts.length - 1] || cleanPath,
+        sizeLabel: sizeLabel.trim(),
+        fullPath: cleanPath
+      })
+      return ''
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return { body, refs }
+}
+
 function ToolCard({ tool, ui }: { tool: LiveToolCard; ui: UiStrings }): ReactElement {
   const [open, setOpen] = useState(false)
   return (
@@ -763,22 +785,31 @@ export function ChatView({
           ) : (
             timeline.map((item) => {
               if (item.kind === 'user') {
+                const { body, refs } = splitSavedAttachmentRefs(item.text)
                 return (
                   <div key={item.key} className="msg msg-user">
-                    {item.attachments && item.attachments.length > 0 && (
+                    {((item.attachments && item.attachments.length > 0) || refs.length > 0) && (
                       <div className="msg-attachments">
-                        {item.attachments.map((att, idx) =>
+                        {(item.attachments ?? []).map((att, idx) =>
                           att.kind === 'image' ? (
-                            <img key={idx} src={att.data} alt={att.name} className="msg-img-thumb" title={att.name} />
+                            <img key={`a-${idx}`} src={att.data} alt={att.name} className="msg-img-thumb" title={att.name} />
                           ) : (
-                            <span key={idx} className="attach-chip">
-                              <FileText size={12} /> {att.name}
+                            <span key={`a-${idx}`} className="attach-chip">
+                              <FileText size={12} /> <bdi dir="ltr">{att.name}</bdi>
                             </span>
                           )
                         )}
+                        {refs.map((r, idx) => (
+                          <span key={`r-${idx}`} className="attach-chip" title={r.fullPath}>
+                            <Paperclip size={12} />
+                            <bdi dir="ltr">
+                              {r.fileName} · {r.sizeLabel}
+                            </bdi>
+                          </span>
+                        ))}
                       </div>
                     )}
-                    {item.text}
+                    {body}
                     {item.source === 'inbox' && (
                       <div className="msg-meta">{ui.inboxBadge}</div>
                     )}

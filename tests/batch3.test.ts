@@ -18,6 +18,7 @@ import { enforceStepGrades, parseStrictJson, type OrchestratorBrain } from '../s
 import { pickCrossVendorReviewer, pickOrchestrator, pickStepExecutor } from '../src/harness/orchestrator-picker'
 import { PermissionGate } from '../src/harness/permissions'
 import { previewPublish, publishProjectToGitHub, scanWorkspaceForSecrets } from '../src/harness/publish'
+import { isVisionRequest, visionBonusForModel } from '../src/harness/orchestrator'
 import { createAdapterForProfile } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
 import { HarnessServer } from '../src/harness/server'
@@ -749,6 +750,11 @@ test('Regression fixes (#1-#6, #9): confidential enforcement, needs_design & ask
     assert.equal(askJson.status, 'ask_owner')
     assert.equal(askJson.pick?.kind, 'ask_owner')
     assert.ok(askJson.pick?.resetsAt)
+
+    // Vision routing: image attachment / brand identity prompt prioritizes Gemini over text-only DeepSeek
+    assert.equal(isVisionRequest('شو رأيك ب هي الهوية البصرية\n\n[Saved attachment on disk: C:\\x\\logo.png (image/png, 4443.4 KB)]', false), true)
+    assert.equal(isVisionRequest('اكتب دالة فرز في TypeScript', false), false)
+    assert.ok(visionBonusForModel('gemini-3.5-flash-lite', 'gemini', true) > visionBonusForModel('free/deepseek-v4.1-flash', 'apinex', true))
   } finally {
     await server.stop()
     fs.rmSync(ws, { recursive: true, force: true })
