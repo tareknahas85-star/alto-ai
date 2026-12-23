@@ -2182,7 +2182,7 @@ test('v1.0.0: prioritizeTools orders preferredTools first and respects per-serve
   assert.equal(ordered.length, all.length)
 })
 
-test('v1.0.0: McpStdioConnection saves returned base64 image content to .alto-screenshots and returns saved path', async () => {
+test('v1.0.0: McpStdioConnection saves returned base64 image content to .alto/screenshots and returns saved path', async () => {
   const root = tmp('alto-mcp-img-')
   const workDir = path.join(root, 'workspace')
   const serverScript = path.join(root, 'fake-img-mcp.cjs')
@@ -2225,7 +2225,7 @@ rl.on('line', (line) => {
     const match = out.match(/\[Screenshot saved: ([^\]]+)\]/)
     assert.ok(match, `Expected screenshot saved message, got: ${out}`)
     const savedPath = match[1]
-    assert.ok(savedPath.includes('.alto-screenshots'))
+    assert.ok(savedPath.includes(path.join('.alto', 'screenshots')))
     assert.ok(existsSync(savedPath))
     const bytes = readFileSync(savedPath)
     assert.equal(bytes.subarray(0, 4).toString('hex'), '89504e47')
@@ -2912,7 +2912,7 @@ test('v1.2.0: doc_write & doc_read round-trip PDF, DOCX, XLSX, PPTX (create + ed
   }
 })
 
-test('v1.2.1: relocateMcpScreenshotLinks copies .playwright-mcp PNG into workspace .alto-screenshots and rewrites path', () => {
+test('v1.2.1: relocateMcpScreenshotLinks copies .playwright-mcp PNG into workspace .alto/screenshots and rewrites path', () => {
   const root = tmp('alto-pw-reloc-')
   const baseDir = path.join(root, 'harness-cwd')
   const workDir = path.join(root, 'workspace')
@@ -2926,10 +2926,10 @@ test('v1.2.1: relocateMcpScreenshotLinks copies .playwright-mcp PNG into workspa
 
     const raw = '### Result\n- [Screenshot of viewport](.playwright-mcp\\page-test.png)\n'
     const out = relocateMcpScreenshotLinks(raw, baseDir, workDir)
-    const dest = path.join(workDir, '.alto-screenshots', 'page-test.png')
-    assert.ok(existsSync(dest), 'Expected screenshot copied to workspace .alto-screenshots')
+    const dest = path.join(workDir, '.alto', 'screenshots', 'page-test.png')
+    assert.ok(existsSync(dest), 'Expected screenshot copied to workspace .alto/screenshots')
     assert.deepEqual(readFileSync(dest), pngBytes)
-    assert.ok(out.includes('.alto-screenshots/page-test.png'))
+    assert.ok(out.includes('.alto/screenshots/page-test.png'))
     assert.ok(out.includes(`[Screenshot saved to workspace: ${dest}]`))
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -3355,10 +3355,10 @@ test('v1.3.0: MemoryStore auto-learn settings, deduplication, secret-leak guard,
   const root = tmp('alto-v130-mem-')
   try {
     const store = new MemoryStore(path.join(root, 'memory.json'))
-    assert.equal(store.getAutoLearnEnabled(), true)
-    store.setAutoLearnEnabled(false)
+    assert.equal(store.getAutoLearnEnabled(), false)
+    store.setAutoLearnEnabled(true)
     const reloaded = new MemoryStore(path.join(root, 'memory.json'))
-    assert.equal(reloaded.getAutoLearnEnabled(), false)
+    assert.equal(reloaded.getAutoLearnEnabled(), true)
 
     // Deduplication
     const m1 = store.add({ scope: 'global', content: 'Always answer concisely in Arabic', source: 'auto' })
@@ -3394,15 +3394,15 @@ test('v1.3.0: HarnessServer /v1/memory/settings & /v1/skills/import-github valid
   try {
     const getSet = await fetch(`${info.url}/v1/memory/settings`, { headers })
     assert.equal(getSet.status, 200)
-    assert.equal(((await getSet.json()) as { autoLearnEnabled: boolean }).autoLearnEnabled, true)
+    assert.equal(((await getSet.json()) as { autoLearnEnabled: boolean }).autoLearnEnabled, false)
 
     const patchSet = await fetch(`${info.url}/v1/memory/settings`, {
       method: 'PATCH',
       headers,
-      body: JSON.stringify({ autoLearnEnabled: false })
+      body: JSON.stringify({ autoLearnEnabled: true })
     })
     assert.equal(patchSet.status, 200)
-    assert.equal(((await patchSet.json()) as { autoLearnEnabled: boolean }).autoLearnEnabled, false)
+    assert.equal(((await patchSet.json()) as { autoLearnEnabled: boolean }).autoLearnEnabled, true)
 
     const badGh = await fetch(`${info.url}/v1/skills/import-github`, {
       method: 'POST',

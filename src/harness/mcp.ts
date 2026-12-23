@@ -6,6 +6,7 @@ import path from 'node:path'
 import { quarantineCorruptFile, writeJsonAtomic } from './atomic-write'
 import { killProcessTree } from './builtin-tools'
 import { buildChildEnv } from './child-env'
+import { ensureProjectAltoDir } from './projects'
 import type { JsonSchemaProperty, ToolDefinition, ToolParameterSchema } from './tools'
 import { APP_VERSION } from './version'
 
@@ -126,7 +127,7 @@ export function relocateMcpScreenshotLinks(text: string, baseDir: string, saveDi
     } catch {
       return null
     }
-    const destDir = path.join(saveDir, '.alto-screenshots')
+    const destDir = path.join(ensureProjectAltoDir(saveDir), 'screenshots')
     const destName = path.basename(srcPath)
     const destPath = path.join(destDir, destName)
     if (path.resolve(srcPath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
@@ -137,7 +138,7 @@ export function relocateMcpScreenshotLinks(text: string, baseDir: string, saveDi
       copiedSet.add(destPath)
       copied.push(destPath)
     }
-    return `.alto-screenshots/${destName}`
+    return `.alto/screenshots/${destName}`
   }
 
   let out = text.replace(
@@ -429,8 +430,9 @@ class McpStdioConnection {
         else if (item.type === 'image') {
           if (typeof item.data === 'string' && item.data.trim()) {
             try {
-              const targetRoot = saveDir?.trim() || os.tmpdir()
-              const dir = path.join(targetRoot, '.alto-screenshots')
+              const dir = saveDir?.trim()
+                ? path.join(ensureProjectAltoDir(saveDir.trim()), 'screenshots')
+                : path.join(os.tmpdir(), 'alto-screenshots')
               fs.mkdirSync(dir, { recursive: true })
               const mime = (item.mimeType ?? '').toLowerCase()
               const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png'

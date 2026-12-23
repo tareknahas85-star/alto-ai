@@ -25,7 +25,7 @@ import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMod
 import { enforceStepGrades, LlmOrchestratorBrain } from './orchestrator-brain'
 import { pickOrchestrator } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
-import { hashFileContent, ProjectStore } from './projects'
+import { ensureProjectAltoDir, hashFileContent, ProjectStore } from './projects'
 import { previewPublish, publishProjectToGitHub } from './publish'
 import { StepRunner, type StepRunResult } from './step-runner'
 import { verifyStep } from './verifier'
@@ -500,13 +500,13 @@ export class HarnessServer {
             ? body.cwd.trim()
             : session.cwd ?? this.sessions.workspaceDir(sessionId)
         const safeName = `${Date.now().toString(36)}-${rawName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 100) || 'file.bin'}`
-        const uploadsDir = path.join(baseCwd, '.alto-uploads')
+        const uploadsDir = path.join(ensureProjectAltoDir(baseCwd), 'uploads')
         fs.mkdirSync(uploadsDir, { recursive: true })
         const outPath = path.join(uploadsDir, safeName)
         fs.writeFileSync(outPath, buf)
         sendJson(req, res, 201, {
           path: outPath,
-          relPath: path.join('.alto-uploads', safeName).replace(/\\/g, '/'),
+          relPath: path.join('.alto', 'uploads', safeName).replace(/\\/g, '/'),
           sizeBytes: buf.length,
           name: rawName,
           mimeType

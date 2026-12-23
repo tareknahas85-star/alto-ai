@@ -996,7 +996,7 @@ export function App(): ReactElement {
         searchQuery={searchQuery}
         theme={theme}
         lang={lang}
-        version={health.version ?? '1.3.0'}
+        version={health.version ?? ''}
         skillsCount={enabledSkillsCount}
         mcpCount={enabledMcpServers.length}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}

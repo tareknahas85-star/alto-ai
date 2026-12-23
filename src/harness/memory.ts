@@ -46,7 +46,7 @@ export class MemoryStore {
   readonly filePath: string
   readonly settingsPath: string
   private entries: MemoryEntry[] = []
-  private autoLearnEnabled: boolean = true
+  private autoLearnEnabled: boolean = false
 
   constructor(filePath: string) {
     this.filePath = filePath
@@ -58,14 +58,14 @@ export class MemoryStore {
   private loadSettings(): void {
     try {
       if (!fs.existsSync(this.settingsPath)) {
-        this.autoLearnEnabled = true
+        this.autoLearnEnabled = false
         return
       }
       const raw = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as { autoLearnEnabled?: unknown }
-      this.autoLearnEnabled = typeof raw.autoLearnEnabled === 'boolean' ? raw.autoLearnEnabled : true
+      this.autoLearnEnabled = typeof raw.autoLearnEnabled === 'boolean' ? raw.autoLearnEnabled : false
     } catch {
       quarantineCorruptFile(this.settingsPath)
-      this.autoLearnEnabled = true
+      this.autoLearnEnabled = false
     }
   }
 

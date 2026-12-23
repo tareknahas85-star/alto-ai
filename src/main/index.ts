@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { BrowserWindow, Menu, app, shell } from 'electron'
 import { registerDesktopIpc } from './desktop-ipc'
 import { installIpcSenderGuard } from './ipc-guard'
@@ -66,12 +67,20 @@ function createWindow(): void {
 
   const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
 
+  const rendererDir = resolve(join(__dirname, '../renderer'))
+  const rendererPrefix = `${rendererDir.toLowerCase()}${sep}`
+
   win.webContents.on('will-navigate', (e, targetUrl) => {
     const devOrigin = devUrl ? new URL(devUrl).origin : null
     try {
       const u = new URL(targetUrl)
       if (devOrigin && u.origin === devOrigin) return
-      if (!devOrigin && u.protocol === 'file:') return
+      if (!devOrigin && u.protocol === 'file:') {
+        const targetPath = resolve(fileURLToPath(u)).toLowerCase()
+        if (targetPath === rendererDir.toLowerCase() || targetPath.startsWith(rendererPrefix)) {
+          return
+        }
+      }
       e.preventDefault()
       if (u.protocol === 'https:' || u.protocol === 'http:') {
         void shell.openExternal(u.toString())

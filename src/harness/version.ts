@@ -25,7 +25,7 @@ function readVersionFromPackageJson(): string {
       cur = parent
     }
   }
-  return '1.3.0'
+  return 'unknown'
 }
 
 export const APP_VERSION = readVersionFromPackageJson()

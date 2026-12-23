@@ -152,7 +152,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
       'create_or_update_file',
       'push_files'
     ],
-    notes: 'استخدم Fine-Grained PAT بصلاحيات محدودة للمستودعات التي تختارها فقط، أو استورد جلستك من GitHub CLI (gh).'
+    notes: 'استخدم Fine-Grained PAT بصلاحيات محدودة للمستودعات التي تختارها فقط، أو استورد جلستك من GitHub CLI (gh). يوصى مستقبلاً بالانتقال إلى الخادم الرسمي github/github-mcp-server عند توفر Docker/binary.'
   },
   {
     id: 'connector_playwright',
@@ -177,7 +177,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
       'browser_navigate_back',
       'browser_close'
     ],
-    notes: 'لا يحتاج أي مفتاح API — جاهز بنقرة واحدة، ويحفظ Screenshots تلقائياً داخل .alto-screenshots في مجلد العمل. تم تعطيل browser_evaluate وحجب browser_run_code_unsafe لحماية الأمان.'
+    notes: 'لا يحتاج أي مفتاح API — جاهز بنقرة واحدة، ويحفظ Screenshots تلقائياً داخل .alto/screenshots في مجلد العمل. تم تعطيل browser_evaluate وحجب browser_run_code_unsafe لحماية الأمان.'
   }
 ]
 

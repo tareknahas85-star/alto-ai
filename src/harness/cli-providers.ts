@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -38,7 +38,7 @@ const isWin = process.platform === 'win32'
 
 const CLI_IDLE_TIMEOUT_MS = 600_000 // 10 minutes smart idle timeout (ن1)
 export const CLI_MAX_TOTAL_MS = 3 * 60 * 60 * 1000 // 3 hours hard wall-clock cap
-const CLI_CACHE_TTL_MS = 30_000
+const CLI_CACHE_TTL_MS = 10 * 60_000 // 10 minutes cache
 
 let cliStatusCache: { at: number; items: CliEngineStatus[] } | null = null
 
@@ -204,11 +204,113 @@ export function detectCliStatuses(forceRefresh: boolean = false): CliEngineStatu
   return items
 }
 
+function findOnPathAsync(cmd: string): Promise<string | null> {
+  const checker = isWin ? 'where' : 'which'
+  return new Promise((resolve) => {
+    execFile(checker, [cmd], { windowsHide: true, timeout: 4_000 }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve(null)
+        return
+      }
+      const lines = String(stdout)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+      if (isWin) {
+        const preferred = lines.find((l) => /\.(exe|cmd|bat)$/i.test(l))
+        resolve(preferred ?? lines[0] ?? null)
+      } else {
+        resolve(lines[0] ?? null)
+      }
+    })
+  })
+}
+
+async function resolveCliBinaryAsync(kind: CliEngineKind): Promise<string | null> {
+  const appData = process.env.APPDATA ?? ''
+  const localAppData = process.env.LOCALAPPDATA ?? ''
+  const candidates: string[] = []
+  if (isWin) {
+    if (kind === 'claude') {
+      candidates.push(path.join(appData, 'npm', 'claude.cmd'))
+    } else if (kind === 'codex') {
+      candidates.push(path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'))
+      candidates.push(path.join(appData, 'npm', 'codex.cmd'))
+    } else if (kind === 'gemini') {
+      candidates.push(path.join(appData, 'npm', 'gemini.cmd'))
+    }
+  }
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c
+  }
+  return findOnPathAsync(kind)
+}
+
+function getCliSpecs(): Array<{
+  kind: CliEngineKind
+  preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
+  label: string
+  defaultModel: string
+  models: string[]
+  modelEntries: CliModelEntry[]
+}> {
+  const codexEntries = readCodexModelEntries()
+  const claudeEntries: CliModelEntry[] = [
+    { id: 'opus', displayName: 'Claude Opus 4.6' },
+    { id: 'sonnet', displayName: 'Claude Sonnet 4.6' },
+    { id: 'haiku', displayName: 'Claude Haiku 4.5' }
+  ]
+  const geminiEntries: CliModelEntry[] = [
+    { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite' },
+    { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
+    { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }
+  ]
+  return [
+    {
+      kind: 'claude',
+      preset: 'cli_claude',
+      label: 'Claude (حساب شخصي)',
+      defaultModel: 'sonnet',
+      models: claudeEntries.map((e) => e.id),
+      modelEntries: claudeEntries
+    },
+    {
+      kind: 'codex',
+      preset: 'cli_codex',
+      label: 'ChatGPT Codex (حساب شخصي)',
+      defaultModel: codexEntries[0]?.id ?? 'gpt-5.4',
+      models: codexEntries.map((e) => e.id),
+      modelEntries: codexEntries
+    },
+    {
+      kind: 'gemini',
+      preset: 'cli_gemini',
+      label: 'Gemini (حساب Google)',
+      defaultModel: geminiEntries[0].id,
+      models: geminiEntries.map((e) => e.id),
+      modelEntries: geminiEntries
+    }
+  ]
+}
+
 export async function detectCliStatusesAsync(forceRefresh: boolean = false): Promise<CliEngineStatus[]> {
   if (!forceRefresh && cliStatusCache && Date.now() - cliStatusCache.at < CLI_CACHE_TTL_MS) {
     return cliStatusCache.items
   }
-  return Promise.resolve().then(() => detectCliStatuses(forceRefresh))
+  const specs = getCliSpecs()
+  const items = await Promise.all(
+    specs.map(async (s) => {
+      const binaryPath = await resolveCliBinaryAsync(s.kind)
+      return {
+        ...s,
+        installed: Boolean(binaryPath),
+        binaryPath,
+        loggedInHint: binaryPath ? checkLoggedInHint(s.kind) : false
+      }
+    })
+  )
+  cliStatusCache = { at: Date.now(), items }
+  return items
 }
 
 export function createVirtualCliProfiles(): ConfiguredProviderProfile[] {
