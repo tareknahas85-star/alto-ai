@@ -27,6 +27,7 @@ import { PermissionGate, type ApprovalDecision, type PermissionMode } from './pe
 import { ProjectStore } from './projects'
 import { previewPublish, publishProjectToGitHub } from './publish'
 import {
+  createAdapterForProfile,
   formatModelDisplayName,
   listProviderModels,
   ProviderRouter,
@@ -51,6 +52,7 @@ export interface HarnessServerOptions {
   registry?: ToolRegistry
   router?: ProviderRouter
   candidatesResolver?: (body: Record<string, unknown>) => ProviderCandidate[]
+  includeVirtualCli?: boolean
 }
 
 export interface StartedHarnessServer {
@@ -154,6 +156,7 @@ export class HarnessServer {
   private readonly requestedPort: number
   private readonly startedAt = Date.now()
   private readonly candidatesResolver?: (body: Record<string, unknown>) => ProviderCandidate[]
+  private readonly includeVirtualCli: boolean
   private readonly lastIntentBySession = new Map<string, TaskIntentKind>()
   private readonly designOptionsCache = new Map<string, DesignOption[]>()
   private profiles: ConfiguredProviderProfile[] = []
@@ -177,6 +180,7 @@ export class HarnessServer {
     this.registry = opts.registry ?? new ToolRegistry()
     this.router = opts.router ?? new ProviderRouter({ quotaLedger: this.quotaLedger })
     this.candidatesResolver = opts.candidatesResolver
+    this.includeVirtualCli = opts.includeVirtualCli !== false
     this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'), opts.mcpSecretKeyHex)
     registerJobTools(this.registry, this.jobs)
     this.memory = new MemoryStore(path.join(dataDir, 'memory.json'))
@@ -209,6 +213,7 @@ export class HarnessServer {
   }
 
   private getEffectiveProfiles(): ConfiguredProviderProfile[] {
+    if (!this.includeVirtualCli) return [...this.profiles]
     const existingCliPresets = new Set(
       this.profiles.filter((p) => p.preset.startsWith('cli_')).map((p) => p.preset)
     )
@@ -559,18 +564,24 @@ export class HarnessServer {
           return
         }
 
-        // Stage 3: never silently fall back to free orchestrator when paid orchestrators exist & are quota-limited
+        // Stage 3 (#1): Auto / Plan-Execute always starts with pickOrchestrator (latest Opus -> paid Gemini -> OpenAI), NEVER silent free!
+        let pickedOrchCard: ReturnType<typeof pickOrchestrator> | undefined
         if (
           (mode === 'auto' || mode === 'plan_execute') &&
-          body.allowFreeOrchestrator !== true &&
           !this.candidatesResolver
         ) {
-          const orchPick = pickOrchestrator(this.modelRegistry.listCards(), this.quotaLedger, {
+          const activeAccountIds = new Set(effectiveProfiles.filter((p) => p.enabled !== false).map((p) => p.id))
+          if (!this.modelRegistry.listCards().some((c) => activeAccountIds.has(c.accountId))) {
+            this.modelRegistry.syncFromProfilesDirect(effectiveProfiles)
+          }
+          const scopedCards = this.modelRegistry.listCards().filter((c) => activeAccountIds.has(c.accountId))
+          const orchPick = pickOrchestrator(scopedCards, this.quotaLedger, {
             minOrchestratorContext: 200_000,
             orchestratorOrder: ['claude', 'gemini', 'openai'],
             confidential: isConfidential
           })
-          if (orchPick.kind === 'ask_owner' && orchPick.resetsAt !== undefined) {
+          pickedOrchCard = orchPick
+          if (orchPick.kind === 'ask_owner' && body.allowFreeOrchestrator !== true) {
             sendJson(req, res, 200, { status: 'ask_owner', pick: orchPick })
             return
           }
@@ -611,6 +622,33 @@ export class HarnessServer {
           })
           this.lastIntentBySession.set(sessionId, decision.intent)
           candidates = decision.candidates
+          // Critical #1: honor pickOrchestrator winner FIRST and drop unapproved free models when a paid orchestrator is active
+          if (pickedOrchCard?.kind === 'use') {
+            const prof = effectiveProfiles.find((p) => p.id === pickedOrchCard!.card.accountId && p.enabled !== false)
+            if (prof) {
+              const orchCand: ProviderCandidate = {
+                providerId: prof.id,
+                providerLabel: prof.label,
+                model: pickedOrchCard.card.modelId,
+                adapter: createAdapterForProfile(prof)
+              }
+              const orchKey = `${orchCand.providerId}:${orchCand.model}`
+              const paidOnlyRest = candidates.filter((c) => {
+                if (`${c.providerId}:${c.model}` === orchKey) return false
+                const card = this.modelRegistry.getCard(`${c.providerId}:${c.model}`)
+                if (card) return card.cost !== 'free'
+                const cp = effectiveProfiles.find((p) => p.id === c.providerId)
+                return cp ? cp.preset !== 'openrouter' && cp.preset !== 'apinex' && cp.preset !== 'nvidia' && cp.preset !== 'ollama' : false
+              })
+              candidates = body.allowFreeOrchestrator === true
+                ? [orchCand, ...candidates.filter((c) => `${c.providerId}:${c.model}` !== orchKey)]
+                : [orchCand, ...paidOnlyRest]
+              decision.provider = orchCand.providerId
+              decision.providerLabel = orchCand.providerLabel ?? prof.label
+              decision.model = orchCand.model
+              decision.poolSize = candidates.length
+            }
+          }
           routingMeta = {
             mode: decision.mode,
             intent: decision.intent,

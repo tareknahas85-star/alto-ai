@@ -578,10 +578,73 @@ test('Item 0: media_analyze caps Gemini fallback chain to <=3 models and compres
   }
 })
 
+test('Critical #1: auto/plan_execute routes via pickOrchestrator (latest Opus first, ask_owner before free, deleted account pruned)', async () => {
+  const dir = mkTmp('alto-c1-reg-')
+  try {
+    const reg = new ModelRegistry(path.join(dir, 'models.json'))
+    const q = new QuotaLedger(path.join(dir, 'q.json'))
+    reg.syncFromProfiles(
+      [
+        { id: 'cl', label: 'Claude', preset: 'anthropic', baseURL: '', apiKey: 'sk-ant', model: 'claude-opus-4-1', enabled: true, costTier: 'paid_key' },
+        { id: 'or', label: 'OR', preset: 'openrouter', baseURL: '', apiKey: 'sk-or', model: 'qwen/qwen3-coder:free', enabled: true }
+      ],
+      [
+        { providerId: 'cl', preset: 'anthropic', isCli: false, models: [{ id: 'claude-opus-4-1', isFree: false }, { id: 'claude-opus-5-5', isFree: false }] },
+        { providerId: 'or', preset: 'openrouter', isCli: false, models: [{ id: 'qwen/qwen3-coder:free', isFree: true }] }
+      ]
+    )
+    const p1 = pickOrchestrator(reg.listCards(), q)
+    assert.equal(p1.kind, 'use')
+    if (p1.kind === 'use') assert.equal(p1.card.modelId, 'claude-opus-5-5')
+
+    // Removing Claude prunes its cards immediately
+    reg.syncFromProfiles(
+      [{ id: 'or', label: 'OR', preset: 'openrouter', baseURL: '', apiKey: 'sk-or', model: 'qwen/qwen3-coder:free', enabled: true }],
+      [{ providerId: 'or', preset: 'openrouter', isCli: false, models: [{ id: 'qwen/qwen3-coder:free', isFree: true }] }]
+    )
+    assert.equal(reg.listCards().some((c) => c.accountId === 'cl'), false)
+    const p2 = pickOrchestrator(reg.listCards(), q)
+    assert.equal(p2.kind, 'ask_owner')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+
+  // Server check: free-only in auto mode returns status='ask_owner' (never silently sends to free!)
+  const metaDir = mkTmp('alto-c1-srv-')
+  const ws = mkTmp('alto-c1-ws-')
+  const server = new HarnessServer({ sessionsRoot: path.join(metaDir, 'sessions'), port: 0, includeVirtualCli: false })
+  try {
+    const started = await server.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+    await fetch(`${started.url}/v1/config/providers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        activeId: 'or-free',
+        profiles: [{ id: 'or-free', label: 'OR', preset: 'openrouter', baseURL: 'https://openrouter.ai/api/v1', apiKey: 'sk-or-test', model: 'qwen/qwen3-coder:free', enabled: true }]
+      })
+    })
+    const sid = ((await (await fetch(`${started.url}/v1/sessions`, { method: 'POST', headers, body: JSON.stringify({ title: 'c1', cwd: ws }) })).json()) as { session: { id: string } }).session.id
+    const turn = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'hello', mode: 'auto', cwd: ws })
+    })
+    assert.equal(turn.status, 200)
+    const j = (await turn.json()) as { status?: string; pick?: { kind: string } }
+    assert.equal(j.status, 'ask_owner')
+    assert.equal(j.pick?.kind, 'ask_owner')
+  } finally {
+    await server.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')
-  const server = new HarnessServer({ sessionsRoot: path.join(metaDir, 'sessions'), port: 0 })
+  const server = new HarnessServer({ sessionsRoot: path.join(metaDir, 'sessions'), port: 0, includeVirtualCli: false })
   try {
     const started = await server.start()
     const headers = {
@@ -716,7 +779,7 @@ test('Regression fixes (#1-#6, #9): confidential enforcement, needs_design & ask
   // #1 & #2: confidential block + needs_design + ask_owner preflight on HarnessServer
   const metaDir = mkTmp('alto-reg-srv-')
   const ws = mkTmp('alto-reg-ws-')
-  const server = new HarnessServer({ sessionsRoot: path.join(metaDir, 'sessions'), port: 0 })
+  const server = new HarnessServer({ sessionsRoot: path.join(metaDir, 'sessions'), port: 0, includeVirtualCli: false })
   try {
     const started = await server.start()
     const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
@@ -780,10 +843,21 @@ test('Regression fixes (#1-#6, #9): confidential enforcement, needs_design & ask
     assert.equal(designJson.options?.length, 3)
 
     // Stage 3 ask_owner preflight when paid orchestrator exists & is quota-limited
+    await fetch(`${started.url}/v1/config/providers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        activeId: 'c',
+        profiles: [
+          { id: 'c', label: 'Claude', preset: 'anthropic', baseURL: 'https://api.anthropic.com/v1/', apiKey: 'sk-ant-test', model: 'claude-opus-4-6', enabled: true, costTier: 'paid_key' },
+          { id: 'nv-free', label: 'NVIDIA', preset: 'nvidia', baseURL: 'https://integrate.api.nvidia.com/v1', apiKey: 'nvapi-FAKE1234567890123456', model: 'qwen/qwen3-coder', enabled: true }
+        ]
+      })
+    })
     server.modelRegistry.upsertCard(
-      makeCard({ key: 'c:opus', accountId: 'c', provider: 'claude', modelId: 'claude-opus-4-6', cost: 'account' })
+      makeCard({ key: 'c:claude-opus-4-6', accountId: 'c', provider: 'claude', modelId: 'claude-opus-4-6', cost: 'account' })
     )
-    server.quotaLedger.recordLimit({ key: 'c:opus', accountId: 'c', kind: 'day' })
+    server.quotaLedger.recordLimit({ key: 'c:claude-opus-4-6', accountId: 'c', kind: 'day' })
     const askTurn = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
       method: 'POST',
       headers,

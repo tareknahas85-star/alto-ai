@@ -25,12 +25,28 @@ export function isCardExpired(card: Pick<ModelCard, 'expiresAt'>, now: number = 
   return Number.isFinite(ts) && ts <= now
 }
 
+export function extractModelVersion(modelId: string): number {
+  const m = modelId.match(/(?:^|[-_/\s])(\d+)(?:[.-](\d+))?(?=$|[-_/\s])/i)
+  if (!m) {
+    const any = modelId.match(/(\d+)[.-](\d+)/)
+    if (any) return Number(`${any[1]}.${any[2]}`)
+    const single = modelId.match(/(\d+)/)
+    return single ? Number(single[1]) : 0
+  }
+  return Number(`${m[1]}.${m[2] ?? '0'}`)
+}
+
 function rankStrength(a: ModelCard, b: ModelCard, intent: 'orchestrator' | 'coding' | 'general' = 'orchestrator'): number {
   // Latest Opus always leads for Claude orchestrators
   if (intent === 'orchestrator') {
     const aOpus = a.provider === 'claude' && /opus/i.test(a.modelId) ? 1 : 0
     const bOpus = b.provider === 'claude' && /opus/i.test(b.modelId) ? 1 : 0
     if (aOpus !== bOpus) return bOpus - aOpus
+    if (aOpus === 1 && bOpus === 1) {
+      const va = extractModelVersion(a.modelId)
+      const vb = extractModelVersion(b.modelId)
+      if (va !== vb) return vb - va
+    }
   }
 
   const primaryA =
@@ -50,6 +66,10 @@ function rankStrength(a: ModelCard, b: ModelCard, intent: 'orchestrator' | 'codi
   const relA = a.releasedAt ? Date.parse(a.releasedAt) : 0
   const relB = b.releasedAt ? Date.parse(b.releasedAt) : 0
   if (relA !== relB) return relB - relA
+
+  const va = extractModelVersion(a.modelId)
+  const vb = extractModelVersion(b.modelId)
+  if (va !== vb) return vb - va
 
   // Slight tie-breaker for known high-tier reasoning models
   const tierHint = (m: ModelCard): number => {

@@ -106,6 +106,15 @@ function inferParams(modelId: string): ModelCard['params'] {
   }
 }
 
+const KNOWN_TOOL_FAMILY_RE = /claude|opus|sonnet|haiku|gemini|gpt-4|gpt-5|^o[134]|deepseek|qwen|kimi|glm/i
+
+function inferToolSupport(modelId: string, preset: string, explicit?: boolean): ModelCard['tools'] {
+  if (explicit === false) return 'no'
+  if (explicit === true) return 'yes'
+  if (preset.startsWith('cli_')) return 'yes'
+  return KNOWN_TOOL_FAMILY_RE.test(modelId.toLowerCase()) ? 'yes' : 'unknown'
+}
+
 export class ModelRegistry {
   readonly filePath: string
   private readonly cards = new Map<string, ModelCard>()
@@ -151,7 +160,38 @@ export class ModelRegistry {
     this.persist()
   }
 
+  syncFromProfilesDirect(profiles: ConfiguredProviderProfile[]): ModelCard[] {
+    const enabled = profiles.filter((p) => p.enabled !== false && p.model.trim())
+    return this.syncFromProfiles(
+      enabled,
+      enabled.map((p) => ({
+        providerId: p.id,
+        preset: p.preset,
+        isCli: p.preset.startsWith('cli_'),
+        models: [
+          {
+            id: p.model.trim(),
+            isFree:
+              p.preset === 'apinex' ||
+              p.preset === 'openrouter' ||
+              p.preset === 'nvidia' ||
+              p.preset === 'ollama' ||
+              (p.preset === 'gemini' && (p.costTier ?? 'free') === 'free') ||
+              (p.preset === 'custom' && p.costTier === 'free')
+          }
+        ]
+      }))
+    )
+  }
+
   syncFromProfiles(profiles: ConfiguredProviderProfile[], catalogGroups: CatalogGroupInput[]): ModelCard[] {
+    const activeIds = new Set(profiles.filter((p) => p.enabled !== false).map((p) => p.id))
+    for (const [k, card] of this.cards.entries()) {
+      if (!activeIds.has(card.accountId)) {
+        this.cards.delete(k)
+      }
+    }
+
     const profileMap = new Map(profiles.map((p) => [p.id, p]))
     const nowIso = new Date().toISOString()
 
@@ -165,6 +205,7 @@ export class ModelRegistry {
         model: '',
         enabled: true
       }
+      if (profile.enabled === false) continue
       for (const m of group.models) {
         const key = `${group.providerId}:${m.id}`
         const prev = this.cards.get(key)
@@ -172,9 +213,11 @@ export class ModelRegistry {
         const vendor = vendorOfPreset(group.preset, m.id)
         const { input, output } = inferModalities(m.id, group.preset)
         const tools: ModelCard['tools'] =
-          m.supportsTools === false ? 'no' : m.supportsTools === true ? 'yes' : prev?.tools ?? 'yes'
+          m.supportsTools !== undefined
+            ? inferToolSupport(m.id, group.preset, m.supportsTools)
+            : prev?.tools ?? inferToolSupport(m.id, group.preset)
         const structured: ModelCard['structured'] =
-          tools === 'no' ? 'no' : prev?.structured ?? 'yes'
+          tools === 'no' ? 'no' : prev?.structured ?? (tools === 'yes' ? 'yes' : 'unknown')
         const confidentialOk = cost !== 'free' && vendor !== 'nvidia' && group.preset !== 'nvidia'
 
         this.cards.set(key, {
