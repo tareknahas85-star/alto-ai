@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { resolveSafePath } from './builtin-tools'
 import type { ModelRegistry } from './model-registry'
@@ -89,10 +90,7 @@ function getGeminiKey(profiles: ConfiguredProviderProfile[]): string {
 const GEMINI_MULTIMODAL_FALLBACKS = [
   'gemini-flash-latest',
   'gemini-3.8-flash',
-  'gemini-3.5-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-pro-latest',
-  'gemini-2.5-flash'
+  'gemini-3.5-flash-lite'
 ]
 
 export function resolveGeminiMultimodalChain(profiles: ConfiguredProviderProfile[]): string[] {
@@ -101,7 +99,7 @@ export function resolveGeminiMultimodalChain(profiles: ConfiguredProviderProfile
   const out: string[] = []
   const pushUnique = (id: string): void => {
     const clean = id.replace(/^models\//, '').trim()
-    if (!clean || out.includes(clean)) return
+    if (!clean || out.includes(clean) || out.length >= 3) return
     out.push(clean)
   }
   if (
@@ -114,6 +112,63 @@ export function resolveGeminiMultimodalChain(profiles: ConfiguredProviderProfile
   }
   for (const m of GEMINI_MULTIMODAL_FALLBACKS) pushUnique(m)
   return out
+}
+
+async function compressLargeImageForInline(
+  filePath: string
+): Promise<{ data: Buffer; mimeType: string } | null> {
+  if (process.platform !== 'win32') return null
+  const outPath = path.join(os.tmpdir(), `alto-img-${process.pid}-${randomUUID()}.jpg`)
+  const srcB64 = Buffer.from(filePath, 'utf8').toString('base64')
+  const dstB64 = Buffer.from(outPath, 'utf8').toString('base64')
+  const script = [
+    'Add-Type -AssemblyName System.Drawing',
+    `$src = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${srcB64}'))`,
+    `$dst = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${dstB64}'))`,
+    '$img = [System.Drawing.Image]::FromFile($src)',
+    'try {',
+    '  $maxDim = 1600',
+    '  $w = $img.Width; $h = $img.Height',
+    '  if ($w -gt $maxDim -or $h -gt $maxDim) {',
+    '    $scale = [Math]::Min($maxDim / [double]$w, $maxDim / [double]$h)',
+    '    $nw = [Math]::Max(1, [int][Math]::Round($w * $scale))',
+    '    $nh = [Math]::Max(1, [int][Math]::Round($h * $scale))',
+    '  } else { $nw = $w; $nh = $h }',
+    '  $bmp = New-Object System.Drawing.Bitmap($nw, $nh)',
+    '  try {',
+    '    $g = [System.Drawing.Graphics]::FromImage($bmp)',
+    '    try {',
+    '      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic',
+    '      $g.Clear([System.Drawing.Color]::White)',
+    '      $g.DrawImage($img, 0, 0, $nw, $nh)',
+    '    } finally { $g.Dispose() }',
+    '    $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1',
+    '    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)',
+    '    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 82L)',
+    '    $bmp.Save($dst, $enc, $ep)',
+    '    $ep.Dispose()',
+    '  } finally { $bmp.Dispose() }',
+    '} finally { $img.Dispose() }'
+  ].join('\n')
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  try {
+    await new Promise<void>((resolve, reject) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+        { timeout: 15_000, windowsHide: true },
+        (err) => (err ? reject(err) : resolve())
+      )
+    })
+    if (!fs.existsSync(outPath)) return null
+    const buf = fs.readFileSync(outPath)
+    if (buf.length === 0) return null
+    return { data: buf, mimeType: 'image/jpeg' }
+  } catch {
+    return null
+  } finally {
+    fs.rmSync(outPath, { force: true })
+  }
 }
 
 function getOpenAiProfile(profiles: ConfiguredProviderProfile[]): ConfiguredProviderProfile | undefined {
@@ -307,6 +362,14 @@ export function registerMediaTools(
       const profiles = getProfiles()
       const geminiKey = getGeminiKey(profiles)
       const errors: string[] = []
+      const deadlineAt = Date.now() + 95_000
+
+      let compressedImage: { data: Buffer; mimeType: string } | null = null
+      if (isImage && stat.size > 1_000_000) {
+        compressedImage = await compressLargeImageForInline(target)
+      }
+      const effectiveImageBuf = compressedImage?.data
+      const effectiveImageMime = compressedImage?.mimeType ?? mimeType
 
       if (geminiKey) {
         const modelChain = resolveGeminiMultimodalChain(profiles)
@@ -314,7 +377,14 @@ export function registerMediaTools(
         try {
           let mediaPart: Record<string, unknown>
           const inlineLimit = isImage ? MAX_INLINE_IMAGE_BYTES : MAX_INLINE_MEDIA_BYTES
-          if (stat.size <= inlineLimit) {
+          if (effectiveImageBuf && effectiveImageBuf.length <= inlineLimit) {
+            mediaPart = {
+              inline_data: {
+                mime_type: effectiveImageMime,
+                data: effectiveImageBuf.toString('base64')
+              }
+            }
+          } else if (stat.size <= inlineLimit) {
             const b64 = fs.readFileSync(target).toString('base64')
             mediaPart = { inline_data: { mime_type: mimeType, data: b64 } }
           } else {
@@ -324,10 +394,16 @@ export function registerMediaTools(
           }
 
           for (const model of modelChain) {
+            const remainingMs = deadlineAt - Date.now()
+            if (remainingMs <= 1_500) {
+              errors.push(`Gemini(${model}): skipped (overall 95s deadline reached)`)
+              break
+            }
+            const perCallMs = Math.min(25_000, remainingMs)
             const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
             const callSignal = ctx.signal
-              ? AbortSignal.any([ctx.signal, AbortSignal.timeout(25_000)])
-              : AbortSignal.timeout(25_000)
+              ? AbortSignal.any([ctx.signal, AbortSignal.timeout(perCallMs)])
+              : AbortSignal.timeout(perCallMs)
             let res: Response
             try {
               res = await doFetch(endpoint, {
@@ -395,11 +471,12 @@ export function registerMediaTools(
         }
       }
 
-      if (isImage) {
+      if (isImage && deadlineAt - Date.now() > 1_500) {
         const vision = getVisionFallbackProfile(profiles)
         if (vision) {
           const base = vision.baseURL.trim().replace(/\/+$/, '') || 'https://api.openai.com/v1'
-          const b64 = fs.readFileSync(target).toString('base64')
+          const imgBuf = effectiveImageBuf ?? fs.readFileSync(target)
+          const b64 = imgBuf.toString('base64')
           const res = await doFetch(`${base}/chat/completions`, {
             method: 'POST',
             headers: {
@@ -413,12 +490,12 @@ export function registerMediaTools(
                   role: 'user',
                   content: [
                     { type: 'text', text: userPrompt },
-                    { type: 'image_url', image_url: { url: `data:${mimeType};base64,${b64}` } }
+                    { type: 'image_url', image_url: { url: `data:${effectiveImageMime};base64,${b64}` } }
                   ]
                 }
               ]
             }),
-              signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
+              signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(Math.min(30_000, Math.max(2_000, deadlineAt - Date.now())))]) : AbortSignal.timeout(30_000)
           })
           if (res.ok) {
             const json = (await res.json()) as {

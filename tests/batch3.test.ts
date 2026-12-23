@@ -11,6 +11,7 @@ import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
 import { isBlockedWindowTitle, isSensitiveFieldLabel, registerDesktopTools, resetUiActionCount } from '../src/harness/desktop-tools'
 import { McpManager } from '../src/harness/mcp'
+import { registerMediaTools, resolveGeminiMultimodalChain } from '../src/harness/media-tools'
 import { ModelRegistry, type ModelCard } from '../src/harness/model-registry'
 import { NotebookManager } from '../src/harness/notebook'
 import { OpenAIResponsesAdapter } from '../src/harness/openai-responses'
@@ -531,6 +532,49 @@ test('Addition C (E2E Release Gate): mobile shop site -> 3 design options -> pic
   } finally {
     fs.rmSync(ws, { recursive: true, force: true })
     fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
+test('Item 0: media_analyze caps Gemini fallback chain to <=3 models and compresses/sends inline fast', async () => {
+  const chain = resolveGeminiMultimodalChain([
+    { id: 'gem', label: 'Gemini', preset: 'gemini', baseURL: '', apiKey: 'AIzaTestKey1234567890123456', model: 'gemini-3.5-flash-lite', enabled: true }
+  ])
+  assert.ok(chain.length >= 1 && chain.length <= 3, `Expected <=3 models in chain, got ${chain.length}: ${chain.join(',')}`)
+  assert.equal(chain[0], 'gemini-3.5-flash-lite')
+
+  const ws = mkTmp('alto-w1-media-')
+  try {
+    const imgPath = path.join(ws, 'poster.png')
+    // Valid minimal PNG header + bytes
+    fs.writeFileSync(imgPath, Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8cfc000000301010018dd8db00000000049454e44ae426082', 'hex'))
+
+    let calledModels = 0
+    const reg = new ToolRegistry()
+    registerMediaTools(
+      reg,
+      () => [{ id: 'gem', label: 'Gemini', preset: 'gemini', baseURL: '', apiKey: 'AIzaTestKey1234567890123456', model: 'gemini-3.5-flash-lite', enabled: true }],
+      {
+        fetchImpl: async (url) => {
+          calledModels += 1
+          assert.ok(String(url).includes(':generateContent'), 'Small image should use inline generateContent, not slow Files API upload')
+          return new Response(
+            JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Brand poster analysis OK' }] } }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+      }
+    )
+    const out = await reg.execute('media_analyze', { path: 'poster.png', prompt: 'Describe poster' }, {
+      callId: 'm0',
+      cwd: ws,
+      sessionId: 's-m0',
+      spillDir: path.join(ws, '.spill')
+    })
+    assert.equal(out.isError, false)
+    assert.equal(calledModels, 1)
+    assert.ok(out.content.includes('Brand poster analysis OK'))
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
   }
 })
 
