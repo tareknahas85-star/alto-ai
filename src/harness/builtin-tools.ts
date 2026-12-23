@@ -32,8 +32,8 @@ const BLOCKED_PATTERNS: ReadonlyArray<{ pattern: RegExp; label: string }> = [
   { pattern: /\bcipher\s+\/w\b/i, label: 'cipher /w' },
   { pattern: /\breg(\.exe)?\s+delete\b/i, label: 'reg delete' },
   { pattern: /\bwevtutil\s+cl\b/i, label: 'wevtutil cl' },
-  { pattern: /\brm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:\/|~|\$HOME|\$\{HOME\})(\s|$|\/)/i, label: 'rm -rf root/home' },
-  { pattern: /\bremove-item\b[^\n]*(?:-recurse\b[^\n]*-force\b|-force\b[^\n]*-recurse\b)[^\n]*(?:["']?[a-z]:[\\/]["']?(?:\s|$|\*)|["']?~[\\/]?["']?(?:\s|$)|\$env:userprofile\b)/i, label: 'Remove-Item -Recurse -Force root/home' }
+  { pattern: /\brm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:\/\*?|~|\$HOME|\$\{HOME\}|\$env:userprofile|\$env:homepath|%userprofile%)(?:\s|$|[\\/])/i, label: 'rm -rf root/home' },
+  { pattern: /\bremove-item\b[^\n]*(?:-recurse\b[^\n]*-force\b|-force\b[^\n]*-recurse\b)[^\n]*(?:["']?[a-z]:[\\/]\*?["']?(?:\s|$)|["']?~[\\/]?["']?(?:\s|$)|\$env:userprofile\b|\$home\b)/i, label: 'Remove-Item -Recurse -Force root/home' }
 ]
 
 function isEscapingRelative(rel: string): boolean {

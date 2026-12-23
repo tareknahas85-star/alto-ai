@@ -7,7 +7,7 @@ import test from 'node:test'
 import ExcelJS from 'exceljs'
 import { PDFDocument } from 'pdf-lib'
 import { AgentLoop } from '../src/harness/agent-loop'
-import { registerCoreTools, translateAndChainForPowerShell } from '../src/harness/builtin-tools'
+import { isBlockedShellCommand, registerCoreTools, translateAndChainForPowerShell } from '../src/harness/builtin-tools'
 import { CheckpointManager } from '../src/harness/checkpoints'
 import { CLI_MAX_TOTAL_MS } from '../src/harness/cli-providers'
 import { getConnectorPreset } from '../src/harness/connectors'
@@ -1501,6 +1501,21 @@ test('Important #17: fs_search runs regex in worker_threads with 2s ReDoS timeou
   } finally {
     fs.rmSync(ws, { recursive: true, force: true })
   }
+})
+
+test('Important #18: BLOCKED_PATTERNS catches rm -rf /* and Remove-Item -Recurse -Force $HOME/$env:USERPROFILE', () => {
+  const blocked = [
+    'rm -rf /*',
+    'rm -rf /',
+    'rm -rf $HOME',
+    'Remove-Item -Recurse -Force $HOME',
+    'Remove-Item -Force -Recurse $env:USERPROFILE',
+    'Remove-Item -Recurse -Force C:\\*'
+  ]
+  for (const cmd of blocked) {
+    assert.ok(isBlockedShellCommand(cmd), `Expected command to be blocked: ${cmd}`)
+  }
+  assert.equal(isBlockedShellCommand('Remove-Item -Recurse -Force ./dist'), null)
 })
 
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
