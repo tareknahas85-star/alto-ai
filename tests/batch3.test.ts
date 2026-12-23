@@ -35,7 +35,7 @@ import { previewPublish, publishProjectToGitHub, scanWorkspaceForSecrets } from 
 import { classifyTask, isVisionRequest, scoreModelForIntent, visionBonusForModel } from '../src/harness/orchestrator'
 import { createAdapterForProfile, ProviderRouter } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
-import { HarnessServer } from '../src/harness/server'
+import { HarnessServer, resolveOpenPathAction } from '../src/harness/server'
 import { SessionStore } from '../src/harness/session-store'
 import { SkillStore } from '../src/harness/skills'
 import { StepRunner } from '../src/harness/step-runner'
@@ -1585,6 +1585,19 @@ test('Important #19: AGENTS.md is trust-gated by SHA-256 hash before injection i
     await server.stop()
     fs.rmSync(ws, { recursive: true, force: true })
     fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
+test('Important #20: /open-path allows direct launch only for safe preview extensions', () => {
+  assert.equal(resolveOpenPathAction('C:\\ws\\report.pdf', false, true).mode, 'launch')
+  assert.equal(resolveOpenPathAction('C:\\ws\\index.html', false, true).mode, 'launch')
+  assert.equal(resolveOpenPathAction('C:\\ws\\pic.png', false, true).mode, 'launch')
+  for (const ext of ['.bat', '.cmd', '.ps1', '.exe', '.lnk', '.vbs', '.msi']) {
+    assert.equal(
+      resolveOpenPathAction(`C:\\ws\\script${ext}`, false, true).mode,
+      'reveal_folder',
+      `Executable extension ${ext} must NEVER be directly launched`
+    )
   }
 })
 

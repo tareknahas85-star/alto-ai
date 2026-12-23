@@ -46,6 +46,27 @@ import { ToolRegistry } from './tools'
 import { APP_VERSION } from './version'
 import { transcribeWithGoogleOrFallback } from './voice'
 
+export const SAFE_OPEN_FILE_EXTS = new Set([
+  '.html', '.htm', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg',
+  '.mp3', '.wav', '.ogg', '.m4a', '.mp4', '.webm', '.mov',
+  '.docx', '.xlsx', '.pptx', '.txt', '.md', '.json', '.csv'
+])
+
+export function resolveOpenPathAction(
+  target: string,
+  requestedFolder: boolean,
+  isFile: boolean
+): { mode: 'launch' | 'reveal_folder'; target: string } {
+  if (requestedFolder || !isFile) {
+    return { mode: 'reveal_folder', target: isFile ? path.dirname(target) : target }
+  }
+  const ext = path.extname(target).toLowerCase()
+  if (SAFE_OPEN_FILE_EXTS.has(ext)) {
+    return { mode: 'launch', target }
+  }
+  return { mode: 'reveal_folder', target }
+}
+
 export interface HarnessServerOptions {
   sessionsRoot: string
   token?: string
@@ -1427,9 +1448,6 @@ export class HarnessServer {
         let target: string
         try {
           target = rawPath ? resolveSafePath(rawPath, baseCwd) : baseCwd
-          if (openFolder && rawPath && fs.existsSync(target) && fs.statSync(target).isFile()) {
-            target = path.dirname(target)
-          }
         } catch (err) {
           sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Invalid path' })
           return
@@ -1438,17 +1456,28 @@ export class HarnessServer {
           sendJson(req, res, 404, { error: 'Path does not exist' })
           return
         }
+        const isFile = fs.statSync(target).isFile()
+        const action = resolveOpenPathAction(target, openFolder, isFile)
         try {
           const launcher =
             process.platform === 'win32'
-              ? openFolder
-                ? spawn('explorer.exe', [target], { detached: true, stdio: 'ignore', windowsHide: true })
-                : spawn('cmd.exe', ['/c', 'start', '', target], { detached: true, stdio: 'ignore', windowsHide: true })
+              ? action.mode === 'launch'
+                ? spawn('cmd.exe', ['/c', 'start', '', action.target], { detached: true, stdio: 'ignore', windowsHide: true })
+                : isFile && !openFolder
+                  ? spawn('explorer.exe', [`/select,${action.target}`], { detached: true, stdio: 'ignore', windowsHide: true })
+                  : spawn('explorer.exe', [action.target], { detached: true, stdio: 'ignore', windowsHide: true })
               : process.platform === 'darwin'
-                ? spawn('open', [target], { detached: true, stdio: 'ignore' })
-                : spawn('xdg-open', [target], { detached: true, stdio: 'ignore' })
+                ? action.mode === 'launch'
+                  ? spawn('open', [action.target], { detached: true, stdio: 'ignore' })
+                  : isFile && !openFolder
+                    ? spawn('open', ['-R', action.target], { detached: true, stdio: 'ignore' })
+                    : spawn('open', [action.target], { detached: true, stdio: 'ignore' })
+                : spawn('xdg-open', [action.mode === 'launch' || !isFile ? action.target : path.dirname(action.target)], {
+                    detached: true,
+                    stdio: 'ignore'
+                  })
           launcher.unref()
-          sendJson(req, res, 200, { ok: true, path: target })
+          sendJson(req, res, 200, { ok: true, path: action.target, mode: action.mode })
         } catch (err) {
           sendJson(req, res, 500, { error: err instanceof Error ? err.message : 'Failed to open path' })
         }
