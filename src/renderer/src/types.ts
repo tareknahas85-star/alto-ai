@@ -552,6 +552,7 @@ export interface DesignOption {
   tagline: string
   htmlPath: string
   screenshotPath?: string
+  screenshotDataUrl?: string
   palette: string[]
   layoutNotes: string
 }

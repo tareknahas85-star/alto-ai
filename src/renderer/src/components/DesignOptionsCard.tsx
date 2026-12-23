@@ -69,6 +69,19 @@ export function DesignOptionsCard({ options, lang, onPick, onSkip }: DesignOptio
               gap: 6
             }}
           >
+            {opt.screenshotDataUrl && (
+              <img
+                src={opt.screenshotDataUrl}
+                alt={opt.name}
+                style={{
+                  width: '100%',
+                  height: 110,
+                  objectFit: 'cover',
+                  borderRadius: 8,
+                  border: '1px solid var(--border)'
+                }}
+              />
+            )}
             <div style={{ display: 'flex', gap: 4 }}>
               {opt.palette.map((c) => (
                 <span

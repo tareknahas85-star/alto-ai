@@ -51,6 +51,20 @@ function loadProjectRulesBlock(cwd: string): string {
   return ''
 }
 
+function loadProjectDesignBlock(cwd: string): string {
+  try {
+    const fp = path.join(cwd, '.alto', 'design', 'DESIGN.md')
+    if (!fs.existsSync(fp)) return ''
+    const stat = fs.statSync(fp)
+    if (!stat.isFile()) return ''
+    const raw = fs.readFileSync(fp, 'utf8').trim()
+    if (!raw) return ''
+    return `[SELECTED DESIGN DIRECTION — DESIGN.md]\n${raw.slice(0, 6_000)}`
+  } catch {
+    return ''
+  }
+}
+
 function listWorkspacePreview(cwd: string, maxItems: number = 40): string[] {
   const out: string[] = []
   const walk = (dir: string, relBase: string, depth: number): void => {
@@ -402,7 +416,8 @@ export class AgentLoop {
       const isClaudeCliOnly =
         opts.candidates.length > 0 && opts.candidates.every((c) => c.providerId === '__cli_claude__')
       const projectRulesBlock = isClaudeCliOnly ? '' : loadProjectRulesBlock(effectiveCwd)
-      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${projectRulesBlock ? `\n\n${projectRulesBlock}` : ''}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
+      const projectDesignBlock = loadProjectDesignBlock(effectiveCwd)
+      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${projectRulesBlock ? `\n\n${projectRulesBlock}` : ''}${projectDesignBlock ? `\n\n${projectDesignBlock}` : ''}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
       const rebuilt = rebuildMessagesFromEvents(events, systemPrompt)
       let messages = rebuilt.messages
       let msgSeqs = rebuilt.msgSeqs

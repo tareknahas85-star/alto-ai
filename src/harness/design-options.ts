@@ -12,12 +12,13 @@ export interface DesignOption {
   tagline: string
   htmlPath: string
   screenshotPath?: string
+  screenshotDataUrl?: string
   palette: string[]
   layoutNotes: string
 }
 
 const SKIP_DESIGN_RE = /بلّش دغري|بلش دغري|بدون خيارات|بدون ديزاين|skip design|no options|go straight/i
-const UI_GOAL_RE = /موقع|صفحة|واجهة|تطبيق|متجر|داشبورد|لاندينغ|website|landing|page|ui|dashboard|store|shop|app/i
+const UI_GOAL_RE = /موقع|صفحة|واجهة|تطبيق|متجر|محل|داشبورد|لاندينغ|\b(?:website|landing|page|ui|dashboard|store|shop|app)\b/i
 
 export function shouldOfferDesignOptions(
   userText: string,
@@ -76,7 +77,8 @@ function buildOptionHtml(opts: {
   const tana = opts.personalTaNaLab
 
   if (opts.index === 1) {
-    const palette = tana ? ['#0B192C', '#1E3E62', '#FF6500', '#00809D'] : ['#0F172A', '#1E293B', '#F97316', '#38BDF8']
+    // TaNa Lab exact palette: navy #0B192C, orange #F15A24, gold #F4A261, teal #00B4D8, border #1E355A
+    const palette = tana ? ['#0B192C', '#1E355A', '#F15A24', '#00B4D8'] : ['#0F172A', '#1E293B', '#F97316', '#38BDF8']
     return {
       name: 'Bold Split Hero',
       tagline: 'توزيع مقسوم جريء مع زر واضح وتركيز بصري عالي',
@@ -98,7 +100,7 @@ h1{font-size:38px;margin:0 0 14px;line-height:1.25}
   }
 
   if (opts.index === 2) {
-    const palette = tana ? ['#F8FAFC', '#0B192C', '#FF6500', '#00809D'] : ['#F8FAFC', '#111827', '#2563EB', '#0D9488']
+    const palette = tana ? ['#F8FAFC', '#0B192C', '#F15A24', '#00B4D8'] : ['#F8FAFC', '#111827', '#2563EB', '#0D9488']
     return {
       name: 'Clean Light Bento',
       tagline: 'شبكة Bento فاتحة ونظيفة بتفاصيل مرتّبة وعصرية',
@@ -119,7 +121,7 @@ h1{font-size:34px;margin:0 0 10px}
     }
   }
 
-  const palette = tana ? ['#0B192C', '#00809D', '#FF6500', '#1E3E62'] : ['#18181B', '#7C3AED', '#EC4899', '#27272A']
+  const palette = tana ? ['#0B192C', '#00B4D8', '#F4A261', '#1E355A'] : ['#18181B', '#7C3AED', '#EC4899', '#27272A']
   return {
     name: 'Editorial Showcase',
     tagline: 'عرض تحريري فاخر بعناوين كبيرة وأقسام متتابعة',
@@ -157,10 +159,21 @@ export async function generateDesignOptions(opts: {
       const htmlPath = path.join(designDir, `option-${index}.html`)
       writeAtomicText(htmlPath, built.html)
       let screenshotPath: string | undefined
+      let screenshotDataUrl: string | undefined
       if (browser) {
         const pngPath = path.join(designDir, `option-${index}.png`)
         const ok = await captureScreenshot(browser, htmlPath, pngPath)
-        if (ok) screenshotPath = pngPath
+        if (ok) {
+          screenshotPath = pngPath
+          try {
+            const stat = fs.statSync(pngPath)
+            if (stat.size > 0 && stat.size <= 500_000) {
+              screenshotDataUrl = `data:image/png;base64,${fs.readFileSync(pngPath).toString('base64')}`
+            }
+          } catch {
+            /* ignore thumbnail read failure */
+          }
+        }
       }
       return {
         index,
@@ -168,6 +181,7 @@ export async function generateDesignOptions(opts: {
         tagline: built.tagline,
         htmlPath,
         ...(screenshotPath ? { screenshotPath } : {}),
+        ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
         palette: built.palette,
         layoutNotes: built.layoutNotes
       }

@@ -704,6 +704,66 @@ test('Critical #2: ProviderRouter checks QuotaLedger before every request and pr
   }
 })
 
+test('Critical #3: fix build script does not trigger design options, TaNa Lab palette exact, DESIGN.md injected into AgentLoop system prompt', async () => {
+  assert.equal(shouldOfferDesignOptions('fix build script', { mode: 'project' }), false)
+  assert.equal(shouldOfferDesignOptions('ساويلي موقع لمحل موبايلات', { mode: 'project' }), true)
+
+  const wsA = mkTmp('alto-c3-a-')
+  const wsB = mkTmp('alto-c3-b-')
+  const metaDir = mkTmp('alto-c3-meta-')
+  let seenSystemPrompt = ''
+  const server = new HarnessServer({
+    sessionsRoot: path.join(metaDir, 'sessions'),
+    port: 0,
+    includeVirtualCli: false,
+    candidatesResolver: () => [
+      {
+        providerId: 'mock',
+        model: 'mock-1',
+        adapter: {
+          id: 'mock',
+          name: 'Mock',
+          capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 128_000 },
+          complete: async (req) => {
+            seenSystemPrompt = req.messages.find((m) => m.role === 'system')?.content as string ?? ''
+            return { text: 'Built with your design', toolCalls: [], model: 'mock-1', provider: 'mock' }
+          }
+        }
+      }
+    ]
+  })
+  try {
+    const optsA = await generateDesignOptions({ cwd: wsA, goal: 'متجر قهوة', personalTaNaLab: true, skipScreenshot: true })
+    const optsB = await generateDesignOptions({ cwd: wsB, goal: 'عيادة أسنان', personalTaNaLab: true, skipScreenshot: true })
+    assert.notEqual(fs.readFileSync(optsA[0].htmlPath, 'utf8'), fs.readFileSync(optsB[0].htmlPath, 'utf8'))
+    assert.ok(optsA[0].palette.includes('#F15A24'), 'Expected TaNa Lab orange #F15A24')
+    assert.ok(optsA[0].palette.includes('#00B4D8'), 'Expected TaNa Lab teal #00B4D8')
+    assert.ok(optsA[0].palette.includes('#0B192C'), 'Expected TaNa Lab navy #0B192C')
+
+    const started = await server.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+    await fetch(`${started.url}/v1/projects/design-choose`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: wsA, optionIndex: 3, destination: 'local' })
+    })
+    const sid = ((await (await fetch(`${started.url}/v1/sessions`, { method: 'POST', headers, body: JSON.stringify({ title: 'c3', cwd: wsA }) })).json()) as { session: { id: string } }).session.id
+    const turn = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'build it now', mode: 'manual', cwd: wsA })
+    })
+    assert.equal(turn.status, 200)
+    assert.ok(seenSystemPrompt.includes('Editorial Showcase'), 'System prompt must include selected DESIGN.md name')
+    assert.ok(seenSystemPrompt.includes('#F4A261') || seenSystemPrompt.includes('#00B4D8'), 'System prompt must include TaNa Lab colors')
+  } finally {
+    await server.stop()
+    fs.rmSync(wsA, { recursive: true, force: true })
+    fs.rmSync(wsB, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')
