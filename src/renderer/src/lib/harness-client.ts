@@ -805,7 +805,7 @@ class HarnessClient {
     return data
   }
 
-  async publishProject(input: { cwd: string; repoName?: string; visibility?: 'private' | 'public'; confirmPublic?: boolean; dryRun?: boolean }): Promise<import('../types').PublishResult> {
+  async publishProject(input: { cwd: string; repoName?: string; visibility?: 'private' | 'public'; confirmPublic?: boolean; replaceOrigin?: boolean; dryRun?: boolean }): Promise<import('../types').PublishResult> {
     const { data } = await this.req<import('../types').PublishResult>(
       '/v1/projects/publish',
       { method: 'POST', body: JSON.stringify(input) }

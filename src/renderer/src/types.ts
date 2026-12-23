@@ -570,6 +570,8 @@ export interface PublishPreview {
   visibility: 'private'
   repoName: string
   fileCount: number
+  files: string[]
+  existingOrigin?: string
   secretFindings: Array<{ file: string; line: number; label: string }>
   willIgnore: string[]
 }
@@ -578,6 +580,7 @@ export interface PublishResult {
   ok: boolean
   blocked?: boolean
   reason?: string
+  existingOrigin?: string
   repoUrl?: string
   visibility: 'private' | 'public'
   secretFindings: Array<{ file: string; line: number; label: string }>

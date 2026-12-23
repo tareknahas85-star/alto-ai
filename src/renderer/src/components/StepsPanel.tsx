@@ -2,7 +2,7 @@ import { CheckCircle2, Clock, Lock, Palette, PlayCircle, ShieldAlert, UploadClou
 import { useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import { getUiStrings, type UiLang } from '../lib/i18n'
-import type { DesignOption, NotebookStep, ProjectNotebook } from '../types'
+import type { DesignOption, NotebookStep, ProjectNotebook, PublishPreview } from '../types'
 
 interface StepsPanelProps {
   cwd: string | null
@@ -27,6 +27,8 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
   const [busy, setBusy] = useState(false)
   const [pubMsg, setPubMsg] = useState('')
   const [pubError, setPubError] = useState('')
+  const [pubPreview, setPubPreview] = useState<PublishPreview | null>(null)
+  const [replaceOrigin, setReplaceOrigin] = useState(false)
 
   const toggleConfidential = async (next: boolean): Promise<void> => {
     if (!cwd) return
@@ -39,23 +41,49 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
     }
   }
 
-  const handlePublish = async (): Promise<void> => {
+  const handlePublishPreview = async (): Promise<void> => {
     if (!cwd) return
     setBusy(true)
     setPubMsg('')
     setPubError('')
+    setReplaceOrigin(false)
     try {
       const preview = await harnessClient.previewPublish(cwd)
       if (!preview.ok) {
+        setPubPreview(null)
         setPubError(s.stepsSecretBlocked(preview.secretFindings.length))
         return
       }
-      const res = await harnessClient.publishProject({ cwd, repoName: preview.repoName, visibility: 'private' })
+      setPubPreview(preview)
+    } catch (err) {
+      setPubError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handlePublishConfirm = async (): Promise<void> => {
+    if (!cwd || !pubPreview) return
+    setBusy(true)
+    setPubMsg('')
+    setPubError('')
+    try {
+      const res = await harnessClient.publishProject({
+        cwd,
+        repoName: pubPreview.repoName,
+        visibility: 'private',
+        replaceOrigin
+      })
       if (!res.ok) {
-        setPubError(res.reason ?? 'Publish failed')
+        setPubError(
+          res.reason === 'existing_origin' && res.existingOrigin
+            ? s.stepsPublishExistingOrigin(res.existingOrigin)
+            : (res.reason ?? 'Publish failed')
+        )
         return
       }
-      setPubMsg(s.stepsPublishOk(res.repoUrl ?? preview.repoName))
+      setPubPreview(null)
+      setPubMsg(s.stepsPublishOk(res.repoUrl ?? pubPreview.repoName))
     } catch (err) {
       setPubError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -209,16 +237,81 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
               {s.stepsDesignBtn}
             </button>
           )}
-          <button
-            type="button"
-            className="btn btn-sm"
-            style={{ width: '100%', justifyContent: 'center', gap: 6 }}
-            disabled={busy}
-            onClick={() => void handlePublish()}
-          >
-            <UploadCloud size={13} />
-            {s.stepsPublishBtn}
-          </button>
+          {pubPreview ? (
+            <div
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: 8,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 11.5
+              }}
+            >
+              <strong className="ltr">{s.stepsPublishPreviewMeta(pubPreview.repoName, pubPreview.fileCount)}</strong>
+              <div
+                className="ltr"
+                style={{
+                  maxHeight: 110,
+                  overflowY: 'auto',
+                  fontSize: 10.5,
+                  color: 'var(--muted)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 6,
+                  padding: '4px 6px'
+                }}
+              >
+                {pubPreview.files.map((f) => (
+                  <div key={f}>{f}</div>
+                ))}
+              </div>
+              {pubPreview.existingOrigin && (
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 10.5, color: 'var(--orange)' }}>
+                  <span className="ltr">{s.stepsPublishExistingOrigin(pubPreview.existingOrigin)}</span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text)' }}>
+                    <input
+                      type="checkbox"
+                      checked={replaceOrigin}
+                      onChange={(e) => setReplaceOrigin(e.target.checked)}
+                    />
+                    {s.stepsPublishReplaceOrigin}
+                  </span>
+                </label>
+              )}
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flex: 1, justifyContent: 'center' }}
+                  disabled={busy || (Boolean(pubPreview.existingOrigin) && !replaceOrigin)}
+                  onClick={() => void handlePublishConfirm()}
+                >
+                  {s.stepsPublishConfirmBtn}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ justifyContent: 'center' }}
+                  disabled={busy}
+                  onClick={() => setPubPreview(null)}
+                >
+                  {s.stepsPublishCancelBtn}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ width: '100%', justifyContent: 'center', gap: 6 }}
+              disabled={busy}
+              onClick={() => void handlePublishPreview()}
+            >
+              <UploadCloud size={13} />
+              {s.stepsPublishBtn}
+            </button>
+          )}
           <span style={{ fontSize: 10.5, color: 'var(--muted)', lineHeight: 1.35 }}>
             {s.stepsPublishPrivateOnly}
           </span>

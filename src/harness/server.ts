@@ -1541,6 +1541,7 @@ export class HarnessServer {
           repoName: typeof body.repoName === 'string' ? body.repoName : undefined,
           visibility: body.visibility === 'public' ? 'public' : 'private',
           confirmPublic: body.confirmPublic === true,
+          replaceOrigin: body.replaceOrigin === true,
           githubToken:
             typeof body.githubToken === 'string' && body.githubToken.trim()
               ? body.githubToken.trim()

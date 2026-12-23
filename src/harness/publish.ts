@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,6 +18,8 @@ export interface PublishPreview {
   visibility: 'private'
   repoName: string
   fileCount: number
+  files: string[]
+  existingOrigin?: string
   secretFindings: SecretFinding[]
   willIgnore: string[]
 }
@@ -26,12 +28,13 @@ export interface PublishResult {
   ok: boolean
   blocked?: boolean
   reason?: string
+  existingOrigin?: string
   repoUrl?: string
   visibility: 'private' | 'public'
   secretFindings: SecretFinding[]
 }
 
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.alto', 'dist', 'out', 'release'])
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.alto'])
 const MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024
 
 const EXTRA_SECRET_PATTERNS: Array<{ label: string; re: RegExp }> = [
@@ -44,7 +47,66 @@ const EXTRA_SECRET_PATTERNS: Array<{ label: string; re: RegExp }> = [
 
 const REQUIRED_GITIGNORE_ENTRIES = ['.alto/', '.env', '.env.*', 'node_modules/']
 
-function walkProjectFiles(root: string, relDir: string, out: string[]): void {
+function globToRegExp(glob: string): RegExp {
+  const escaped = glob
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*/g, '.*')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+  return new RegExp(`^${escaped}$`, 'i')
+}
+
+function loadIgnoreMatchers(root: string): Array<(rel: string, isDir: boolean) => boolean> {
+  const patterns = new Set<string>(REQUIRED_GITIGNORE_ENTRIES)
+  const giPath = path.join(root, '.gitignore')
+  if (fs.existsSync(giPath)) {
+    try {
+      for (const raw of fs.readFileSync(giPath, 'utf8').split(/\r?\n/)) {
+        const line = raw.trim()
+        if (!line || line.startsWith('#') || line.startsWith('!')) continue
+        patterns.add(line)
+      }
+    } catch {
+      /* ignore unreadable .gitignore */
+    }
+  }
+  const matchers: Array<(rel: string, isDir: boolean) => boolean> = []
+  for (const pat of patterns) {
+    const clean = pat.replace(/^\//, '').replace(/\\/g, '/')
+    if (clean.endsWith('/')) {
+      const dirName = clean.slice(0, -1)
+      const rx = globToRegExp(dirName)
+      matchers.push((rel, isDir) => {
+        const segs = rel.split('/')
+        if (dirName.includes('/')) {
+          return rel === dirName || rel.startsWith(`${dirName}/`) || (isDir && rx.test(rel))
+        }
+        return segs.some((s, idx) => (isDir || idx < segs.length - 1) && rx.test(s))
+      })
+    } else if (clean.includes('/')) {
+      const rx = globToRegExp(clean)
+      matchers.push((rel) => rx.test(rel))
+    } else {
+      const rx = globToRegExp(clean)
+      matchers.push((rel) => {
+        const base = rel.split('/').pop() ?? rel
+        return rx.test(base)
+      })
+    }
+  }
+  return matchers
+}
+
+function isIgnored(rel: string, isDir: boolean, matchers: Array<(rel: string, isDir: boolean) => boolean>): boolean {
+  return matchers.some((m) => m(rel, isDir))
+}
+
+function walkProjectFiles(
+  root: string,
+  relDir: string,
+  out: string[],
+  matchers: Array<(rel: string, isDir: boolean) => boolean>
+): void {
   const dir = relDir ? path.join(root, relDir) : root
   let entries: fs.Dirent[]
   try {
@@ -56,24 +118,53 @@ function walkProjectFiles(root: string, relDir: string, out: string[]): void {
     if (SKIP_DIRS.has(ent.name)) continue
     const rel = relDir ? `${relDir}/${ent.name}` : ent.name
     if (ent.isDirectory()) {
-      walkProjectFiles(root, rel, out)
+      if (isIgnored(rel, true, matchers)) continue
+      walkProjectFiles(root, rel, out, matchers)
     } else if (ent.isFile()) {
+      if (isIgnored(rel, false, matchers)) continue
       out.push(rel)
     }
   }
 }
 
-export function scanWorkspaceForSecrets(cwd: string): SecretFinding[] {
-  const root = path.resolve(cwd)
+function getExistingOriginSync(root: string): string | undefined {
+  if (!fs.existsSync(path.join(root, '.git'))) return undefined
+  const res = spawnSync('git', ['remote', 'get-url', 'origin'], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true
+  })
+  if (res.status === 0 && typeof res.stdout === 'string' && res.stdout.trim()) {
+    return res.stdout.trim()
+  }
+  return undefined
+}
+
+function listPublishableFilesSync(root: string): string[] {
+  if (fs.existsSync(path.join(root, '.git'))) {
+    const res = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true
+    })
+    if (res.status === 0 && typeof res.stdout === 'string') {
+      return [...new Set(res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))]
+    }
+  }
   const files: string[] = []
-  walkProjectFiles(root, '', files)
+  walkProjectFiles(root, '', files, loadIgnoreMatchers(root))
+  return files
+}
+
+export function scanFilesForSecrets(cwd: string, files: string[]): SecretFinding[] {
+  const root = path.resolve(cwd)
   const findings: SecretFinding[] = []
 
   for (const rel of files) {
     const full = path.join(root, rel)
     try {
       const stat = fs.statSync(full)
-      if (stat.size > MAX_SCAN_FILE_BYTES) continue
+      if (!stat.isFile() || stat.size > MAX_SCAN_FILE_BYTES) continue
       const buf = fs.readFileSync(full)
       if (isBinaryFile(full, buf)) continue
       const lines = buf.toString('utf8').split(/\r?\n/)
@@ -96,6 +187,12 @@ export function scanWorkspaceForSecrets(cwd: string): SecretFinding[] {
   }
 
   return findings
+}
+
+export function scanWorkspaceForSecrets(cwd: string, files?: string[]): SecretFinding[] {
+  const root = path.resolve(cwd)
+  const targetFiles = files ?? listPublishableFilesSync(root)
+  return scanFilesForSecrets(root, targetFiles)
 }
 
 function ensureGitignore(cwd: string): void {
@@ -137,14 +234,16 @@ function runCmd(cmd: string, args: string[], cwd: string, extraEnv?: Record<stri
 
 export function previewPublish(cwd: string, repoName?: string): PublishPreview {
   const root = path.resolve(cwd)
-  const files: string[] = []
-  walkProjectFiles(root, '', files)
-  const secretFindings = scanWorkspaceForSecrets(root)
+  const files = listPublishableFilesSync(root)
+  const existingOrigin = getExistingOriginSync(root)
+  const secretFindings = scanFilesForSecrets(root, files)
   return {
     ok: secretFindings.length === 0,
     visibility: 'private',
     repoName: sanitizeRepoName(repoName || path.basename(root)),
     fileCount: files.length,
+    files: files.slice(0, 200),
+    ...(existingOrigin ? { existingOrigin } : {}),
     secretFindings,
     willIgnore: [...REQUIRED_GITIGNORE_ENTRIES]
   }
@@ -155,6 +254,7 @@ export async function publishProjectToGitHub(opts: {
   repoName?: string
   visibility?: 'private' | 'public'
   confirmPublic?: boolean
+  replaceOrigin?: boolean
   githubToken?: string
   dryRun?: boolean
   fetchImpl?: typeof fetch
@@ -162,15 +262,30 @@ export async function publishProjectToGitHub(opts: {
   const root = path.resolve(opts.cwd)
   const visibility: 'private' | 'public' =
     opts.visibility === 'public' && opts.confirmPublic === true ? 'public' : 'private'
-  const secretFindings = scanWorkspaceForSecrets(root)
 
-  if (secretFindings.length > 0) {
+  // Protect existing git remote origin unless owner explicitly confirmed replacement
+  if (fs.existsSync(path.join(root, '.git'))) {
+    const originCheck = await runCmd('git', ['remote', 'get-url', 'origin'], root)
+    if (originCheck.code === 0 && originCheck.stdout.trim() && opts.replaceOrigin !== true) {
+      return {
+        ok: false,
+        blocked: true,
+        reason: 'existing_origin',
+        existingOrigin: originCheck.stdout.trim(),
+        visibility,
+        secretFindings: []
+      }
+    }
+  }
+
+  const preFindings = scanWorkspaceForSecrets(root)
+  if (preFindings.length > 0) {
     return {
       ok: false,
       blocked: true,
-      reason: `Blocked publish: secret detected in ${secretFindings.map((f) => `${f.file}:${f.line}`).join(', ')}`,
+      reason: `Blocked publish: secret detected in ${preFindings.map((f) => `${f.file}:${f.line}`).join(', ')}`,
       visibility,
-      secretFindings
+      secretFindings: preFindings
     }
   }
 
@@ -190,6 +305,22 @@ export async function publishProjectToGitHub(opts: {
     await runCmd('git', ['init'], root)
   }
   await runCmd('git', ['add', '-A'], root)
+  const staged = await runCmd('git', ['ls-files', '--cached'], root)
+  const stagedFiles = staged.stdout
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const stagedFindings = scanFilesForSecrets(root, stagedFiles)
+  if (stagedFindings.length > 0) {
+    await runCmd('git', ['reset'], root)
+    return {
+      ok: false,
+      blocked: true,
+      reason: `Blocked publish: secret detected in ${stagedFindings.map((f) => `${f.file}:${f.line}`).join(', ')}`,
+      visibility,
+      secretFindings: stagedFindings
+    }
+  }
   await runCmd('git', ['commit', '-m', 'chore: initial commit from Alto Clean'], root)
 
   // Prefer gh CLI when authenticated

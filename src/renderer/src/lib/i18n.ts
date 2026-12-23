@@ -371,6 +371,11 @@ export interface UiStrings {
   stepsPublishPrivateOnly: string
   stepsSecretBlocked: (count: number) => string
   stepsPublishOk: (url: string) => string
+  stepsPublishConfirmBtn: string
+  stepsPublishCancelBtn: string
+  stepsPublishPreviewMeta: (repo: string, count: number) => string
+  stepsPublishExistingOrigin: (url: string) => string
+  stepsPublishReplaceOrigin: string
   designTitle: string
   designSub: string
   designPickBtn: (idx: number) => string
@@ -723,6 +728,11 @@ const AR: UiStrings = {
   stepsPublishPrivateOnly: 'النشر بيكون خاص (Private) تلقائياً وبيفحص الأسرار قبل الرفع.',
   stepsSecretBlocked: (count) => `انحجب النشر: لقينا ${count} سر/مفتاح محتمل جوا الملفات.`,
   stepsPublishOk: (url) => `انرفع المشروع بشكل خاص: ${url}`,
+  stepsPublishConfirmBtn: 'أكّد الرفع',
+  stepsPublishCancelBtn: 'إلغاء',
+  stepsPublishPreviewMeta: (repo, count) => `المستودع: ${repo} · ${count} ملف`,
+  stepsPublishExistingOrigin: (url) => `في origin موجود مسبقاً: ${url}`,
+  stepsPublishReplaceOrigin: 'موافق نستبدل الـ origin الموجود',
   designTitle: 'اختار شكل التصميم قبل ما نبلّش',
   designSub: 'عملنالك 3 خيارات HTML نظيفة ومختلفة بدون سكربتات. اختار يلي بيعجبك أو بلّش دغري.',
   designPickBtn: (idx) => `اختار #${idx}`,
@@ -1075,6 +1085,11 @@ const EN: UiStrings = {
   stepsPublishPrivateOnly: 'Always defaults to Private and runs a secret scan before pushing.',
   stepsSecretBlocked: (count) => `Publish blocked: detected ${count} potential secret(s) in workspace files.`,
   stepsPublishOk: (url) => `Published privately: ${url}`,
+  stepsPublishConfirmBtn: 'Confirm push',
+  stepsPublishCancelBtn: 'Cancel',
+  stepsPublishPreviewMeta: (repo, count) => `Repo: ${repo} · ${count} file(s)`,
+  stepsPublishExistingOrigin: (url) => `Existing origin found: ${url}`,
+  stepsPublishReplaceOrigin: 'Replace existing origin remote',
   designTitle: 'Pick a design direction before building',
   designSub: 'Generated 3 distinct, script-free HTML options. Pick your favorite or skip straight to coding.',
   designPickBtn: (idx) => `Choose #${idx}`,

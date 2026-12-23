@@ -1091,6 +1091,58 @@ test('Critical #8: McpManager preserves undecryptable secrets on save and auto-e
   }
 })
 
+test('Critical #9: publish scans exact staged/unignored files, ignores .env, previews file list, and protects existing origin', async () => {
+  const ws = mkTmp('alto-c9-ws-')
+  try {
+    // 1) Ignored .env with fake secret MUST NOT block; unignored dist/bundle.js with fake secret MUST block
+    fs.writeFileSync(path.join(ws, '.gitignore'), '.env\n')
+    fs.writeFileSync(path.join(ws, '.env'), 'OPENAI_API_KEY=sk-FakeIgnoredEnvKey1234567890abcdef\n')
+    fs.writeFileSync(path.join(ws, 'index.js'), 'console.log("clean")\n')
+
+    const cleanPreview = previewPublish(ws, 'c9-clean')
+    assert.equal(cleanPreview.ok, true)
+    assert.equal(cleanPreview.secretFindings.length, 0)
+    assert.ok(cleanPreview.files.includes('index.js'))
+    assert.equal(cleanPreview.files.includes('.env'), false)
+
+    const cleanDry = await publishProjectToGitHub({ cwd: ws, repoName: 'c9-clean', dryRun: true })
+    assert.equal(cleanDry.ok, true)
+
+    fs.mkdirSync(path.join(ws, 'dist'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'dist', 'bundle.js'), 'const k = "sk-FakeBundleSecret1234567890abcdef"\n')
+
+    const badPreview = previewPublish(ws, 'c9-bad')
+    assert.equal(badPreview.ok, false)
+    assert.ok(badPreview.secretFindings.some((f) => f.file.replace(/\\/g, '/') === 'dist/bundle.js'))
+
+    const badPub = await publishProjectToGitHub({ cwd: ws, repoName: 'c9-bad', dryRun: true })
+    assert.equal(badPub.ok, false)
+    assert.equal(badPub.blocked, true)
+
+    // 2) Existing git remote origin is preserved unless replaceOrigin: true
+    fs.rmSync(path.join(ws, 'dist'), { recursive: true, force: true })
+    spawnSync('git', ['init'], { cwd: ws, windowsHide: true })
+    spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/user/existing.git'], { cwd: ws, windowsHide: true })
+
+    const origPreview = previewPublish(ws, 'c9-origin')
+    assert.equal(origPreview.existingOrigin, 'https://github.com/user/existing.git')
+
+    const blockedOrig = await publishProjectToGitHub({ cwd: ws, repoName: 'c9-origin', dryRun: true })
+    assert.equal(blockedOrig.ok, false)
+    assert.equal(blockedOrig.blocked, true)
+    assert.equal(blockedOrig.reason, 'existing_origin')
+    assert.equal(blockedOrig.existingOrigin, 'https://github.com/user/existing.git')
+
+    const checkRemote = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: ws, encoding: 'utf8', windowsHide: true })
+    assert.equal(checkRemote.stdout.trim(), 'https://github.com/user/existing.git')
+
+    const allowedOrig = await publishProjectToGitHub({ cwd: ws, repoName: 'c9-origin', replaceOrigin: true, dryRun: true })
+    assert.equal(allowedOrig.ok, true)
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')
