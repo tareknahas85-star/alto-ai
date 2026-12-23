@@ -1023,6 +1023,74 @@ test('Critical #7: PowerShell 5.1 nested $? chaining stops on cmdlet failure and
   }
 })
 
+test('Critical #8: McpManager preserves undecryptable secrets on save and auto-encrypts legacy plaintext env on boot', async () => {
+  const dir = mkTmp('alto-c8-mcp-')
+  try {
+    const fp = path.join(dir, 'mcp-servers.json')
+    const keyHex = 'b'.repeat(64)
+
+    // Save secret with key K
+    const m1 = new McpManager(fp, keyHex)
+    await m1.saveServers([
+      {
+        id: 'srv1',
+        name: 'Original Name',
+        command: 'npx',
+        args: [],
+        enabled: false,
+        env: { API_SECRET: 'top-secret-99' }
+      }
+    ])
+
+    // Load with NO key -> must flag decryptFailed and preserve encrypted blob across save
+    const mNoKey = new McpManager(fp)
+    const stNoKey = mNoKey.listServers()[0]
+    assert.equal(stNoKey.decryptFailed, true)
+    assert.ok(stNoKey.envKeys.includes('API_SECRET'))
+    await mNoKey.saveServers([
+      {
+        id: 'srv1',
+        name: 'Renamed Server',
+        command: 'npx',
+        args: [],
+        enabled: false,
+        keepExistingEnv: true
+      }
+    ])
+
+    // Reload with key K -> original secret must still be intact!
+    const mReloaded = new McpManager(fp, keyHex)
+    assert.equal(mReloaded.listServers()[0].name, 'Renamed Server')
+    assert.equal(Boolean(mReloaded.listServers()[0].decryptFailed), false)
+    assert.equal(mReloaded.getDecryptedEnv('srv1')?.API_SECRET, 'top-secret-99')
+
+    // Legacy plaintext on disk auto-encrypts immediately on boot when key is present
+    const fpPlain = path.join(dir, 'mcp-plain.json')
+    fs.writeFileSync(
+      fpPlain,
+      JSON.stringify({
+        servers: [
+          {
+            id: 'legacy',
+            name: 'Legacy',
+            command: 'npx',
+            args: [],
+            enabled: false,
+            env: { TOKEN: 'legacy-plain-xyz' }
+          }
+        ]
+      })
+    )
+    const mPlain = new McpManager(fpPlain, keyHex)
+    assert.equal(mPlain.getDecryptedEnv('legacy')?.TOKEN, 'legacy-plain-xyz')
+    const rawDisk = fs.readFileSync(fpPlain, 'utf8')
+    assert.ok(rawDisk.includes('enc2:'))
+    assert.equal(rawDisk.includes('legacy-plain-xyz'), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')

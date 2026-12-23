@@ -20,20 +20,20 @@ function encryptEnvValue(val: string, keyBuf: Buffer | null): string {
   return `${ENC_V2_PREFIX}${iv.toString('base64')}:${tag.toString('base64')}:${ct.toString('base64')}`
 }
 
-function decryptEnvValue(val: string, keyBuf: Buffer | null): string {
-  if (!val.startsWith(ENC_V2_PREFIX)) return val
-  if (!keyBuf) return ''
+function decryptEnvValue(val: string, keyBuf: Buffer | null): { value: string; failed: boolean } {
+  if (!val.startsWith(ENC_V2_PREFIX)) return { value: val, failed: false }
+  if (!keyBuf) return { value: '', failed: true }
   try {
     const parts = val.slice(ENC_V2_PREFIX.length).split(':')
-    if (parts.length !== 3) return ''
+    if (parts.length !== 3) return { value: '', failed: true }
     const iv = Buffer.from(parts[0], 'base64')
     const tag = Buffer.from(parts[1], 'base64')
     const ct = Buffer.from(parts[2], 'base64')
     const decipher = createDecipheriv('aes-256-gcm', keyBuf, iv)
     decipher.setAuthTag(tag)
-    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8')
+    return { value: Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8'), failed: false }
   } catch {
-    return ''
+    return { value: '', failed: true }
   }
 }
 
@@ -68,6 +68,7 @@ export interface McpServerStatus {
   cwd?: string
   enabled: boolean
   envKeys: string[]
+  decryptFailed?: boolean
   status: 'disconnected' | 'connecting' | 'connected' | 'error'
   toolCount: number
   tools: Array<{ name: string; fullName: string; description: string }>
@@ -479,6 +480,8 @@ export class McpManager {
   private readonly configPath: string
   private readonly keyBuf: Buffer | null
   private configs: McpServerConfig[] = []
+  private readonly preservedEncryptedEnv = new Map<string, Record<string, string>>()
+  private readonly decryptFailedIds = new Set<string>()
   private readonly runtimes = new Map<string, RuntimeEntry>()
   private readonly inFlightConnects = new Map<string, Promise<McpServerStatus>>()
 
@@ -492,44 +495,70 @@ export class McpManager {
   }
 
   private persistConfigs(): void {
-    const serialized = this.configs.map((cfg) => ({
-      ...cfg,
-      ...(cfg.env
-        ? {
-            env: Object.fromEntries(
-              Object.entries(cfg.env).map(([k, v]) => [k, encryptEnvValue(v, this.keyBuf)])
-            )
-          }
-        : {})
-    }))
+    const serialized = this.configs.map((cfg) => {
+      const preserved = this.preservedEncryptedEnv.get(cfg.id) ?? {}
+      const encrypted = cfg.env
+        ? Object.fromEntries(
+            Object.entries(cfg.env).map(([k, v]) => [k, encryptEnvValue(v, this.keyBuf)])
+          )
+        : {}
+      const mergedEnv = { ...preserved, ...encrypted }
+      return {
+        ...cfg,
+        ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {})
+      }
+    })
     writeJsonAtomic(this.configPath, { servers: serialized })
   }
 
   private loadFromDisk(): void {
+    this.preservedEncryptedEnv.clear()
+    this.decryptFailedIds.clear()
+    let hadPlaintextEnv = false
     try {
       const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8')) as { servers?: unknown }
       if (!Array.isArray(raw.servers)) return
       this.configs = raw.servers
         .filter((s): s is McpServerConfig => Boolean(s && typeof s === 'object' && typeof (s as McpServerConfig).id === 'string'))
-        .map((s) => ({
-          id: s.id.trim(),
-          name: (s.name || s.id).trim(),
-          command: (s.command || '').trim(),
-          args: Array.isArray(s.args) ? s.args.map(String) : [],
-          env:
-            s.env && typeof s.env === 'object'
-              ? Object.fromEntries(
-                  Object.entries(s.env)
-                    .filter(([, v]) => typeof v === 'string')
-                    .map(([k, v]) => [k, decryptEnvValue(v, this.keyBuf)])
-                )
-              : undefined,
-          cwd: typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : undefined,
-          enabled: s.enabled !== false,
-          ...(Array.isArray(s.preferredTools) && s.preferredTools.length > 0
-            ? { preferredTools: s.preferredTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0) }
-            : {})
-        }))
+        .map((s) => {
+          const id = s.id.trim()
+          let decryptedEnv: Record<string, string> | undefined
+          if (s.env && typeof s.env === 'object') {
+            decryptedEnv = {}
+            const preserved: Record<string, string> = {}
+            for (const [k, v] of Object.entries(s.env)) {
+              if (typeof v !== 'string') continue
+              if (v && !v.startsWith(ENC_V2_PREFIX)) {
+                hadPlaintextEnv = true
+              }
+              const res = decryptEnvValue(v, this.keyBuf)
+              if (res.failed) {
+                preserved[k] = v
+                this.decryptFailedIds.add(id)
+              } else {
+                decryptedEnv[k] = res.value
+              }
+            }
+            if (Object.keys(preserved).length > 0) {
+              this.preservedEncryptedEnv.set(id, preserved)
+            }
+          }
+          return {
+            id,
+            name: (s.name || s.id).trim(),
+            command: (s.command || '').trim(),
+            args: Array.isArray(s.args) ? s.args.map(String) : [],
+            ...(decryptedEnv && Object.keys(decryptedEnv).length > 0 ? { env: decryptedEnv } : {}),
+            cwd: typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : undefined,
+            enabled: s.enabled !== false,
+            ...(Array.isArray(s.preferredTools) && s.preferredTools.length > 0
+              ? { preferredTools: s.preferredTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0) }
+              : {})
+          }
+        })
+      if (this.keyBuf && hadPlaintextEnv) {
+        this.persistConfigs()
+      }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
         quarantineCorruptFile(this.configPath)
@@ -540,6 +569,8 @@ export class McpManager {
 
   private toStatus(cfg: McpServerConfig): McpServerStatus {
     const rt = this.runtimes.get(cfg.id)
+    const preservedKeys = Object.keys(this.preservedEncryptedEnv.get(cfg.id) ?? {})
+    const envKeys = [...new Set([...Object.keys(cfg.env ?? {}), ...preservedKeys])]
     return {
       id: cfg.id,
       name: cfg.name,
@@ -547,7 +578,8 @@ export class McpManager {
       args: cfg.args,
       cwd: cfg.cwd,
       enabled: cfg.enabled,
-      envKeys: Object.keys(cfg.env ?? {}),
+      envKeys,
+      ...(this.decryptFailedIds.has(cfg.id) ? { decryptFailed: true } : {}),
       status: rt?.status ?? 'disconnected',
       toolCount: rt?.tools.length ?? 0,
       tools: (rt?.tools ?? []).map((t) => ({ name: t.name, fullName: t.fullName, description: t.description })),
@@ -575,6 +607,21 @@ export class McpManager {
           : inp.keepExistingEnv !== false
             ? prev?.env
             : undefined
+      if (inp.keepExistingEnv === false) {
+        this.preservedEncryptedEnv.delete(id)
+        this.decryptFailedIds.delete(id)
+      } else if (inp.env && this.preservedEncryptedEnv.has(id)) {
+        const preserved = { ...this.preservedEncryptedEnv.get(id)! }
+        for (const [k, v] of Object.entries(inp.env)) {
+          if (typeof v === 'string' && v.length > 0) delete preserved[k]
+        }
+        if (Object.keys(preserved).length === 0) {
+          this.preservedEncryptedEnv.delete(id)
+          this.decryptFailedIds.delete(id)
+        } else {
+          this.preservedEncryptedEnv.set(id, preserved)
+        }
+      }
       const preferredTools = Array.isArray(inp.preferredTools)
         ? inp.preferredTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
         : prev?.preferredTools
@@ -602,6 +649,10 @@ export class McpManager {
         JSON.stringify(next.env ?? {}) !== JSON.stringify(prev.env ?? {})
       if (changed || !nextIds.has(prev.id)) {
         await this.disconnectServer(prev.id)
+      }
+      if (!nextIds.has(prev.id)) {
+        this.preservedEncryptedEnv.delete(prev.id)
+        this.decryptFailedIds.delete(prev.id)
       }
     }
 
@@ -664,6 +715,8 @@ export class McpManager {
     if (idx < 0) return false
     await this.disconnectServer(id)
     this.configs = this.configs.filter((c) => c.id !== id)
+    this.preservedEncryptedEnv.delete(id)
+    this.decryptFailedIds.delete(id)
     this.persistConfigs()
     return true
   }
