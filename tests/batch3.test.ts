@@ -1473,6 +1473,36 @@ test('Important #16: FAST_STRONG_RE word-bounds mini and CODING_RE includes مت
   assert.equal(classifyTask('بدي محل إلكتروني').intent, 'coding')
 })
 
+test('Important #17: fs_search runs regex in worker_threads with 2s ReDoS timeout', async () => {
+  const ws = mkTmp('alto-i17-ws-')
+  try {
+    fs.writeFileSync(path.join(ws, 'redos.txt'), `${'a'.repeat(45)}!\nhello   world\n`, 'utf8')
+    const registry = new ToolRegistry()
+    registerCoreTools(registry)
+
+    const t0 = Date.now()
+    const redosRes = await registry.execute(
+      'fs_search',
+      { query: '(a|aa)+$', isRegex: true },
+      { sessionId: 's-i17', callId: 'c1', cwd: ws }
+    )
+    const elapsed = Date.now() - t0
+    assert.equal(redosRes.isError, true)
+    assert.match(redosRes.content, /timed out|ReDoS/i)
+    assert.ok(elapsed < 4500, `Expected ReDoS worker timeout < 4500ms, got ${elapsed}ms`)
+
+    const okRes = await registry.execute(
+      'fs_search',
+      { query: 'hello\\s+world', isRegex: true },
+      { sessionId: 's-i17', callId: 'c2', cwd: ws }
+    )
+    assert.equal(okRes.isError, false)
+    assert.ok(okRes.content.includes('hello   world'))
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')

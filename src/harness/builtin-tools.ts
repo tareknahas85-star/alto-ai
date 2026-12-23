@@ -3,6 +3,7 @@ import fsSync, { type Dirent } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { Worker } from 'node:worker_threads'
 import { buildChildEnv } from './child-env'
 import { readVerifiedSpill, writeAtomicVerified } from './spill'
 import type { ToolRegistry } from './tools'
@@ -117,6 +118,77 @@ export function translateAndChainForPowerShell(command: string): string {
     out = `${segments[i]}; if ($?) { ${out} } else { exit 1 }`
   }
   return out
+}
+
+const REGEX_WORKER_CODE = `
+const { parentPort, workerData } = require('node:worker_threads');
+const { pattern, lines, maxMatches } = workerData;
+const re = new RegExp(pattern, 'i');
+const hits = [];
+for (let i = 0; i < lines.length && hits.length < maxMatches; i++) {
+  if (re.test(lines[i])) hits.push(i);
+}
+parentPort.postMessage(hits);
+`
+
+function testRegexLinesInWorker(
+  pattern: string,
+  lines: string[],
+  maxMatches: number,
+  timeoutMs: number = 2_000,
+  signal?: AbortSignal
+): Promise<number[]> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Search aborted.'))
+      return
+    }
+    const worker = new Worker(REGEX_WORKER_CODE, {
+      eval: true,
+      workerData: { pattern, lines, maxMatches }
+    })
+    let settled = false
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      void worker.terminate()
+      reject(new Error('Search aborted.'))
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      void worker.terminate()
+      reject(new Error(`Regex search timed out after ${timeoutMs}ms (ReDoS protection).`))
+    }, timeoutMs)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    worker.once('message', (hits: number[]) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      void worker.terminate()
+      resolve(hits)
+    })
+    worker.once('error', (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      void worker.terminate()
+      reject(err)
+    })
+    worker.once('exit', (code) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (code !== 0) reject(new Error(`Regex worker exited with code ${code}`))
+      else resolve([])
+    })
+  })
 }
 
 function assertSafeSearchRegex(pattern: string): void {
@@ -370,10 +442,12 @@ export function registerCoreTools(registry: ToolRegistry): void {
       const root = resolveSafePath(typeof args.path === 'string' && args.path ? args.path : '.', ctx.cwd)
       const query = String(args.query)
       if (!query) throw new Error('query cannot be empty.')
-      let matcher: RegExp | null = null
+      let isRegex = false
       if (args.isRegex === true) {
         assertSafeSearchRegex(query)
-        matcher = new RegExp(query, 'i')
+        // Validate regex syntax eagerly before walking files
+        new RegExp(query, 'i')
+        isRegex = true
       }
       const lowerQuery = query.toLowerCase()
       const maxMatches = Math.min(Math.max(typeof args.maxMatches === 'number' ? args.maxMatches : 50, 1), 200)
@@ -396,19 +470,29 @@ export function registerCoreTools(registry: ToolRegistry): void {
           }
           if (BINARY_EXTS.has(path.extname(ent.name).toLowerCase())) continue
           const full = path.join(dir, ent.name)
+          let lines: string[]
           try {
             const stat = await fs.stat(full)
             if (stat.size > 2_000_000) continue
             const text = await fs.readFile(full, 'utf8')
             if (text.includes('\0')) continue
-            const rel = path.relative(root, full).replace(/\\/g, '/')
-            const lines = text.split(/\r?\n/)
-            for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
-              const hit = matcher ? matcher.test(lines[i]) : lines[i].toLowerCase().includes(lowerQuery)
-              if (hit) matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 220)}`)
-            }
+            lines = text.split(/\r?\n/)
           } catch {
             continue
+          }
+          const rel = path.relative(root, full).replace(/\\/g, '/')
+          if (isRegex) {
+            const hitIndexes = await testRegexLinesInWorker(query, lines, maxMatches - matches.length, 2_000, ctx.signal)
+            for (const i of hitIndexes) {
+              if (matches.length >= maxMatches) break
+              matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 220)}`)
+            }
+          } else {
+            for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
+              if (lines[i].toLowerCase().includes(lowerQuery)) {
+                matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 220)}`)
+              }
+            }
           }
         }
       }
