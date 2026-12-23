@@ -436,6 +436,71 @@ export function probeTcpPort(host: string, port: number, timeoutMs: number = 250
   })
 }
 
+export async function fetchLiveClaudeModels(fetchImpl: typeof fetch = fetch): Promise<CliModelEntry[] | null> {
+  try {
+    const credPath = path.join(os.homedir(), '.claude', '.credentials.json')
+    if (!fs.existsSync(credPath)) return null
+    const cred = JSON.parse(fs.readFileSync(credPath, 'utf8')) as {
+      claudeAiOauth?: { accessToken?: string }
+    }
+    const token = cred?.claudeAiOauth?.accessToken?.trim()
+    if (!token) return null
+
+    const res = await fetchImpl('https://api.anthropic.com/v1/models', {
+      headers: {
+        authorization: `Bearer ${token}`,
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'oauth-2025-04-20'
+      },
+      signal: AbortSignal.timeout(5_000)
+    })
+    if (!res.ok) return null
+    const body = (await res.json()) as {
+      data?: Array<{ id?: string; display_name?: string }>
+    }
+    const raw = Array.isArray(body.data) ? body.data : []
+    if (raw.length === 0) return null
+
+    type ClaudeFam = 'opus' | 'sonnet' | 'fable' | 'haiku'
+    const familyLabel: Record<ClaudeFam, string> = {
+      opus: 'Opus',
+      sonnet: 'Sonnet',
+      fable: 'Fable',
+      haiku: 'Haiku'
+    }
+    const best = new Map<ClaudeFam, { major: number; minor: number; dated: boolean; entry: CliModelEntry }>()
+    for (const m of raw) {
+      const id = typeof m.id === 'string' ? m.id.trim() : ''
+      if (!id) continue
+      const match = id.match(/^claude-(opus|sonnet|fable|haiku)-(\d+)(?:-(\d+))?(-\d{8})?$/i)
+      if (!match) continue
+      const fam = match[1].toLowerCase() as ClaudeFam
+      const major = Number(match[2])
+      const minor = match[3] !== undefined ? Number(match[3]) : 0
+      const dated = Boolean(match[4])
+      const ver = minor > 0 ? `${major}.${minor}` : `${major}`
+      const displayName =
+        typeof m.display_name === 'string' && m.display_name.trim()
+          ? m.display_name.trim()
+          : `Claude ${familyLabel[fam]} ${ver}`
+      const prev = best.get(fam)
+      const isBetter =
+        !prev ||
+        major > prev.major ||
+        (major === prev.major && minor > prev.minor) ||
+        (major === prev.major && minor === prev.minor && prev.dated && !dated)
+      if (isBetter) {
+        best.set(fam, { major, minor, dated, entry: { id, displayName } })
+      }
+    }
+    const order: ClaudeFam[] = ['opus', 'sonnet', 'fable', 'haiku']
+    const entries = order.map((fam) => best.get(fam)?.entry).filter((e): e is CliModelEntry => Boolean(e))
+    return entries.length > 0 ? entries : null
+  } catch {
+    return null
+  }
+}
+
 export async function detectCliStatusesAsync(forceRefresh: boolean = false): Promise<CliEngineStatus[]> {
   if (!forceRefresh && cliStatusCache && cliStatusCache.probed && Date.now() - cliStatusCache.at < CLI_CACHE_TTL_MS) {
     return cliStatusCache.items
@@ -447,6 +512,9 @@ export async function detectCliStatusesAsync(forceRefresh: boolean = false): Pro
       const loggedInHint = binaryPath ? checkLoggedInHint(s.kind) : false
       let proxyUrl: string | undefined
       let proxyUnreachable: boolean | undefined
+      let modelEntries = s.modelEntries
+      let models = s.models
+      let defaultModel = s.defaultModel
       if (binaryPath && loggedInHint) {
         const proxy = detectConfiguredLocalProxy(s.kind)
         if (proxy) {
@@ -456,9 +524,20 @@ export async function detectCliStatusesAsync(forceRefresh: boolean = false): Pro
             proxyUnreachable = true
           }
         }
+        if (s.kind === 'claude' && !proxyUnreachable) {
+          const live = await fetchLiveClaudeModels()
+          if (live && live.length > 0) {
+            modelEntries = live
+            models = live.map((e) => e.id)
+            defaultModel = live.find((e) => /sonnet/i.test(e.id))?.id ?? live[0].id
+          }
+        }
       }
       return {
         ...s,
+        modelEntries,
+        models,
+        defaultModel,
         installed: Boolean(binaryPath),
         binaryPath,
         loggedInHint,

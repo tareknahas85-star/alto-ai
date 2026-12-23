@@ -50,6 +50,27 @@ const VISION_CAPABLE_MODEL_RE =
 const TEXT_ONLY_MODEL_RE =
   /deepseek-v4|deepseek-v3|deepseek-chat|deepseek-reasoner|llama-3\.3/i
 
+const IMAGE_GEN_AR_RE =
+  /(?:ولّد|ولدلي|ولّدلي|توليد|ارسم|ارسملي|اعمل|اعمللي|اعملي|صمم|صمملي|طلع|طلعلي|انشئ|أنشئ)[^\n]{0,30}(?:صورة|صور|لوغو|شعار|بوستر|غلاف|ايقونة|أيقونة|رسمة|png|jpg|webp)|(?:nano\s*banana|نانو\s*بانانا|imagen)/i
+
+const IMAGE_GEN_EN_RE =
+  /\b(?:generate|create|draw|render|make|design)\b[^\n]{0,35}\b(?:image|picture|photo|poster|logo|icon|illustration|png|artwork)\b/i
+
+const MEDIA_TOOL_EXTRA_RE =
+  /(?:ولّد|ولدلي|ولّدلي|حوّل|حولي|توليد)[^\n]{0,25}(?:صوت|فيديو|مقطع)|\b(?:generate|create)\b[^\n]{0,20}\b(?:audio|voice|speech|video)\b|\btext\s*to\s*speech\b/i
+
+export function isImageGenerationRequest(userText: string): boolean {
+  const t = userText.trim()
+  if (!t) return false
+  return IMAGE_GEN_AR_RE.test(t) || IMAGE_GEN_EN_RE.test(t)
+}
+
+export function isMediaToolRequest(userText: string, hasAttachments: boolean = false): boolean {
+  if (isImageGenerationRequest(userText)) return true
+  if (isVisionRequest(userText, hasAttachments)) return true
+  return MEDIA_TOOL_EXTRA_RE.test(userText.trim())
+}
+
 export function isVisionRequest(userText: string, hasAttachments: boolean = false): boolean {
   if (hasAttachments) return true
   return VISION_REF_RE.test(userText)
@@ -287,14 +308,21 @@ export async function resolveOrchestratedRoute(opts: {
   }
 
   if (opts.mode === 'manual') {
+    const explicitMatched = opts.preferredProviderId
+      ? usable.find((p) => p.id === opts.preferredProviderId)
+      : undefined
     const targetId = opts.preferredProviderId ?? opts.activeId
-    const manualUsable = usable.filter((p) => p.id === targetId || !p.preset.startsWith('cli_'))
-    const sortedProfiles = targetId
-      ? [
-          ...manualUsable.filter((p) => p.id === targetId),
-          ...manualUsable.filter((p) => p.id !== targetId)
-        ]
-      : manualUsable
+    const manualUsable = explicitMatched
+      ? [explicitMatched]
+      : usable.filter((p) => p.id === targetId || !p.preset.startsWith('cli_'))
+    const sortedProfiles = explicitMatched
+      ? [explicitMatched]
+      : targetId
+        ? [
+            ...manualUsable.filter((p) => p.id === targetId),
+            ...manualUsable.filter((p) => p.id !== targetId)
+          ]
+        : manualUsable
     const candidates: ProviderCandidate[] = []
     const seen = new Set<string>()
 

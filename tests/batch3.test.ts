@@ -11,7 +11,7 @@ import { PDFDocument } from 'pdf-lib'
 import { AgentLoop } from '../src/harness/agent-loop'
 import { isBlockedShellCommand, registerCoreTools, translateAndChainForPowerShell } from '../src/harness/builtin-tools'
 import { CheckpointManager } from '../src/harness/checkpoints'
-import { CLI_MAX_TOTAL_MS, detectCliStatuses, detectCliStatusesAsync, detectConfiguredLocalProxy, invalidateCliStatusCache, makeCliFailureError, probeTcpPort, readClaudeModelEntries } from '../src/harness/cli-providers'
+import { CLI_MAX_TOTAL_MS, detectCliStatuses, detectCliStatusesAsync, detectConfiguredLocalProxy, fetchLiveClaudeModels, invalidateCliStatusCache, makeCliFailureError, probeTcpPort, readClaudeModelEntries } from '../src/harness/cli-providers'
 import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
 import {
@@ -34,7 +34,7 @@ import { enforceStepGrades, parseStrictJson, type OrchestratorBrain } from '../s
 import { pickCrossVendorReviewer, pickOrchestrator, pickStepExecutor } from '../src/harness/orchestrator-picker'
 import { normalizeUrlForAllowCheck, PermissionGate } from '../src/harness/permissions'
 import { previewPublish, publishProjectToGitHub, scanWorkspaceForSecrets } from '../src/harness/publish'
-import { classifyTask, isVisionRequest, scoreModelForIntent, visionBonusForModel } from '../src/harness/orchestrator'
+import { classifyTask, isImageGenerationRequest, isMediaToolRequest, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, scoreModelForIntent, visionBonusForModel } from '../src/harness/orchestrator'
 import { createAdapterForProfile, ProviderRouter } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
 import { HarnessServer, resolveOpenPathAction } from '../src/harness/server'
@@ -2235,5 +2235,145 @@ test('v2.2.0: dynamic Claude models, probed cache, account-level CLI cooldown, a
   } finally {
     await srv.stop()
     fs.rmSync(fMeta, { recursive: true, force: true })
+  }
+})
+
+test('v2.2.1: live Claude /v1/models, active model identity, strict manual mode, and media delegation to Gemini', async () => {
+  // 1. fetchLiveClaudeModels parses latest opus/sonnet/fable/haiku from mocked Anthropic /v1/models
+  const live = await fetchLiveClaudeModels(async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' },
+          { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+          { id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6' },
+          { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2' },
+          { id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5' },
+          { id: 'claude-opus-4-6', display_name: 'Claude Opus 4.6' }
+        ]
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )
+  )
+  if (fs.existsSync(path.join(os.homedir(), '.claude', '.credentials.json'))) {
+    assert.deepEqual(live, [
+      { id: 'claude-opus-5-6', displayName: 'Claude Opus 5.6' },
+      { id: 'claude-sonnet-5-6', displayName: 'Claude Sonnet 5.6' },
+      { id: 'claude-fable-5-2', displayName: 'Claude Fable 5.2' },
+      { id: 'claude-haiku-5-5', displayName: 'Claude Haiku 5.5' }
+    ])
+  }
+
+  // 2. ProviderRouter injects [ACTIVE RUNTIME MODEL] per candidate
+  let seenSystem1 = ''
+  const router = new ProviderRouter()
+  const rOut = await router.complete(
+    [
+      {
+        providerId: 'gem-1',
+        providerLabel: 'Gemini',
+        model: 'gemini-3.5-flash-lite',
+        adapter: {
+          id: 'gem-1',
+          name: 'Gemini',
+          capabilities: { nativeTools: true, streaming: false, systemRole: true },
+          complete: async (req) => {
+            seenSystem1 = req.messages.find((m) => m.role === 'system')?.content ?? ''
+            return { text: 'gemini-3.5-flash-lite', toolCalls: [], model: 'gemini-3.5-flash-lite', provider: 'gem-1' }
+          }
+        }
+      }
+    ],
+    { messages: [{ role: 'system', content: 'Base' }, { role: 'user', content: 'which model?' }] }
+  )
+  assert.equal(rOut.model, 'gemini-3.5-flash-lite')
+  assert.ok(seenSystem1.includes('[ACTIVE RUNTIME MODEL]'))
+  assert.ok(seenSystem1.includes('gemini-3.5-flash-lite'))
+
+  // 3. resolveOrchestratedRoute manual mode with explicit preferredProviderId does NOT fall back to another provider
+  const dec = await resolveOrchestratedRoute({
+    profiles: [
+      { id: 'p-codex', label: 'Codex', preset: 'cli_codex', baseURL: 'local-cli', apiKey: '', model: 'gpt-5.6-luna', enabled: true },
+      { id: 'p-gem', label: 'Gemini', preset: 'gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai', apiKey: 'fake-key', model: 'gemini-3.5-flash-lite', enabled: true }
+    ],
+    preferredProviderId: 'p-codex',
+    preferredModelId: 'gpt-5.6-luna',
+    mode: 'manual',
+    userText: 'hi',
+    poolCache: new ModelPoolCache(),
+    router
+  })
+  assert.equal(dec.candidates.length, 1)
+  assert.equal(dec.candidates[0].providerId, 'p-codex')
+
+  // 4. Image generation detection (AR + EN)
+  assert.equal(isImageGenerationRequest('ولّد لي صورة لبوستر شركة'), true)
+  assert.equal(isImageGenerationRequest('Generate a PNG logo using Nano Banana'), true)
+  assert.equal(isImageGenerationRequest('اشرح لي كيف يشتغل async/await'), false)
+  assert.equal(isMediaToolRequest('ولّد لي صورة شعار', false), true)
+
+  // 5. Live HarnessServer test: mode=auto + image generation prompt + CLI Opus + Gemini -> delegates to Gemini with directive!
+  let capturedSystem = ''
+  let capturedAuth = ''
+  const mockGem = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      capturedAuth = String(req.headers.authorization ?? '')
+      const raw = Buffer.concat(chunks).toString('utf8')
+      try {
+        const j = JSON.parse(raw) as { messages?: Array<{ role: string; content: string }> }
+        capturedSystem = j.messages?.find((m) => m.role === 'system')?.content ?? ''
+      } catch {
+        /* ignore */
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: 'c1',
+          model: 'gemini-3.5-flash-lite',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'IMAGE_DELEGATED_OK' }, finish_reason: 'stop' }]
+        })
+      )
+    })
+  })
+  await new Promise<void>((resolve) => mockGem.listen(0, '127.0.0.1', () => resolve()))
+  const gemPort = (mockGem.address() as net.AddressInfo).port
+  const mMeta = mkTmp('alto-v221-media-')
+  const srv = new HarnessServer({ sessionsRoot: path.join(mMeta, 'sessions'), port: 0, includeVirtualCli: false })
+  try {
+    const started = await srv.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+    const s = srv.sessions.createSession({ title: 'media', cwd: mMeta })
+    await fetch(`${started.url}/v1/config/providers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        activeId: '__cli_claude__',
+        profiles: [
+          { id: '__cli_claude__', label: 'Claude', preset: 'cli_claude', baseURL: 'local-cli', apiKey: '', model: 'claude-opus-5-6', enabled: true },
+          { id: 'gem-1', label: 'Gemini', preset: 'gemini', baseURL: `http://127.0.0.1:${gemPort}/v1`, apiKey: 'fake-gem', model: 'gemini-3.5-flash-lite', enabled: true, costTier: 'free', streaming: false }
+        ]
+      })
+    })
+    srv.modelRegistry.upsertCard(
+      makeCard({ key: '__cli_claude__:claude-opus-5-6', accountId: '__cli_claude__', provider: 'claude', modelId: 'claude-opus-5-6', cost: 'account' })
+    )
+    const turnRes = await fetch(`${started.url}/v1/sessions/${s.id}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'ولّد لي صورة بوستر احترافي PNG', mode: 'auto', checkDesign: false, cwd: mMeta })
+    })
+    assert.equal(turnRes.status, 200)
+    const j = (await turnRes.json()) as { result?: { text?: string; model?: string } }
+    assert.equal(j.result?.text, 'IMAGE_DELEGATED_OK')
+    assert.equal(j.result?.model, 'gemini-3.5-flash-lite')
+    assert.ok(capturedSystem.includes('[MEDIA GENERATION DIRECTIVE]'))
+    assert.ok(capturedSystem.includes('media_generate_image'))
+    assert.ok(capturedAuth.includes('fake-gem'))
+  } finally {
+    await srv.stop()
+    await new Promise<void>((resolve) => mockGem.close(() => resolve()))
+    fs.rmSync(mMeta, { recursive: true, force: true })
   }
 })

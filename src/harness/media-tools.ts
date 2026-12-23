@@ -93,6 +93,57 @@ const GEMINI_MULTIMODAL_FALLBACKS = [
   'gemini-3.5-flash-lite'
 ]
 
+const geminiImageModelsCache = new Map<string, { at: number; contentModels: string[]; predictModels: string[] }>()
+const GEMINI_IMAGE_CACHE_TTL_MS = 15 * 60_000
+
+async function discoverGeminiImageModels(
+  apiKey: string,
+  doFetch: typeof fetch,
+  signal?: AbortSignal
+): Promise<{ contentModels: string[]; predictModels: string[] }> {
+  const keyTag = `${apiKey.length}:${apiKey.slice(-6)}`
+  const cached = geminiImageModelsCache.get(keyTag)
+  if (cached && Date.now() - cached.at < GEMINI_IMAGE_CACHE_TTL_MS) {
+    return { contentModels: cached.contentModels, predictModels: cached.predictModels }
+  }
+  try {
+    const callSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+      : AbortSignal.timeout(8_000)
+    const res = await doFetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+      headers: { accept: 'application/json', 'x-goog-api-key': apiKey },
+      signal: callSignal
+    })
+    if (!res.ok) return { contentModels: [], predictModels: [] }
+    const json = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>
+    }
+    const contentModels: string[] = []
+    const predictModels: string[] = []
+    for (const m of json.models ?? []) {
+      const id = (m.name ?? '').replace(/^models\//, '').trim()
+      if (!id || !/image|nano-banana|imagen/i.test(id)) continue
+      const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : []
+      if (methods.includes('generateContent')) contentModels.push(id)
+      if (methods.includes('predict')) predictModels.push(id)
+    }
+    const rank = (id: string): number => {
+      const l = id.toLowerCase()
+      if (l.includes('nano-banana')) return 4
+      if (l.includes('flash-image')) return 3
+      if (l.includes('pro-image')) return 2
+      if (l.includes('imagen')) return 1
+      return 0
+    }
+    contentModels.sort((a, b) => rank(b) - rank(a) || b.localeCompare(a))
+    predictModels.sort((a, b) => b.localeCompare(a))
+    geminiImageModelsCache.set(keyTag, { at: Date.now(), contentModels, predictModels })
+    return { contentModels, predictModels }
+  } catch {
+    return { contentModels: [], predictModels: [] }
+  }
+}
+
 export function resolveGeminiMultimodalChain(profiles: ConfiguredProviderProfile[]): string[] {
   const prof = profiles.find((p) => p.preset === 'gemini' && p.enabled !== false && p.apiKey.trim())
   const configured = prof?.model?.trim() || ''
@@ -565,11 +616,13 @@ export function registerMediaTools(
       const geminiKey = getGeminiKey(profiles, !confidential)
 
       if (geminiKey) {
+        const discovered = await discoverGeminiImageModels(geminiKey, doFetch, ctx.signal)
         const registryImageModels = (deps.modelRegistry?.findMediaModels('image') ?? [])
           .filter((c) => c.provider === 'gemini')
           .map((c) => c.modelId.replace(/^models\//, ''))
         const imageModels = [
           ...new Set([
+            ...discovered.contentModels,
             ...registryImageModels,
             'gemini-3.1-flash-image',
             'gemini-3-pro-image',
@@ -617,37 +670,40 @@ export function registerMediaTools(
           }
         }
 
-        // Secondary Gemini: Imagen 3
-        try {
-          const imgRes = await doFetch(
-            'https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict',
-            {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'x-goog-api-key': geminiKey
-              },
-              body: JSON.stringify({
-                instances: [{ prompt }],
-                parameters: { sampleCount: 1, aspectRatio }
-              }),
+        // Secondary Gemini: discovered Imagen models / Imagen 3
+        const predictModels = [...new Set([...discovered.predictModels, 'imagen-3.0-generate-002'])]
+        for (const pModel of predictModels) {
+          try {
+            const imgRes = await doFetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${pModel}:predict`,
+              {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-goog-api-key': geminiKey
+                },
+                body: JSON.stringify({
+                  instances: [{ prompt }],
+                  parameters: { sampleCount: 1, aspectRatio }
+                }),
                 signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
+              }
+            )
+            if (imgRes.ok) {
+              const json = (await imgRes.json()) as {
+                predictions?: Array<{ bytesBase64Encoded?: string; mimeType?: string }>
+              }
+              const b64 = json.predictions?.[0]?.bytesBase64Encoded
+              if (b64) {
+                const buf = Buffer.from(b64, 'base64')
+                const finalPath = alignOutputExt(outPath, sniffImageExtension(buf, json.predictions?.[0]?.mimeType))
+                writeAtomicBinary(finalPath, buf)
+                return `Generated image saved: ${finalPath} (${(buf.length / 1024).toFixed(1)} KB, engine: ${pModel})`
+              }
             }
-          )
-          if (imgRes.ok) {
-            const json = (await imgRes.json()) as {
-              predictions?: Array<{ bytesBase64Encoded?: string; mimeType?: string }>
-            }
-            const b64 = json.predictions?.[0]?.bytesBase64Encoded
-            if (b64) {
-              const buf = Buffer.from(b64, 'base64')
-              const finalPath = alignOutputExt(outPath, sniffImageExtension(buf, json.predictions?.[0]?.mimeType))
-              writeAtomicBinary(finalPath, buf)
-              return `Generated image saved: ${finalPath} (${(buf.length / 1024).toFixed(1)} KB, engine: imagen-3.0)`
-            }
+          } catch {
+            /* try next model or fall through to OpenAI */
           }
-        } catch {
-          /* fall through to OpenAI */
         }
       }
 

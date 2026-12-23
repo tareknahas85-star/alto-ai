@@ -17,7 +17,7 @@ import type {
   TurnChangesSummary,
   TurnDiffView
 } from '../types'
-import { MarkdownView } from './MarkdownView'
+import { copyTextToClipboard, MarkdownView } from './MarkdownView'
 import { ModelPicker } from './ModelPicker'
 
 interface LiveToolCard {
@@ -437,10 +437,15 @@ export function ChatView({
   const [slashIdx, setSlashIdx] = useState(0)
 
   const copyMessage = (key: string, text: string): void => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyTextToClipboard(text).then((ok) => {
+      if (!ok) {
+        setVoiceNote(lang === 'ar' ? 'تعذّر النسخ للحافظة.' : 'Failed to copy to clipboard.')
+        setTimeout(() => setVoiceNote(''), 2000)
+        return
+      }
       setCopiedKey(key)
       setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1800)
-    }).catch(() => {})
+    })
   }
   const mediaRecRef = useRef<MediaRecorder | null>(null)
   const mediaStreamRef = useRef<MediaStream | null>(null)
@@ -790,7 +795,10 @@ export function ChatView({
     await harnessClient.openSessionPath(sessionId, {
       path: target?.relPath,
       folder: folderOnly
-    }).catch(() => {})
+    }).catch((err) => {
+      setVoiceNote(err instanceof Error ? err.message : String(err))
+      setTimeout(() => setVoiceNote(''), 3500)
+    })
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {

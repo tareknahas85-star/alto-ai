@@ -21,7 +21,7 @@ import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type Memo
 import { ModelRegistry, type ModelCard } from './model-registry'
 import { NotebookManager } from './notebook'
 import { registerOfficeTools } from './office-tools'
-import { BAD_MODEL_RE, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
+import { BAD_MODEL_RE, isImageGenerationRequest, isMediaToolRequest, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
 import { enforceStepGrades, LlmOrchestratorBrain } from './orchestrator-brain'
 import { pickOrchestrator } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
@@ -990,8 +990,60 @@ export class HarnessServer {
           }
         }
 
+        let mediaSystemDirective = ''
+        if (
+          mode === 'auto' &&
+          !isConfidential &&
+          !this.candidatesResolver &&
+          isMediaToolRequest(userText, attachments.length > 0)
+        ) {
+          const imgGenTask = isImageGenerationRequest(userText)
+          const topIsCli = Boolean(
+            candidates[0]?.adapter.capabilities.nativeTools === false ||
+            (pickedOrchCard?.kind === 'use' && pickedOrchCard.card.accountId.startsWith('__cli_'))
+          )
+          if (topIsCli) {
+            const nativeProfiles = effectiveProfiles
+              .filter((p) => p.enabled !== false && !p.preset.startsWith('cli_') && (p.model.trim() || p.autoPool) && (p.preset === 'ollama' || p.preset === 'custom' || p.apiKey.trim()))
+              .sort((a, b) => (a.preset === 'gemini' ? -1 : 1) - (b.preset === 'gemini' ? -1 : 1))
+            if (nativeProfiles.length > 0) {
+              const nativeExecutors: ProviderCandidate[] = nativeProfiles
+                .filter((p) => p.model.trim())
+                .map((p) => ({
+                  providerId: p.id,
+                  providerLabel: p.label,
+                  model: p.model.trim(),
+                  adapter: createAdapterForProfile(p)
+                }))
+              if (nativeExecutors.length > 0) {
+                const orchModel = pickedOrchCard?.kind === 'use' ? pickedOrchCard.card.modelId : undefined
+                candidates = nativeExecutors
+                if (routingMeta) {
+                  routingMeta.provider = nativeExecutors[0].providerId
+                  routingMeta.model = nativeExecutors[0].model
+                  routingMeta.poolSize = nativeExecutors.length
+                  if (imgGenTask) {
+                    routingMeta.reason = 'توجيه التنفيذ لمحرك الوسائط (Gemini + Nano Banana) بأدوات Alto الأصلية'
+                    if (orchModel) {
+                      (routingMeta as { plannerModel?: string }).plannerModel = orchModel
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (imgGenTask) {
+            mediaSystemDirective =
+              '\n\n[MEDIA GENERATION DIRECTIVE]\nThe user is asking to generate an image/PNG. You MUST call the built-in tool "media_generate_image" (backed by Gemini Nano Banana / Imagen) to create and save the actual image file directly. Do NOT tell the user to run Edge/Chrome manually. After generating the image, include the saved file path clearly in your response.'
+          }
+        }
+
         let result: Awaited<ReturnType<AgentLoop['runTurn']>>
         try {
+          const baseSystemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined
+          const combinedSystemPrompt = mediaSystemDirective
+            ? `${baseSystemPrompt ?? ''}${mediaSystemDirective}`.trim()
+            : baseSystemPrompt
           result = await this.loop.runTurn({
             sessionId,
             userText,
@@ -1003,7 +1055,7 @@ export class HarnessServer {
             routing: routingMeta,
             attachments: attachments.length > 0 ? attachments : undefined,
             extraTools,
-            systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
+            systemPrompt: combinedSystemPrompt,
             maxTools: typeof body.maxTools === 'number' ? body.maxTools : undefined,
             cwd: effectiveCwd
           })
@@ -1573,13 +1625,15 @@ export class HarnessServer {
         const isFile = fs.statSync(target).isFile()
         const action = resolveOpenPathAction(target, openFolder, isFile)
         try {
+          const winTarget = path.win32.normalize(target)
+          const winActionTarget = path.win32.normalize(action.target)
           const launcher =
             process.platform === 'win32'
               ? action.mode === 'launch'
-                ? spawn('cmd.exe', ['/c', 'start', '', action.target], { detached: true, stdio: 'ignore', windowsHide: true })
-                : isFile && !openFolder
-                  ? spawn('explorer.exe', [`/select,${action.target}`], { detached: true, stdio: 'ignore', windowsHide: true })
-                  : spawn('explorer.exe', [action.target], { detached: true, stdio: 'ignore', windowsHide: true })
+                ? spawn('cmd.exe', ['/c', 'start', '""', winActionTarget], { detached: true, stdio: 'ignore', windowsHide: true })
+                : isFile
+                  ? spawn('explorer.exe', [`/select,${winTarget}`], { detached: true, stdio: 'ignore', windowsHide: false })
+                  : spawn('explorer.exe', [winActionTarget], { detached: true, stdio: 'ignore', windowsHide: false })
               : process.platform === 'darwin'
                 ? action.mode === 'launch'
                   ? spawn('open', [action.target], { detached: true, stdio: 'ignore' })
@@ -1590,6 +1644,7 @@ export class HarnessServer {
                     detached: true,
                     stdio: 'ignore'
                   })
+          launcher.on('error', () => {})
           launcher.unref()
           sendJson(req, res, 200, { ok: true, path: action.target, mode: action.mode })
         } catch (err) {

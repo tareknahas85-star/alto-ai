@@ -40,6 +40,35 @@ const ORCH_TARGET_KEY = 'alto-clean:orchestrator-target'
 const EFFORT_STORAGE_KEY = 'alto-clean:effort'
 const PROJECT_STORAGE_KEY = 'alto-clean:active-project'
 const MCP_SELECTION_KEY = 'alto-clean:active-mcp-ids'
+const SESSION_PREFS_KEY = 'alto-clean:session-model-prefs'
+
+interface SessionModelPref {
+  routingMode: RoutingMode
+  selectedModel: ModelTarget | null
+  orchestratorTarget: ModelTarget | null
+  effort: EffortLevel
+}
+
+function loadSessionModelPrefs(): Record<string, SessionModelPref> {
+  try {
+    const raw = localStorage.getItem(SESSION_PREFS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, SessionModelPref>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveSessionModelPrefs(prefs: Record<string, SessionModelPref>): void {
+  try {
+    localStorage.setItem(SESSION_PREFS_KEY, JSON.stringify(prefs))
+  } catch {
+    /* ignore */
+  }
+}
 
 function loadSavedMcpIds(): string[] {
   try {
@@ -165,6 +194,7 @@ export function App(): ReactElement {
   const [selectedModel, setSelectedModel] = useState<ModelTarget | null>(() => loadSavedTarget(SELECTED_MODEL_KEY))
   const [orchestratorTarget, setOrchestratorTarget] = useState<ModelTarget | null>(() => loadSavedTarget(ORCH_TARGET_KEY))
   const [effort, setEffort] = useState<EffortLevel>(loadSavedEffort)
+  const [sessionModelPrefs, setSessionModelPrefs] = useState<Record<string, SessionModelPref>>(loadSessionModelPrefs)
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(loadSavedPermMode)
   const [poolRefreshing, setPoolRefreshing] = useState(false)
   const [globalNote, setGlobalNote] = useState('')
@@ -404,6 +434,19 @@ export function App(): ReactElement {
 
   const activeRunState = activeSessionId ? runStates[activeSessionId] ?? EMPTY_RUN_STATE : EMPTY_RUN_STATE
   const activeEvents = activeSessionId ? eventsBySession[activeSessionId] ?? [] : []
+  const currentPref = activeSessionId ? sessionModelPrefs[activeSessionId] : undefined
+  const activeRoutingMode = currentPref?.routingMode ?? routingMode
+  const activeSelectedModel = currentPref ? currentPref.selectedModel : selectedModel
+  const activeOrchTarget = currentPref ? currentPref.orchestratorTarget : orchestratorTarget
+  const activeEffort = currentPref?.effort ?? effort
+
+  const setPrefForSession = (sid: string, pref: SessionModelPref): void => {
+    setSessionModelPrefs((prev) => {
+      const next = { ...prev, [sid]: pref }
+      saveSessionModelPrefs(next)
+      return next
+    })
+  }
 
   const selectProject = async (projId: string | null): Promise<void> => {
     setActiveProjectId(projId)
@@ -496,6 +539,12 @@ export function App(): ReactElement {
     const targetCwd = activeProject ? activeProject.path : undefined
     const created = await harnessClient.createSession({ cwd: targetCwd })
     setSessions((prev) => [created, ...prev])
+    setPrefForSession(created.id, {
+      routingMode: activeRoutingMode,
+      selectedModel: activeSelectedModel,
+      orchestratorTarget: activeOrchTarget,
+      effort: activeEffort
+    })
     setActiveSessionId(created.id)
     setWorkspace(targetCwd ?? null)
     setEventsBySession((prev) => ({ ...prev, [created.id]: [] }))
@@ -538,6 +587,13 @@ export function App(): ReactElement {
     setEventsBySession((prev) => {
       const next = { ...prev }
       delete next[id]
+      return next
+    })
+    setSessionModelPrefs((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      saveSessionModelPrefs(next)
       return next
     })
     if (activeSessionId === id) {
@@ -734,16 +790,21 @@ export function App(): ReactElement {
 
     try {
       const effectiveAllowFree = opts?.allowFreeOrchestrator === true || Boolean(freeApprovedSessions[runSid])
+      const turnPref = sessionModelPrefs[runSid]
+      const turnMode = turnPref?.routingMode ?? activeRoutingMode
+      const turnSelected = turnPref ? turnPref.selectedModel : activeSelectedModel
+      const turnOrch = turnPref ? turnPref.orchestratorTarget : activeOrchTarget
+      const turnEffort = turnPref?.effort ?? activeEffort
       const turnResp = await harnessClient.runTurn(runSid, {
         text,
-        providerId: selectedModel?.providerId ?? providers.activeId,
-        modelId: selectedModel?.modelId,
-        orchestratorProviderId: orchestratorTarget?.providerId,
-        orchestratorModelId: orchestratorTarget?.modelId,
-        effort,
+        providerId: turnSelected?.providerId ?? providers.activeId,
+        modelId: turnSelected?.modelId,
+        orchestratorProviderId: turnOrch?.providerId,
+        orchestratorModelId: turnOrch?.modelId,
+        effort: turnEffort,
         cwd: targetCwd,
         attachments,
-        mode: routingMode,
+        mode: turnMode,
         permissionMode,
         mcpServerIds: activeMcpIds,
         checkDesign: !opts?.skipDesignCheck && Boolean(targetCwd),
@@ -814,10 +875,20 @@ export function App(): ReactElement {
     } catch {
       /* ignore */
     }
-    changeMode('manual')
+    if (activeSessionId) {
+      setPrefForSession(activeSessionId, {
+        routingMode: 'manual',
+        selectedModel: target,
+        orchestratorTarget: activeOrchTarget,
+        effort: activeEffort
+      })
+    } else {
+      changeMode('manual')
+    }
   }
 
   const selectOrchestrator = (target: ModelTarget | null, planExecute: boolean): void => {
+    const nextMode: RoutingMode = planExecute ? 'plan_execute' : 'auto'
     setOrchestratorTarget(target)
     try {
       if (target) localStorage.setItem(ORCH_TARGET_KEY, JSON.stringify(target))
@@ -825,7 +896,16 @@ export function App(): ReactElement {
     } catch {
       /* ignore */
     }
-    changeMode(planExecute ? 'plan_execute' : 'auto')
+    if (activeSessionId) {
+      setPrefForSession(activeSessionId, {
+        routingMode: nextMode,
+        selectedModel: activeSelectedModel,
+        orchestratorTarget: target,
+        effort: activeEffort
+      })
+    } else {
+      changeMode(nextMode)
+    }
   }
 
   const changeEffort = (next: EffortLevel): void => {
@@ -835,6 +915,14 @@ export function App(): ReactElement {
     } catch {
       /* ignore */
     }
+    if (activeSessionId) {
+      setPrefForSession(activeSessionId, {
+        routingMode: activeRoutingMode,
+        selectedModel: activeSelectedModel,
+        orchestratorTarget: activeOrchTarget,
+        effort: next
+      })
+    }
   }
 
   const changeMode = (next: RoutingMode): void => {
@@ -843,6 +931,14 @@ export function App(): ReactElement {
       localStorage.setItem(MODE_STORAGE_KEY, next)
     } catch {
       /* ignore */
+    }
+    if (activeSessionId) {
+      setPrefForSession(activeSessionId, {
+        routingMode: next,
+        selectedModel: activeSelectedModel,
+        orchestratorTarget: activeOrchTarget,
+        effort: activeEffort
+      })
     }
   }
 
@@ -874,6 +970,12 @@ export function App(): ReactElement {
       .forkSession(sid, upToSeq)
       .then(async (forked) => {
         setSessions((prev) => [forked, ...prev])
+        setPrefForSession(forked.id, {
+          routingMode: activeRoutingMode,
+          selectedModel: activeSelectedModel,
+          orchestratorTarget: activeOrchTarget,
+          effort: activeEffort
+        })
         setActiveSessionId(forked.id)
         setWorkspace(forked.cwd ?? null)
         await loadSessionEvents(forked.id)
@@ -1234,10 +1336,10 @@ export function App(): ReactElement {
           hasProvider={hasProvider}
           profiles={providers.profiles}
           catalog={catalog}
-          selectedModel={selectedModel}
-          routingMode={routingMode}
-          orchestratorTarget={orchestratorTarget}
-          effort={effort}
+          selectedModel={activeSelectedModel}
+          routingMode={activeRoutingMode}
+          orchestratorTarget={activeOrchTarget}
+          effort={activeEffort}
           lang={lang}
           poolRefreshing={poolRefreshing}
           onSelectManualModel={selectManualModel}

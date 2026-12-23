@@ -68,7 +68,7 @@ function inferModalities(modelId: string, preset: string): {
   const input: ModelCard['input'] = ['text']
   const output: ModelCard['output'] = ['text']
 
-  if (/gemini|claude|gpt-4o|gpt-4\.1|gpt-5|vision|qwen.*vl|llava|pixtral/.test(id) || preset === 'cli_claude' || preset === 'cli_codex' || preset === 'gemini') {
+  if (/gemini|claude|fable|gpt-4o|gpt-4\.1|gpt-5|vision|qwen.*vl|llava|pixtral/.test(id) || preset === 'cli_claude' || preset === 'cli_codex' || preset === 'gemini') {
     if (!input.includes('image')) input.push('image')
   }
   if (/gemini/.test(id)) {
@@ -89,7 +89,7 @@ function inferModalities(modelId: string, preset: string): {
 function inferContextTokens(modelId: string, preset: string): number {
   const id = modelId.toLowerCase()
   if (/gemini/.test(id) || preset === 'gemini' || preset === 'cli_gemini') return 1_000_000
-  if (/claude|opus|sonnet|haiku/.test(id) || preset === 'cli_claude' || preset === 'anthropic') return 200_000
+  if (/claude|opus|sonnet|fable|haiku/.test(id) || preset === 'cli_claude' || preset === 'anthropic') return 200_000
   if (/gpt-5|gpt-4\.1/.test(id) || preset === 'cli_codex') return 400_000
   if (/gpt-4o|^o[134]/.test(id)) return 128_000
   if (/deepseek/.test(id)) return 128_000
@@ -106,7 +106,7 @@ function inferParams(modelId: string): ModelCard['params'] {
   }
 }
 
-const KNOWN_TOOL_FAMILY_RE = /claude|opus|sonnet|haiku|gemini|gpt-4|gpt-5|^o[134]|deepseek|qwen|kimi|glm/i
+const KNOWN_TOOL_FAMILY_RE = /claude|opus|sonnet|fable|haiku|gemini|gpt-4|gpt-5|^o[134]|deepseek|qwen|kimi|glm/i
 
 function inferToolSupport(modelId: string, preset: string, explicit?: boolean): ModelCard['tools'] {
   if (preset.startsWith('cli_')) return 'yes'
