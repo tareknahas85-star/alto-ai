@@ -717,17 +717,25 @@ export class ProviderRouter {
           ? 'auth'
           : err.code === 'BILLING'
             ? 'credits'
-            : /day|daily/i.test(err.message)
-              ? 'day'
-              : /week|weekly/i.test(err.message)
-                ? 'week'
+            : /week|weekly/i.test(err.message)
+              ? 'week'
+              : /day|daily|tomorrow/i.test(err.message)
+                ? 'day'
                 : 'minute'
+      // Only pass provider-supplied retryAfterMs; for day/week/credits without Retry-After,
+      // pass undefined so QuotaLedger applies its full default reset window (24h / 7d / 6h) instead of 60s.
+      const resetsAt =
+        err.retryAfterMs && err.retryAfterMs > 0
+          ? this.now() + err.retryAfterMs
+          : kind === 'day' || kind === 'week' || kind === 'credits'
+            ? undefined
+            : blockedUntil
       this.quotaLedger.recordLimit({
         key,
         accountId,
         modelId,
         kind,
-        resetsAt: blockedUntil,
+        resetsAt,
         source: err.retryAfterMs ? 'provider' : 'estimate',
         reason: err.message
       })
@@ -771,6 +779,13 @@ export class ProviderRouter {
       const key = this.keyOf(candidate)
       const entry = this.health.get(key)
       const currentNow = this.now()
+
+      if (this.quotaLedger && !this.quotaLedger.isOpen({ key, accountId: candidate.providerId }, currentNow)) {
+        const rec = this.quotaLedger.getActiveRecord({ key, accountId: candidate.providerId }, currentNow)
+        const waitMs = rec ? Math.max(0, rec.resetsAt - currentNow) : 60_000
+        reasons.push(`${key}: skipped (quota ledger ${rec?.kind ?? 'limit'}, resets in ${Math.ceil(waitMs / 1000)}s)`)
+        continue
+      }
 
       if (entry?.blockedUntil && entry.blockedUntil > currentNow) {
         const waitMs = entry.blockedUntil - currentNow

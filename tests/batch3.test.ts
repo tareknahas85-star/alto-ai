@@ -10,6 +10,7 @@ import { CheckpointManager } from '../src/harness/checkpoints'
 import { getConnectorPreset } from '../src/harness/connectors'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions } from '../src/harness/design-options'
 import { isBlockedWindowTitle, isSensitiveFieldLabel, registerDesktopTools, resetUiActionCount } from '../src/harness/desktop-tools'
+import { HarnessError } from '../src/harness/errors'
 import { McpManager } from '../src/harness/mcp'
 import { registerMediaTools, resolveGeminiMultimodalChain } from '../src/harness/media-tools'
 import { ModelRegistry, type ModelCard } from '../src/harness/model-registry'
@@ -20,7 +21,7 @@ import { pickCrossVendorReviewer, pickOrchestrator, pickStepExecutor } from '../
 import { PermissionGate } from '../src/harness/permissions'
 import { previewPublish, publishProjectToGitHub, scanWorkspaceForSecrets } from '../src/harness/publish'
 import { isVisionRequest, visionBonusForModel } from '../src/harness/orchestrator'
-import { createAdapterForProfile } from '../src/harness/providers'
+import { createAdapterForProfile, ProviderRouter } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
 import { HarnessServer } from '../src/harness/server'
 import { SkillStore } from '../src/harness/skills'
@@ -638,6 +639,68 @@ test('Critical #1: auto/plan_execute routes via pickOrchestrator (latest Opus fi
     await server.stop()
     fs.rmSync(ws, { recursive: true, force: true })
     fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
+test('Critical #2: ProviderRouter checks QuotaLedger before every request and preserves 24h daily reset across restart', async () => {
+  const dir = mkTmp('alto-c2-q-')
+  try {
+    const qFile = path.join(dir, 'quota.json')
+    const now = 1_700_000_000_000
+    const q1 = new QuotaLedger(qFile, { now: () => now })
+    const r1 = new ProviderRouter({ quotaLedger: q1, now: () => now, retryPolicy: { maxRetries: 0 } })
+
+    let limitedCalls = 0
+    let fallbackCalls = 0
+    const limitedAdapter = {
+      id: 'p1', name: 'P1',
+      capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 128_000 },
+      complete: async () => {
+        limitedCalls += 1
+        throw new HarnessError('RATE_LIMIT', '429 daily quota exceeded', { retryable: true, status: 429 })
+      }
+    }
+    const okAdapter = {
+      id: 'p2', name: 'P2',
+      capabilities: { nativeTools: true, streaming: false, systemRole: true, maxContextTokens: 128_000 },
+      complete: async () => {
+        fallbackCalls += 1
+        return { text: 'OK_FROM_P2', toolCalls: [], model: 'm2', provider: 'P2' }
+      }
+    }
+
+    const res1 = await r1.complete(
+      [
+        { providerId: 'p1', model: 'm1', adapter: limitedAdapter },
+        { providerId: 'p2', model: 'm2', adapter: okAdapter }
+      ],
+      { messages: [{ role: 'user', content: 'hi' }] }
+    )
+    assert.equal(res1.text, 'OK_FROM_P2')
+    assert.equal(limitedCalls, 1)
+
+    // Verify daily window is ~24h (NOT collapsed to 60s!)
+    const rec = q1.getActiveRecord({ key: 'p1:m1', accountId: 'p1' }, now)
+    assert.ok(rec, 'Expected QuotaLedger record for p1:m1')
+    assert.equal(rec!.kind, 'day')
+    assert.ok(rec!.resetsAt - now >= 23 * 60 * 60_000, `Expected ~24h reset, got ${(rec!.resetsAt - now) / 1000}s`)
+
+    // Simulate full restart: brand-new QuotaLedger + ProviderRouter reading quota.json
+    const q2 = new QuotaLedger(qFile, { now: () => now + 5 * 60_000 })
+    const r2 = new ProviderRouter({ quotaLedger: q2, now: () => now + 5 * 60_000 })
+    limitedCalls = 0
+    const res2 = await r2.complete(
+      [
+        { providerId: 'p1', model: 'm1', adapter: limitedAdapter },
+        { providerId: 'p2', model: 'm2', adapter: okAdapter }
+      ],
+      { messages: [{ role: 'user', content: 'after restart' }] }
+    )
+    assert.equal(res2.text, 'OK_FROM_P2')
+    assert.equal(limitedCalls, 0, 'Limited model MUST receive 0 calls after restart!')
+    assert.equal(fallbackCalls, 2)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
