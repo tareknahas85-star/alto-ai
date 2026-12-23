@@ -666,7 +666,7 @@ class HarnessClient {
     }
   }
 
-  async transcribeVoice(input: { audioBase64: string; mimeType?: string; languageHint?: string }): Promise<VoiceTranscribeResult> {
+  async transcribeVoice(input: { audioBase64: string; mimeType?: string; languageHint?: string; cwd?: string }): Promise<VoiceTranscribeResult> {
     const { status, data } = await this.req<Partial<VoiceTranscribeResult> & { error?: string }>('/v1/voice/transcribe', {
       method: 'POST',
       body: JSON.stringify(input)

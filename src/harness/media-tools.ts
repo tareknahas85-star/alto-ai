@@ -82,9 +82,9 @@ function writeAtomicBinary(targetPath: string, data: Buffer): void {
   }
 }
 
-function getGeminiKey(profiles: ConfiguredProviderProfile[]): string {
+function getGeminiKey(profiles: ConfiguredProviderProfile[], allowEnvFallback: boolean = true): string {
   const prof = profiles.find((p) => p.preset === 'gemini' && p.enabled !== false && p.apiKey.trim())
-  return prof?.apiKey.trim() || process.env.GEMINI_API_KEY?.trim() || ''
+  return prof?.apiKey.trim() || (allowEnvFallback ? process.env.GEMINI_API_KEY?.trim() : '') || ''
 }
 
 const GEMINI_MULTIMODAL_FALLBACKS = [
@@ -317,9 +317,18 @@ function synthesizeWindowsWav(text: string, outPath: string): Promise<void> {
 
 export function registerMediaTools(
   registry: ToolRegistry,
-  getProfiles: () => ConfiguredProviderProfile[],
-  deps: { fetchImpl?: typeof fetch; modelRegistry?: ModelRegistry } = {}
+  getProfiles: (cwd?: string) => ConfiguredProviderProfile[],
+  deps: {
+    fetchImpl?: typeof fetch
+    modelRegistry?: ModelRegistry
+    isConfidential?: (cwd?: string) => boolean
+  } = {}
 ): void {
+  const resolveAllowed = (cwd?: string): { profiles: ConfiguredProviderProfile[]; confidential: boolean } => {
+    const confidential = Boolean(deps.isConfidential?.(cwd))
+    const profiles = getProfiles(cwd)
+    return { profiles, confidential }
+  }
   const doFetch = deps.fetchImpl ?? fetch
 
   registry.register({
@@ -359,8 +368,11 @@ export function registerMediaTools(
               ? 'حلّل محتوى هذا الفيديو (الصورة والصوت)، مع ذكر المشاهد الرئيسية وتفريغ أي كلام مسموع.'
               : 'صف وحلّل هذه الصورة بدقة واستخرج أي نص واضح فيها.'
 
-      const profiles = getProfiles()
-      const geminiKey = getGeminiKey(profiles)
+      const { profiles, confidential } = resolveAllowed(ctx.cwd)
+      if (confidential && !profiles.some((p) => p.enabled !== false)) {
+        throw new Error('Confidential mode blocked free/unverified providers for media_analyze.')
+      }
+      const geminiKey = getGeminiKey(profiles, !confidential)
       const errors: string[] = []
       const deadlineAt = Date.now() + 95_000
 
@@ -463,6 +475,7 @@ export function registerMediaTools(
             audioBase64: b64,
             mimeType,
             profiles,
+            allowEnvGeminiKey: !confidential,
             fetchImpl: doFetch
           })
           return `[${out.engine} · ${out.model}]\n${out.text}`
@@ -545,8 +558,11 @@ export function registerMediaTools(
           : path.join('generated-images', `img-${Date.now()}.png`)
       const outPath = resolveSafePath(relOut, ctx.cwd)
       const aspectRatio = typeof args.aspectRatio === 'string' ? args.aspectRatio.trim() : '1:1'
-      const profiles = getProfiles()
-      const geminiKey = getGeminiKey(profiles)
+      const { profiles, confidential } = resolveAllowed(ctx.cwd)
+      if (confidential && !profiles.some((p) => p.enabled !== false)) {
+        throw new Error('Confidential mode blocked free/unverified providers for media_generate_image.')
+      }
+      const geminiKey = getGeminiKey(profiles, !confidential)
 
       if (geminiKey) {
         const registryImageModels = (deps.modelRegistry?.findMediaModels('image') ?? [])
@@ -698,8 +714,11 @@ export function registerMediaTools(
       const text = typeof args.text === 'string' ? args.text.trim() : ''
       if (!text) throw new Error('text is required')
       const voice = typeof args.voice === 'string' && args.voice.trim() ? args.voice.trim() : 'Kore'
-      const profiles = getProfiles()
-      const geminiKey = getGeminiKey(profiles)
+      const { profiles, confidential } = resolveAllowed(ctx.cwd)
+      if (confidential && !profiles.some((p) => p.enabled !== false)) {
+        throw new Error('Confidential mode blocked free/unverified providers for media_generate_audio.')
+      }
+      const geminiKey = getGeminiKey(profiles, !confidential)
       let cloudError: string | undefined
 
       if (geminiKey) {
@@ -847,7 +866,11 @@ export function registerMediaTools(
           : path.join('generated-videos', `video-${Date.now()}.mp4`)
       const outPath = resolveSafePath(relOut, ctx.cwd)
       const aspectRatio = typeof args.aspectRatio === 'string' && args.aspectRatio.trim() ? args.aspectRatio.trim() : '16:9'
-      const geminiKey = getGeminiKey(getProfiles())
+      const { profiles, confidential } = resolveAllowed(ctx.cwd)
+      if (confidential && !profiles.some((p) => p.enabled !== false)) {
+        throw new Error('Confidential mode blocked free/unverified providers for media_generate_video.')
+      }
+      const geminiKey = getGeminiKey(profiles, !confidential)
 
       if (!geminiKey) {
         return 'لتوليد الفيديو (MP4)، أضف مفتاح Gemini API يدعم Google Veo داخل الإعدادات.'

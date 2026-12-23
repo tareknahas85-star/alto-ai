@@ -1121,6 +1121,7 @@ export function App(): ReactElement {
 
         <ChatView
           sessionId={activeSessionId}
+          cwd={displayWorkspace}
           events={activeEvents}
           running={activeRunState.running}
           streamText={activeRunState.streamText}

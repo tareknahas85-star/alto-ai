@@ -273,6 +273,7 @@ function ToolCard({ tool, ui }: { tool: LiveToolCard; ui: UiStrings }): ReactEle
 
 interface ChatViewProps {
   sessionId: string | null
+  cwd?: string | null
   events: SessionEvent[]
   running: boolean
   streamText: string
@@ -347,6 +348,7 @@ function readFileAsAttachment(file: File): Promise<AttachmentInput | null> {
 
 export function ChatView({
   sessionId,
+  cwd,
   events,
   running,
   streamText,
@@ -492,7 +494,12 @@ export function ChatView({
         reader.onload = () => {
           const dataUrl = typeof reader.result === 'string' ? reader.result : ''
           void harnessClient
-            .transcribeVoice({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm', languageHint: lang })
+            .transcribeVoice({
+              audioBase64: dataUrl,
+              mimeType: blob.type || 'audio/webm',
+              languageHint: lang,
+              ...(cwd ? { cwd } : {})
+            })
             .then((res) => {
               setInput((prev) => (prev.trim() ? `${prev.trim()} ${res.text}` : res.text))
               setVoiceNote(ui.voiceDone(res.model))

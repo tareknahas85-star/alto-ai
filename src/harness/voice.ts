@@ -6,6 +6,7 @@ export interface VoiceTranscribeInput {
   mimeType?: string
   profiles: ConfiguredProviderProfile[]
   languageHint?: string
+  allowEnvGeminiKey?: boolean
   fetchImpl?: typeof fetch
 }
 
@@ -43,7 +44,10 @@ export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput
 
   // Primary path: Google Gemini Audio (works on any Google account's free AI Studio API key — zero Windows Speech!)
   const geminiProfile = input.profiles.find((p) => p.preset === 'gemini' && p.apiKey.trim())
-  const geminiKey = geminiProfile?.apiKey.trim() || process.env.GEMINI_API_KEY?.trim() || ''
+  const geminiKey =
+    geminiProfile?.apiKey.trim() ||
+    (input.allowEnvGeminiKey !== false ? process.env.GEMINI_API_KEY?.trim() : '') ||
+    ''
 
   let geminiError: string | undefined
   if (geminiKey) {

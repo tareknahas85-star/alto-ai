@@ -192,7 +192,10 @@ export class HarnessServer {
     this.checkpoints = new CheckpointManager(opts.sessionsRoot)
     registerMemoryTools(this.registry, this.memory)
     registerSkillTools(this.registry, this.skills)
-    registerMediaTools(this.registry, () => this.profiles, { modelRegistry: this.modelRegistry })
+    registerMediaTools(this.registry, (cwd) => this.getAllowedProfiles(cwd).profiles, {
+      modelRegistry: this.modelRegistry,
+      isConfidential: (cwd) => this.getAllowedProfiles(cwd).confidential
+    })
     registerOfficeTools(this.registry)
     registerDesktopTools(this.registry)
     this.loop = new AgentLoop({
@@ -213,6 +216,23 @@ export class HarnessServer {
     for (const ws of this.clients) {
       if (ws.readyState === WebSocket.OPEN) ws.send(payload)
     }
+  }
+
+  private getAllowedProfiles(cwd?: string): { profiles: ConfiguredProviderProfile[]; confidential: boolean } {
+    const projectNb = cwd ? this.notebook.load(cwd) : null
+    const confidential = projectNb?.project.confidential === true
+    const effective = this.getEffectiveProfiles()
+    if (!confidential) return { profiles: effective, confidential: false }
+    const paidOnly = effective.filter(
+      (p) =>
+        p.preset !== 'nvidia' &&
+        p.preset !== 'openrouter' &&
+        p.preset !== 'apinex' &&
+        p.preset !== 'ollama' &&
+        !(p.preset === 'gemini' && (p.costTier ?? 'free') === 'free') &&
+        !(p.preset === 'custom' && p.costTier === 'free')
+    )
+    return { profiles: paidOnly, confidential: true }
   }
 
   private getEffectiveProfiles(): ConfiguredProviderProfile[] {
@@ -527,27 +547,13 @@ export class HarnessServer {
           this.sessions.getSession(sessionId)?.cwd ??
           undefined
         resetUiActionCount(sessionId)
-        const projectNb = effectiveCwd ? this.notebook.load(effectiveCwd) : null
-        const isConfidential = projectNb?.project.confidential === true
-
-        let effectiveProfiles = this.getEffectiveProfiles()
-        if (isConfidential) {
-          effectiveProfiles = effectiveProfiles.filter(
-            (p) =>
-              p.preset !== 'nvidia' &&
-              p.preset !== 'openrouter' &&
-              p.preset !== 'apinex' &&
-              p.preset !== 'ollama' &&
-              !(p.preset === 'gemini' && (p.costTier ?? 'free') === 'free') &&
-              !(p.preset === 'custom' && p.costTier === 'free')
-          )
-          if (!effectiveProfiles.some((p) => p.enabled)) {
-            sendJson(req, res, 400, {
-              error: 'المشروع سرّي (مدفوع بس) وما في أي مزوّد مدفوع أو حساب شخصي مفعّل حالياً.',
-              code: 'CONFIDENTIAL_BLOCKED'
-            })
-            return
-          }
+        const { profiles: effectiveProfiles, confidential: isConfidential } = this.getAllowedProfiles(effectiveCwd)
+        if (isConfidential && !effectiveProfiles.some((p) => p.enabled)) {
+          sendJson(req, res, 400, {
+            error: 'المشروع سرّي (مدفوع بس) وما في أي مزوّد مدفوع أو حساب شخصي مفعّل حالياً.',
+            code: 'CONFIDENTIAL_BLOCKED'
+          })
+          return
         }
 
         // Addition A: offer 3 design direction options before first UI build if DESIGN.md does not exist
@@ -699,6 +705,7 @@ export class HarnessServer {
         const extraTools = mcpServerIds.length > 0 ? await this.mcp.getToolsForSession(mcpServerIds) : undefined
 
         // Critical #5: Wire LlmOrchestratorBrain + StepRunner + permission-gated verifyStep into live plan_execute
+        const projectNb = effectiveCwd ? this.notebook.load(effectiveCwd) : null
         if (mode === 'plan_execute' && effectiveCwd) {
           const brainCandidates = plannerCandidates && plannerCandidates.length > 0 ? plannerCandidates : candidates
           const brain = new LlmOrchestratorBrain(async (sys, usr) => {
@@ -926,7 +933,12 @@ export class HarnessServer {
           }
         }
         // Non-blocking interactive self-learning memory extraction
-        if (this.memory.getAutoLearnEnabled() && result.text.trim() && userText.trim().length >= 18) {
+        if (
+          this.memory.getAutoLearnEnabled() &&
+          (!isConfidential || candidates.length > 0) &&
+          result.text.trim() &&
+          userText.trim().length >= 18
+        ) {
           const sessionObj = this.sessions.getSession(sessionId)
           const hasProjectWorkspace = Boolean(effectiveCwd || sessionObj?.cwd)
           const memCwd = effectiveCwd ?? sessionObj?.cwd
@@ -1356,11 +1368,21 @@ export class HarnessServer {
         const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64 : ''
         const mimeType = typeof body.mimeType === 'string' ? body.mimeType : undefined
         const languageHint = typeof body.languageHint === 'string' ? body.languageHint : undefined
+        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+        const { profiles: allowedProfiles, confidential } = this.getAllowedProfiles(cwd)
+        if (confidential && !allowedProfiles.some((p) => p.enabled !== false)) {
+          sendJson(req, res, 400, {
+            error: 'المشروع سرّي (مدفوع بس) وما في أي مزوّد صوت مدفوع مفعّل حالياً.',
+            code: 'CONFIDENTIAL_BLOCKED'
+          })
+          return
+        }
         const result = await transcribeWithGoogleOrFallback({
           audioBase64,
           mimeType,
           languageHint,
-          profiles: this.profiles
+          profiles: allowedProfiles,
+          allowEnvGeminiKey: !confidential
         })
         sendJson(req, res, 200, result)
         return

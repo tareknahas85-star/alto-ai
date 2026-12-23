@@ -1226,6 +1226,98 @@ test('Critical #10: CLI timeout after mutating files never retries/fails over, s
   }
 })
 
+test('Critical #11: confidential mode blocks free Gemini across chat, voice transcribe, and media_analyze', async () => {
+  const ws = mkTmp('alto-c11-ws-')
+  const metaDir = mkTmp('alto-c11-meta-')
+  const server = new HarnessServer({
+    sessionsRoot: path.join(metaDir, 'sessions'),
+    port: 0,
+    includeVirtualCli: false
+  })
+  const origFetch = globalThis.fetch
+  const origEnvKey = process.env.GEMINI_API_KEY
+  let geminiFetchCalls = 0
+  process.env.GEMINI_API_KEY = 'AIzaEnvLeakShouldNeverBeUsed'
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (urlStr.includes('generativelanguage.googleapis.com')) {
+      geminiFetchCalls += 1
+      throw new Error('Confidential mode leaked request to Gemini API!')
+    }
+    return origFetch(input, init)
+  }) as typeof fetch
+
+  try {
+    const started = await server.start()
+    const headers = { authorization: `Bearer ${started.token}`, 'content-type': 'application/json' }
+    const sid = ((await (await fetch(`${started.url}/v1/sessions`, { method: 'POST', headers, body: JSON.stringify({ title: 'c11', cwd: ws }) })).json()) as { session: { id: string } }).session.id
+
+    // Configure ONLY free Gemini
+    await fetch(`${started.url}/v1/config/providers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        activeId: 'g-free',
+        profiles: [
+          {
+            id: 'g-free',
+            label: 'Gemini Free',
+            preset: 'gemini',
+            baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+            apiKey: 'AIzaFreeFakeKey123456',
+            model: 'gemini-3.5-flash-lite',
+            costTier: 'free',
+            enabled: true
+          }
+        ]
+      })
+    })
+    server.notebook.setConfidential(ws, true)
+    fs.writeFileSync(path.join(ws, 'sample.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+
+    // 1) Chat turn blocked
+    const turnRes = await fetch(`${started.url}/v1/sessions/${sid}/turns`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'hello confidential', mode: 'manual', cwd: ws })
+    })
+    assert.equal(turnRes.status, 400)
+    const turnJson = (await turnRes.json()) as { code?: string }
+    assert.equal(turnJson.code, 'CONFIDENTIAL_BLOCKED')
+
+    // 2) Voice transcription blocked (with cwd)
+    const voiceRes = await fetch(`${started.url}/v1/voice/transcribe`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        audioBase64: Buffer.from('fake-audio-bytes').toString('base64'),
+        mimeType: 'audio/wav',
+        cwd: ws
+      })
+    })
+    assert.equal(voiceRes.status, 400)
+    const voiceJson = (await voiceRes.json()) as { code?: string }
+    assert.equal(voiceJson.code, 'CONFIDENTIAL_BLOCKED')
+
+    // 3) media_analyze blocked without calling Gemini
+    const mediaRes = await server.registry.execute(
+      'media_analyze',
+      { path: 'sample.png' },
+      { sessionId: sid, callId: 'c1', cwd: ws }
+    )
+    assert.equal(mediaRes.isError, true)
+    assert.match(mediaRes.content, /confidential/i)
+    assert.equal(geminiFetchCalls, 0)
+  } finally {
+    globalThis.fetch = origFetch
+    if (origEnvKey === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = origEnvKey
+    await server.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+    fs.rmSync(metaDir, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')
