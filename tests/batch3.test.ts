@@ -1601,6 +1601,67 @@ test('Important #20: /open-path allows direct launch only for safe preview exten
   }
 })
 
+test('Registry CLI fix: cli_claude and cli_codex auto-heal to tools=yes, structured=yes and win pickOrchestrator', () => {
+  const dir = mkTmp('alto-cli-reg-')
+  try {
+    const reg = new ModelRegistry(path.join(dir, 'models.json'))
+    // Seed stale cached cards that had tools=no, structured=no
+    reg.upsertCard(
+      makeCard({
+        key: '__cli_claude__:opus',
+        accountId: '__cli_claude__',
+        provider: 'claude',
+        modelId: 'opus',
+        cost: 'account',
+        tools: 'no',
+        structured: 'no'
+      })
+    )
+    reg.upsertCard(
+      makeCard({
+        key: '__cli_codex__:gpt-5.6-luna',
+        accountId: '__cli_codex__',
+        provider: 'openai',
+        modelId: 'gpt-5.6-luna',
+        cost: 'account',
+        tools: 'no',
+        structured: 'no'
+      })
+    )
+
+    reg.syncFromProfiles(
+      [
+        { id: '__cli_claude__', label: 'Claude', preset: 'cli_claude', baseURL: 'local-cli', apiKey: '', model: 'opus', enabled: true },
+        { id: '__cli_codex__', label: 'Codex', preset: 'cli_codex', baseURL: 'local-cli', apiKey: '', model: 'gpt-5.6-luna', enabled: true }
+      ],
+      [
+        { providerId: '__cli_claude__', preset: 'cli_claude', isCli: true, models: [{ id: 'opus', isFree: true, supportsTools: false }] },
+        { providerId: '__cli_codex__', preset: 'cli_codex', isCli: true, models: [{ id: 'gpt-5.6-luna', isFree: true, supportsTools: false }] }
+      ]
+    )
+
+    const claudeCard = reg.getCard('__cli_claude__:opus')
+    const codexCard = reg.getCard('__cli_codex__:gpt-5.6-luna')
+    assert.equal(claudeCard?.tools, 'yes')
+    assert.equal(claudeCard?.structured, 'yes')
+    assert.equal(codexCard?.tools, 'yes')
+    assert.equal(codexCard?.structured, 'yes')
+
+    const quota = new QuotaLedger(path.join(dir, 'quota.json'))
+    const pick = pickOrchestrator(reg.listCards(), quota, {
+      minOrchestratorContext: 200_000,
+      orchestratorOrder: ['claude', 'gemini', 'openai'],
+      confidential: false
+    })
+    assert.equal(pick.kind, 'use')
+    if (pick.kind === 'use') {
+      assert.equal(pick.card.key, '__cli_claude__:opus')
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')

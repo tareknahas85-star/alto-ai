@@ -109,9 +109,9 @@ function inferParams(modelId: string): ModelCard['params'] {
 const KNOWN_TOOL_FAMILY_RE = /claude|opus|sonnet|haiku|gemini|gpt-4|gpt-5|^o[134]|deepseek|qwen|kimi|glm/i
 
 function inferToolSupport(modelId: string, preset: string, explicit?: boolean): ModelCard['tools'] {
+  if (preset.startsWith('cli_')) return 'yes'
   if (explicit === false) return 'no'
   if (explicit === true) return 'yes'
-  if (preset.startsWith('cli_')) return 'yes'
   return KNOWN_TOOL_FAMILY_RE.test(modelId.toLowerCase()) ? 'yes' : 'unknown'
 }
 
@@ -212,12 +212,17 @@ export class ModelRegistry {
         const cost = resolveCostTier(profile, m.isFree)
         const vendor = vendorOfPreset(group.preset, m.id)
         const { input, output } = inferModalities(m.id, group.preset)
-        const tools: ModelCard['tools'] =
-          m.supportsTools !== undefined
+        const isCliGroup = group.isCli || group.preset.startsWith('cli_')
+        const tools: ModelCard['tools'] = isCliGroup
+          ? 'yes'
+          : m.supportsTools !== undefined
             ? inferToolSupport(m.id, group.preset, m.supportsTools)
             : prev?.tools ?? inferToolSupport(m.id, group.preset)
-        const structured: ModelCard['structured'] =
-          tools === 'no' ? 'no' : prev?.structured ?? (tools === 'yes' ? 'yes' : 'unknown')
+        const structured: ModelCard['structured'] = isCliGroup
+          ? 'yes'
+          : tools === 'no'
+            ? 'no'
+            : prev?.structured ?? (tools === 'yes' ? 'yes' : 'unknown')
         const confidentialOk = cost !== 'free' && vendor !== 'nvidia' && group.preset !== 'nvidia'
 
         this.cards.set(key, {
