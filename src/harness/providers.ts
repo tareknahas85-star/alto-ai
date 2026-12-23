@@ -428,12 +428,14 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
   readonly name: string
   readonly capabilities: ProviderCapabilities
   private readonly baseURL?: string
+  private readonly apiKey: string
   private readonly client: OpenAI
 
   constructor(opts: OpenAICompatAdapterOptions) {
     this.id = opts.id
     this.name = opts.name
     this.baseURL = opts.baseURL
+    this.apiKey = opts.apiKey || 'local'
     this.capabilities = {
       nativeTools: opts.capabilities?.nativeTools ?? true,
       streaming: opts.capabilities?.streaming ?? true,
@@ -451,6 +453,17 @@ export class OpenAICompatAdapter implements LlmProviderAdapter {
   }
 
   async complete(req: LlmCompletionRequest, signal?: AbortSignal): Promise<LlmCompletionResponse> {
+    // Dynamic dispatch (#14): if req.model is GPT-5 / o-series on api.openai.com, use Responses API even if saved profile defaulted to gpt-4.1
+    if (this.baseURL && /api\.openai\.com/i.test(this.baseURL) && isReasoningOrGpt5Model(req.model)) {
+      const respAdapter = new OpenAIResponsesAdapter({
+        id: this.id,
+        name: this.name,
+        baseURL: this.baseURL,
+        apiKey: this.apiKey,
+        capabilities: this.capabilities
+      })
+      return respAdapter.complete(req, signal)
+    }
     const messages = toOpenAIMessages(req.messages, this.capabilities.systemRole, {
       baseURL: this.baseURL,
       model: req.model

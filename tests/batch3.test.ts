@@ -1388,6 +1388,84 @@ test('Important #13: desktop tools gated on intent, actual matched window title 
   }
 })
 
+test('Important #14: OpenAIResponsesAdapter sends input_image, reasoning effort, strict:false, and OpenAICompatAdapter dispatches gpt-5 dynamically to /responses', async () => {
+  let seenUrl = ''
+  let seenBody: Record<string, unknown> = {}
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seenUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    return new Response(JSON.stringify({ status: 'completed', model: 'gpt-5.4', output_text: 'ok' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  }) as typeof fetch
+
+  const adapter = new OpenAIResponsesAdapter({
+    id: 'oa',
+    name: 'OpenAI',
+    baseURL: 'https://api.openai.com/v1',
+    apiKey: 'sk-fake',
+    fetchImpl: fakeFetch
+  })
+  await adapter.complete({
+    model: 'gpt-5.4',
+    effort: 'high',
+    messages: [
+      {
+        role: 'user',
+        content: 'Describe this image',
+        attachments: [{ name: 'a.png', mimeType: 'image/png', kind: 'image', data: 'data:image/png;base64,AAA=' }]
+      }
+    ],
+    tools: [
+      {
+        name: 'echo_time',
+        description: 'time',
+        category: 'core',
+        parameters: { type: 'object', properties: {} },
+        execute: async () => 'now'
+      }
+    ]
+  })
+  assert.ok(seenUrl.endsWith('/responses'))
+  assert.deepEqual(seenBody.reasoning, { effort: 'high' })
+  const inputItems = seenBody.input as Array<{ role?: string; content?: Array<{ type?: string; image_url?: string }> }>
+  assert.equal(inputItems[0]?.content?.some((p) => p.type === 'input_image' && p.image_url === 'data:image/png;base64,AAA='), true)
+  const toolDefs = seenBody.tools as Array<{ strict?: boolean }>
+  assert.equal(toolDefs[0]?.strict, false)
+
+  // Dynamic dispatch from gpt-4.1 profile to gpt-5.4 model hits /responses
+  const origFetch = globalThis.fetch
+  let dynamicUrl = ''
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    dynamicUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    return new Response(JSON.stringify({ status: 'completed', model: 'gpt-5.4', output_text: 'dynamic ok' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  }) as typeof fetch
+  try {
+    const gpt4Adapter = createAdapterForProfile({
+      id: 'oa-dyn',
+      label: 'OpenAI',
+      preset: 'openai',
+      baseURL: 'https://api.openai.com/v1',
+      apiKey: 'sk-fake',
+      model: 'gpt-4.1',
+      enabled: true
+    })
+    assert.equal(gpt4Adapter instanceof OpenAIResponsesAdapter, false)
+    const dynRes = await gpt4Adapter.complete({
+      model: 'gpt-5.4',
+      messages: [{ role: 'user', content: 'hi' }]
+    })
+    assert.equal(dynRes.text, 'dynamic ok')
+    assert.ok(dynamicUrl.endsWith('/responses'))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
 test('Batch 3 HTTP routes: orchestrator state, notebook, confidential, design options/choose, publish preview/dryRun', async () => {
   const metaDir = mkTmp('alto-b3-http-meta-')
   const ws = mkTmp('alto-b3-http-ws-')

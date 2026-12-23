@@ -66,6 +66,21 @@ function buildResponsesInput(messages: LoopMessage[]): {
       }
       continue
     }
+    if (msg.role === 'user' && msg.attachments && msg.attachments.length > 0) {
+      const parts: Array<Record<string, unknown>> = []
+      if (typeof msg.content === 'string' && msg.content.trim()) {
+        parts.push({ type: 'input_text', text: msg.content })
+      }
+      for (const att of msg.attachments) {
+        if (att.kind === 'image' && att.data) {
+          parts.push({ type: 'input_image', image_url: att.data })
+        } else if (att.kind === 'text' && att.data) {
+          parts.push({ type: 'input_text', text: `[Attachment: ${att.name}]\n${att.data}` })
+        }
+      }
+      input.push({ role: 'user', content: parts })
+      continue
+    }
     input.push({
       role: 'user',
       content: msg.content ?? ''
@@ -111,6 +126,9 @@ export class OpenAIResponsesAdapter implements LlmProviderAdapter {
       input
     }
     if (instructions) body.instructions = instructions
+    if (req.effort) {
+      body.reasoning = { effort: req.effort }
+    }
     if (typeof req.maxTokens === 'number' && req.maxTokens > 0) {
       body.max_output_tokens = req.maxTokens
     }
@@ -119,7 +137,8 @@ export class OpenAIResponsesAdapter implements LlmProviderAdapter {
         type: 'function',
         name: t.name,
         description: t.description,
-        parameters: t.parameters
+        parameters: t.parameters,
+        strict: false
       }))
     }
     // Intentionally omit `temperature` and `max_tokens` for Responses API compatibility.
