@@ -16,6 +16,7 @@ import {
   type ApprovalResolvedEvent,
   type PermissionMode
 } from './permissions'
+import { hashFileContent, type ProjectStore } from './projects'
 import type { EffortLevel, ProviderCandidate, ProviderRouter } from './providers'
 import type { SessionEvent, SessionStore } from './session-store'
 import type { ToolDefinition, ToolRegistry } from './tools'
@@ -32,7 +33,7 @@ const CHECKPOINTED_TOOLS = new Set([
   'media_generate_video'
 ])
 
-function loadProjectRulesBlock(cwd: string): string {
+function loadProjectRulesBlock(cwd: string, projects?: ProjectStore): string {
   for (const name of ['AGENTS.md', 'CLAUDE.md']) {
     try {
       const fp = path.join(cwd, name)
@@ -41,6 +42,12 @@ function loadProjectRulesBlock(cwd: string): string {
       if (!stat.isFile()) continue
       const raw = fs.readFileSync(fp, 'utf8').trim()
       if (!raw) continue
+      if (projects) {
+        const sha256 = hashFileContent(raw)
+        if (!projects.isRulesFileTrusted(cwd, name, sha256)) {
+          return ''
+        }
+      }
       const trimmed =
         raw.length > MAX_PROJECT_RULES_CHARS
           ? `${raw.slice(0, MAX_PROJECT_RULES_CHARS)}\n...(truncated)`
@@ -156,6 +163,7 @@ export interface AgentLoopOptions {
   permissions?: PermissionGate
   memory?: MemoryStore
   skills?: SkillStore
+  projects?: ProjectStore
   checkpoints?: CheckpointManager
   defaultSystemPrompt?: string
   maxSteps?: number
@@ -285,6 +293,7 @@ export class AgentLoop {
   private readonly permissions: PermissionGate
   private readonly memory?: MemoryStore
   private readonly skills?: SkillStore
+  private readonly projects?: ProjectStore
   private readonly checkpoints?: CheckpointManager
   private readonly defaultSystemPrompt: string
   private readonly maxSteps: number
@@ -310,6 +319,7 @@ export class AgentLoop {
     this.permissions = opts.permissions ?? new PermissionGate()
     this.memory = opts.memory
     this.skills = opts.skills
+    this.projects = opts.projects
     this.checkpoints = opts.checkpoints
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
@@ -423,7 +433,7 @@ export class AgentLoop {
       const skillsBlock = this.skills?.buildPromptBlock(effectiveCwd, explicitSkillSlugs) ?? ''
       const isClaudeCliOnly =
         opts.candidates.length > 0 && opts.candidates.every((c) => c.providerId === '__cli_claude__')
-      const projectRulesBlock = isClaudeCliOnly ? '' : loadProjectRulesBlock(effectiveCwd)
+      const projectRulesBlock = isClaudeCliOnly ? '' : loadProjectRulesBlock(effectiveCwd, this.projects)
       const projectDesignBlock = loadProjectDesignBlock(effectiveCwd)
       const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${projectRulesBlock ? `\n\n${projectRulesBlock}` : ''}${projectDesignBlock ? `\n\n${projectDesignBlock}` : ''}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
       const rebuilt = rebuildMessagesFromEvents(events, systemPrompt)

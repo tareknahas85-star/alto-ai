@@ -25,7 +25,7 @@ import { BAD_MODEL_RE, ModelPoolCache, resolveOrchestratedRoute, type RoutingMod
 import { enforceStepGrades, LlmOrchestratorBrain } from './orchestrator-brain'
 import { pickOrchestrator } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
-import { ProjectStore } from './projects'
+import { hashFileContent, ProjectStore } from './projects'
 import { previewPublish, publishProjectToGitHub } from './publish'
 import { StepRunner, type StepRunResult } from './step-runner'
 import { verifyStep } from './verifier'
@@ -205,6 +205,7 @@ export class HarnessServer {
       permissions: this.permissions,
       memory: this.memory,
       skills: this.skills,
+      projects: this.projects,
       checkpoints: this.checkpoints,
       onEvent: (sessionId, event) => this.broadcast(sessionId, event)
     })
@@ -1468,6 +1469,67 @@ export class HarnessServer {
           cards: cards.slice(0, 120),
           activeQuotas: this.quotaLedger.listActive()
         })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/projects/rules-status') {
+        const cwd = url.searchParams.get('cwd')?.trim()
+        if (!cwd) {
+          sendJson(req, res, 400, { error: 'cwd query parameter is required' })
+          return
+        }
+        let found: { fileName: string; sha256: string } | null = null
+        for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+          const fp = path.join(path.resolve(cwd), name)
+          if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+            const raw = fs.readFileSync(fp, 'utf8').trim()
+            if (raw) {
+              found = { fileName: name, sha256: hashFileContent(raw) }
+              break
+            }
+          }
+        }
+        if (!found) {
+          sendJson(req, res, 200, { exists: false, trusted: false })
+          return
+        }
+        const trusted = this.projects.isRulesFileTrusted(cwd, found.fileName, found.sha256)
+        sendJson(req, res, 200, { exists: true, fileName: found.fileName, sha256: found.sha256, trusted })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/projects/trust-rules') {
+        const body = await readJsonBody(req)
+        const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
+        if (!cwd) {
+          sendJson(req, res, 400, { error: 'cwd is required' })
+          return
+        }
+        const candidatesNames =
+          typeof body.fileName === 'string' && (body.fileName === 'AGENTS.md' || body.fileName === 'CLAUDE.md')
+            ? [body.fileName]
+            : ['AGENTS.md', 'CLAUDE.md']
+        let found: { fileName: string; sha256: string } | null = null
+        for (const name of candidatesNames) {
+          const fp = path.join(path.resolve(cwd), name)
+          if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+            const raw = fs.readFileSync(fp, 'utf8').trim()
+            if (raw) {
+              found = { fileName: name, sha256: hashFileContent(raw) }
+              break
+            }
+          }
+        }
+        if (!found) {
+          sendJson(req, res, 404, { error: 'No AGENTS.md or CLAUDE.md found in project.' })
+          return
+        }
+        if (typeof body.sha256 === 'string' && body.sha256.trim() && body.sha256.trim() !== found.sha256) {
+          sendJson(req, res, 409, { error: 'Rules file hash changed since review. Reload and confirm again.' })
+          return
+        }
+        this.projects.trustRulesFile(cwd, found.fileName, found.sha256)
+        sendJson(req, res, 200, { ok: true, fileName: found.fileName, sha256: found.sha256, trusted: true })
         return
       }
 
