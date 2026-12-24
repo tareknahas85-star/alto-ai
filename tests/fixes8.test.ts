@@ -1,3 +1,4 @@
+import { buildChildEnv } from '../src/harness/child-env'
 import { visualRuns } from '../src/harness/office-tools'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -95,4 +96,17 @@ test('an Arabic PDF line draws numbers and Latin words as their own left-to-righ
   assert.deepEqual(visualRuns('total 16800'), ['total 16800'])
   assert.deepEqual(visualRuns('المبيعات 16800 دولار'), [' دولار', '16800', 'المبيعات '])
   assert.deepEqual(visualRuns('تقرير Q4'), ['Q4', 'تقرير '])
+})
+
+test('child processes keep the PowerShell module cache location but not unrelated variables', () => {
+  process.env.PSModuleAnalysisCachePath = 'C:\\cache\\ModuleAnalysisCache'
+  process.env.ALTO_UNRELATED_SECRET = 'x'
+  try {
+    const env = buildChildEnv()
+    assert.equal(env.PSModuleAnalysisCachePath, 'C:\\cache\\ModuleAnalysisCache')
+    assert.equal(env.ALTO_UNRELATED_SECRET, undefined)
+  } finally {
+    delete process.env.PSModuleAnalysisCachePath
+    delete process.env.ALTO_UNRELATED_SECRET
+  }
 })

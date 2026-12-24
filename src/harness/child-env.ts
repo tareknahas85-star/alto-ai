@@ -14,6 +14,8 @@ const SAFE_ENV_KEYS = new Set([
   'APPDATA',
   'LOCALAPPDATA',
   'PROGRAMDATA',
+  // Without it Windows PowerShell 5.1 rebuilds its module cache on machines that relocate it (30s on CI).
+  'PSMODULEANALYSISCACHEPATH',
   'PROGRAMFILES',
   'PROGRAMFILES(X86)',
   'COMMONPROGRAMFILES',
