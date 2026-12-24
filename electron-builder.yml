@@ -25,4 +25,13 @@ nsis:
   shortcutName: Alto
   uninstallDisplayName: Alto
   createDesktopShortcut: always
+linux:
+  executableName: alto
+  syncDesktopName: true
+  category: Development
+  icon: resources/icon.png
+  target:
+    - AppImage
+    - deb
+  artifactName: Alto-${version}-linux-${arch}.${ext}
 npmRebuild: false

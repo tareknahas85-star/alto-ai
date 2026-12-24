@@ -191,7 +191,8 @@ test('Batch 2 (ن3/ن7): BackgroundJobManager lifecycle & net-health skips coold
     const job = jobs.startJob({ command: cmd, label: 'test-job' })
     assert.ok(job.id.startsWith('job_'))
     let logs = jobs.getLogs(job.id)
-    for (let i = 0; i < 40 && (!logs || !logs.logs.includes('JOB_HELLO')); i++) {
+    // A cold PowerShell start on a CI runner can take well over 4 seconds; the loop exits as soon as the line shows.
+    for (let i = 0; i < 300 && (!logs || !logs.logs.includes('JOB_HELLO')); i++) {
       await new Promise((r) => setTimeout(r, 100))
       logs = jobs.getLogs(job.id)
     }

@@ -1,9 +1,11 @@
 {
   "name": "alto-clean",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Clean minimal desktop AI agent with isolated Harness runtime",
   "main": "./out/main/index.js",
+  "desktopName": "alto.desktop",
   "author": "Tarek Nahas <tareknahas@live.com>",
+  "homepage": "https://github.com/tareknahas85-star/alto-ai",
   "license": "MIT",
   "scripts": {
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",

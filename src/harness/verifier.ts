@@ -48,6 +48,7 @@ function runShellCheck(
       : spawn('/bin/sh', ['-c', command], {
           cwd,
           env: buildChildEnv(),
+          detached: true,
           stdio: ['ignore', 'pipe', 'pipe']
         })
 

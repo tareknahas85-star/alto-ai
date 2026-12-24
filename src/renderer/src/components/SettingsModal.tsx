@@ -367,32 +367,6 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 8,
-              flexWrap: 'wrap',
-              padding: '7px 10px',
-              borderRadius: 9,
-              border: '1px solid var(--border)',
-              background: 'var(--bg)',
-              fontSize: 11.5,
-              color: 'var(--muted)'
-            }}
-          >
-            <span><strong>DeepSeek:</strong> {s.deepseekNote}</span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void window.altoClean.openExternal('https://platform.deepseek.com/api_keys')}
-            >
-              <ExternalLink size={12} />
-              {s.deepseekOpenKeys}
-            </button>
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
               flexWrap: 'wrap',
               gap: 8,
               padding: '9px 12px',

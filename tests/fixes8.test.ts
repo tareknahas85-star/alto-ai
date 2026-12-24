@@ -1,3 +1,4 @@
+import { visualRuns } from '../src/harness/office-tools'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -88,4 +89,10 @@ test('a new chat does not inherit plan mode', () => {
 test('a list has one direction, taken from all of its lines', () => {
   assert.equal(listDirection(['`Hello, World!` ← `hello-world`', '`مرحبا` ← مرحبا']), 'rtl')
   assert.equal(listDirection(['first', 'second']), 'ltr')
+})
+
+test('an Arabic PDF line draws numbers and Latin words as their own left-to-right pieces', () => {
+  assert.deepEqual(visualRuns('total 16800'), ['total 16800'])
+  assert.deepEqual(visualRuns('المبيعات 16800 دولار'), [' دولار', '16800', 'المبيعات '])
+  assert.deepEqual(visualRuns('تقرير Q4'), ['Q4', 'تقرير '])
 })

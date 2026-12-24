@@ -217,8 +217,6 @@ export interface UiStrings {
   cliNeedsLogin: string
   cliAlreadyAdded: (label: string) => string
   cliAddedMsg: (label: string) => string
-  deepseekNote: string
-  deepseekOpenKeys: string
   googleVoiceTitle: string
   googleVoiceDesc: string
   googleFreeKeyBtn: string
@@ -619,8 +617,6 @@ const AR: UiStrings = {
   cliNeedsLogin: 'بدو دخول',
   cliAlreadyAdded: (label) => `"${label}" موجود أصلاً بقائمتك وحدّدناه كأساسي.`,
   cliAddedMsg: (label) => `انضاف "${label}". اكبس «احفظ وزامن» ليتفعّل.`,
-  deepseekNote: 'DeepSeek ما عنده أداة CLI أو OAuth رسمية لتسجيل الدخول بالمتصفح حالياً — بيشتغل عبر مفتاح API رسمي بس.',
-  deepseekOpenKeys: 'مفاتيح DeepSeek',
   googleVoiceTitle: 'صوت Google المجاني (بدل صوت ويندوز):',
   googleVoiceDesc: 'ضيف مزوّد Gemini بمفتاح مجاني من Google AI Studio ليشتغل المايكروفون 🎤 بدقة عالية للعربي والإنجليزي.',
   googleFreeKeyBtn: 'مفتاح مجاني',
@@ -1016,8 +1012,6 @@ const EN: UiStrings = {
   cliNeedsLogin: 'Needs login',
   cliAlreadyAdded: (label) => `"${label}" is already in your list and set as primary.`,
   cliAddedMsg: (label) => `Added "${label}". Click "Save & Sync" to enable it.`,
-  deepseekNote: 'DeepSeek does not currently offer an official desktop OAuth CLI — connect via official API key only.',
-  deepseekOpenKeys: 'DeepSeek Keys',
   googleVoiceTitle: 'Free Google Voice (replaces Windows Speech):',
   googleVoiceDesc: 'Add Gemini with a free Google AI Studio API key for accurate Arabic & English mic transcription.',
   googleFreeKeyBtn: 'Free Key',

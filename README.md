@@ -14,10 +14,12 @@
 # Alto
 
 **وكيل ذكاء اصطناعي على كمبيوترك: بيخطط، بينفّذ، وما بيعمل شي حساس بلا موافقتك.**
-*A desktop AI agent for Windows that plans, builds, and asks before it acts.*
+*A desktop AI agent for Windows and Ubuntu that plans, builds, and asks before it acts.*
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-D84A32.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/tareknahas85-star/alto-ai?color=D84A32)](https://github.com/tareknahas85-star/alto-ai/releases/latest)
+
+![Alto](docs/screenshot-home-ar.png)
 
 </div>
 
@@ -25,11 +27,18 @@
 
 ## ⚡ التثبيت بسطر واحد · One-line install
 
-افتح PowerShell والصق:
-*Open PowerShell and paste:*
+**ويندوز** — افتح PowerShell والصق:
+***Windows** — open PowerShell and paste:*
 
 ```powershell
 irm https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/scripts/install.ps1 | iex
+```
+
+**أوبونتو / ديبيان** — بالتيرمينال:
+***Ubuntu / Debian** — in a terminal:*
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/scripts/install-linux.sh | bash
 ```
 
 بينزّل آخر نسخة من [الإصدارات](https://github.com/tareknahas85-star/alto-ai/releases/latest)، بيتأكد من بصمة SHA-256، وبيثبّتها.
@@ -39,7 +48,7 @@ irm https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/scripts/i
 
 ## 🇸🇾 بالعربي
 
-**Alto** برنامج ويندوز بيشتغل معك على مشاريعك: بتطلب منو، وهو بيوزّع الشغل على النموزج المناسب من حساباتك ومفاتيحك.
+**Alto** برنامج ويندوز ولينكس بيشتغل معك على مشاريعك: بتطلب منو، وهو بيوزّع الشغل على النموزج المناسب من حساباتك ومفاتيحك.
 
 ### شو بيعمل؟
 
@@ -50,11 +59,18 @@ irm https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/scripts/i
 - **موصلات**: Google Workspace وGitHub وPlaywright عن طريق MCP.
 - **ملفات ووسائط**: PDF وWord وExcel وPowerPoint، وقراءة صور، وتوليد صور، وتحويل الصوت لنص.
 - **عربي وإنجليزي** مع وضع نهاري وليلي.
-- **تحديث من جوّا البرنامج**: من زر **About & Updates** بأسفل القائمة الجانبية.
+- **تحديث من جوّا البرنامج** (ويندوز): من زر **About & Updates** بأسفل القائمة الجانبية. على لينكس شغّل تعليمة التثبيت مرة تانية.
+
+### لينكس
+
+- أدوات التحكم بسطح المكتب وفتح البرامج بتشتغل على ويندوز بس.
+- حفظ المفاتيح بدو خزنة مفاتيح النظام (موجودة بأوبونتو العادي مع سطح المكتب). بدونها، متل أوبونتو جوّا ويندوز (WSL)، البرنامج ما بيحفظ المفتاح مكشوف وبيرفض الحفظ.
+
+![المزوّدين](docs/screenshot-providers-ar.png)
 
 ### التنزيل اليدوي
 
-نزّل `Alto-<النسخة>-setup.exe` من [صفحة الإصدارات](https://github.com/tareknahas85-star/alto-ai/releases/latest) وشغّلو. البرنامج مو موقّع رقمياً، فإذا طلع تحذير SmartScreen اضغط «More info» ثم «Run anyway».
+نزّل `Alto-<النسخة>-setup.exe` من [صفحة الإصدارات](https://github.com/tareknahas85-star/alto-ai/releases/latest) وشغّلو (أو على لينكس `.deb` / `.AppImage`). البرنامج مو موقّع رقمياً، فإذا طلع تحذير SmartScreen اضغط «More info» ثم «Run anyway».
 
 ### الخصوصية
 
@@ -64,7 +80,7 @@ irm https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/scripts/i
 
 ## 🇬🇧 In English
 
-**Alto** is a Windows desktop agent that works inside your projects and routes each request to a suitable model from your own accounts and keys.
+**Alto** is a desktop agent for Windows and Ubuntu that works inside your projects and routes each request to a suitable model from your own accounts and keys.
 
 ### Features
 
@@ -75,11 +91,18 @@ irm https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/scripts/i
 - **Connectors**: Google Workspace, GitHub and Playwright over MCP.
 - **Files and media**: PDF, Word, Excel, PowerPoint, vision, image generation, voice transcription.
 - **Arabic and English** UI, light and dark themes.
-- **In-app updates** from **About & Updates** at the bottom of the sidebar.
+- **In-app updates** (Windows) from **About & Updates**; on Linux, run the install command again.
+
+![Alto, English light theme](docs/screenshot-home-en.png)
+
+### On Linux
+
+- Desktop-control tools and app launching are Windows-only.
+- Saving API keys needs a system keyring, which a regular Ubuntu desktop has. Without one (for example WSL), Alto refuses to save the key rather than store it unencrypted.
 
 ### Manual install
 
-Download `Alto-<version>-setup.exe` from [Releases](https://github.com/tareknahas85-star/alto-ai/releases/latest) and run it. The installer is not code-signed, so Windows SmartScreen may warn you.
+Download `Alto-<version>-setup.exe` from [Releases](https://github.com/tareknahas85-star/alto-ai/releases/latest) and run it (on Linux, the `.deb` or `.AppImage`). The installer is not code-signed, so Windows SmartScreen may warn you.
 
 ### Privacy
 
@@ -95,6 +118,7 @@ npm run dev        # development mode
 npm run typecheck  # TypeScript check
 npm test           # unit tests
 npm run build:win  # Windows installer into release/
+npx electron-builder --linux  # AppImage and deb, on Linux, after `npm run build`
 ```
 
 ## License · الرخصة

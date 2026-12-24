@@ -2924,7 +2924,7 @@ test('v1.2.1: relocateMcpScreenshotLinks copies .playwright-mcp PNG into workspa
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     writeFileSync(pngPath, pngBytes)
 
-    const raw = '### Result\n- [Screenshot of viewport](.playwright-mcp\\page-test.png)\n'
+    const raw = `### Result\n- [Screenshot of viewport](.playwright-mcp${path.sep}page-test.png)\n`
     const out = relocateMcpScreenshotLinks(raw, baseDir, workDir)
     const dest = path.join(workDir, '.alto', 'screenshots', 'page-test.png')
     assert.ok(existsSync(dest), 'Expected screenshot copied to workspace .alto/screenshots')

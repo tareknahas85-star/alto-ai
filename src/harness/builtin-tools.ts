@@ -247,7 +247,19 @@ export function killProcessTree(pid: number): Promise<void> {
       /* already exited */
     }
   }
-  return Promise.resolve()
+  return waitForGroupExit(pid)
+}
+
+/** SIGKILL is delivered asynchronously; callers such as app quit need the processes to be gone. */
+async function waitForGroupExit(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      process.kill(-pid, 0)
+    } catch {
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
 }
 
 const BINARY_FILE_RE = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|docx|xlsx|pptx|mp3|wav|ogg|mp4|mov|webm|zip)$/i

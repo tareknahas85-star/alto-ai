@@ -773,6 +773,8 @@ export function runCliProcess(opts: {
       env: opts.env,
       windowsHide: true,
       shell: useShell,
+      // Outside Windows, killing the whole tree means killing the process group the child leads.
+      detached: !isWin,
       stdio: ['pipe', 'pipe', 'pipe']
     })
 

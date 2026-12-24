@@ -399,6 +399,18 @@ async function renderHtmlToPdfBuffer(html: string): Promise<Buffer | null> {
   }
 }
 
+const ARABIC_RE = /[\u0600-\u06FF]/
+const LTR_RUN_RE = /([A-Za-z0-9\u0660-\u0669](?:[A-Za-z0-9\u0660-\u0669.,:/_+% -]*[A-Za-z0-9\u0660-\u0669%])?)/
+
+/**
+ * Splits an Arabic line into the pieces to draw from left to right. The font shaper reverses a
+ * whole string it treats as Arabic, so numbers and Latin words must be drawn on their own.
+ */
+export function visualRuns(line: string): string[] {
+  if (!ARABIC_RE.test(line)) return [line]
+  return line.split(LTR_RUN_RE).filter(Boolean).reverse()
+}
+
 async function drawPdfSections(
   pdfDoc: PDFDocument,
   title: string | undefined,
@@ -433,13 +445,15 @@ async function drawPdfSections(
     const safe = txt.replace(/[\r\n]+/g, ' ')
     ensureSpace(size + 8)
     try {
-      page.drawText(safe, {
-        x: margin,
-        y,
-        size,
-        font,
-        color: boldish ? rgb(0.04, 0.1, 0.17) : rgb(0.16, 0.2, 0.25)
-      })
+      const runs = visualRuns(safe)
+      // Arabic lines start at the right margin.
+      let x = ARABIC_RE.test(safe)
+        ? Math.max(margin, pageWidth - margin - runs.reduce((w, run) => w + font.widthOfTextAtSize(run, size), 0))
+        : margin
+      for (const run of runs) {
+        page.drawText(run, { x, y, size, font, color: boldish ? rgb(0.04, 0.1, 0.17) : rgb(0.16, 0.2, 0.25) })
+        x += font.widthOfTextAtSize(run, size)
+      }
     } catch {
       // Fallback strip unsupported glyphs if StandardFonts was used
       const ascii = safe.replace(/[^\x20-\x7E]/g, '?')

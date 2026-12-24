@@ -328,6 +328,7 @@ class McpStdioConnection {
       env,
       windowsHide: true,
       shell: useShell,
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe']
     })
     this.child = child

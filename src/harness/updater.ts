@@ -123,6 +123,7 @@ interface GitHubReleaseResponse {
 export async function checkForGitHubUpdate(opts?: {
   repo?: string
   currentVersion?: string
+  platform?: NodeJS.Platform
   fetchFn?: typeof fetch
 }): Promise<UpdateCheckResult> {
   const repo = (opts?.repo ?? DEFAULT_UPDATE_REPO).trim()
@@ -168,9 +169,12 @@ export async function checkForGitHubUpdate(opts?: {
         typeof a?.browser_download_url === 'string' &&
         isAllowedGitHubAssetUrl(a.browser_download_url, repo)
     )
+    // The in-app installer runs a Windows setup file; elsewhere the release page is the way to update.
     const installerAsset =
-      validAssets.find((a) => /^Alto-.*-setup\.exe$/i.test(a.name)) ??
-      validAssets.find((a) => /\.exe$/i.test(a.name))
+      (opts?.platform ?? process.platform) === 'win32'
+        ? (validAssets.find((a) => /^Alto-.*-setup\.exe$/i.test(a.name)) ??
+          validAssets.find((a) => /\.exe$/i.test(a.name)))
+        : undefined
 
     const updateAvailable = Boolean(
       latestVersion && currentVersion !== 'unknown' && compareSemver(latestVersion, currentVersion) > 0

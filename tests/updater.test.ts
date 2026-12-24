@@ -54,6 +54,7 @@ test('isAllowedGitHubAssetUrl strictly validates GitHub release exe URLs', () =>
 
 test('checkForGitHubUpdate handles newer release, up-to-date, 404, and network errors', async () => {
   const newerRes = await checkForGitHubUpdate({
+    platform: 'win32',
     repo: DEFAULT_UPDATE_REPO,
     currentVersion: '2.3.0',
     fetchFn: async () =>
@@ -144,4 +145,19 @@ test('HarnessServer updater endpoints enforce auth and URL allowlist', async () 
     await srv.stop()
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('checkForGitHubUpdate offers the Windows installer only on Windows', async () => {
+  const exeUrl = `https://github.com/${DEFAULT_UPDATE_REPO}/releases/download/v2.4.0/Alto-2.4.0-setup.exe`
+  const res = await checkForGitHubUpdate({
+    currentVersion: '2.3.0',
+    platform: 'linux',
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({ tag_name: 'v2.4.0', assets: [{ name: 'Alto-2.4.0-setup.exe', browser_download_url: exeUrl }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+  })
+  assert.equal(res.updateAvailable, true)
+  assert.equal(res.assetUrl, undefined)
 })
