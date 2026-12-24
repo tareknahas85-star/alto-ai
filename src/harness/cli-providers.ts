@@ -588,7 +588,7 @@ export function launchCliLogin(kind: CliEngineKind): { ok: boolean; message: str
             : `& '${escaped}'`
       const child = spawn(
         'cmd.exe',
-        ['/c', 'start', `Alto Clean - ${kind} Login`, 'powershell.exe', '-NoExit', '-Command', psCmd],
+        ['/c', 'start', `Alto - ${kind} Login`, 'powershell.exe', '-NoExit', '-Command', psCmd],
         {
           detached: true,
           stdio: 'ignore',

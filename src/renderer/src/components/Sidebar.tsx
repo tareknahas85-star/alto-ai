@@ -64,7 +64,7 @@ export function Sidebar({
       <div className="brand">
         <span className="brand-left">
           <span className="brand-dot" />
-          <span>Alto Clean</span>
+          <span>Alto</span>
           <span className="brand-sub">v{version}</span>
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>

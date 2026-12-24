@@ -321,7 +321,7 @@ export async function publishProjectToGitHub(opts: {
       secretFindings: stagedFindings
     }
   }
-  await runCmd('git', ['commit', '-m', 'chore: initial commit from Alto Clean'], root)
+  await runCmd('git', ['commit', '-m', 'chore: initial commit from Alto'], root)
 
   // Prefer gh CLI when authenticated
   const ghCheck = await runCmd('gh', ['auth', 'status'], root)

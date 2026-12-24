@@ -1116,7 +1116,7 @@ export function App(): ReactElement {
       if (ev.type === 'user/message' && ev.text) {
         lines.push(`## ${ui.userLabel}`, '', ev.text, '')
       } else if (ev.type === 'assistant/message' && ev.text?.trim()) {
-        lines.push(`## Alto Clean${ev.model ? ` (${ev.model})` : ''}`, '', ev.text, '')
+        lines.push(`## Alto${ev.model ? ` (${ev.model})` : ''}`, '', ev.text, '')
       }
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })

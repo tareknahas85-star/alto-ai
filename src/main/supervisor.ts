@@ -100,7 +100,7 @@ export class HarnessSupervisor {
 
   buildDiagnostics(): string {
     const lines = [
-      'Alto Clean Harness Diagnostics',
+      'Alto Harness Diagnostics',
       `Time: ${new Date().toISOString()}`,
       `Version: ${app.getVersion()}`,
       `Platform: ${process.platform} ${process.arch}`,
@@ -194,7 +194,7 @@ export class HarnessSupervisor {
             ALTO_HARNESS_PORT: '0'
           },
           stdio: 'pipe',
-          serviceName: 'Alto Clean Harness'
+          serviceName: 'Alto Harness'
         })
         child.postMessage({ type: 'init', token: this.token, mcpKeyHex })
       } catch (err) {
@@ -356,7 +356,7 @@ export class HarnessSupervisor {
     const win = new BrowserWindow({
       width: 600,
       height: 480,
-      title: 'استرداد محرك Alto Clean',
+      title: 'استرداد محرك Alto',
       autoHideMenuBar: true,
       webPreferences: {
         preload: join(__dirname, '../preload/recovery.js'),

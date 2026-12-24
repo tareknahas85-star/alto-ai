@@ -63,6 +63,10 @@ function rankStrength(a: ModelCard, b: ModelCard, intent: 'orchestrator' | 'codi
   const examB = b.exam?.passed ? b.exam.score : -1
   if (examA !== examB) return examB - examA
 
+  // Unscored models: a light one never outranks a stronger class just for a newer number.
+  const weight = modelWeight(b.modelId) - modelWeight(a.modelId)
+  if (weight !== 0) return weight
+
   const relA = a.releasedAt ? Date.parse(a.releasedAt) : 0
   const relB = b.releasedAt ? Date.parse(b.releasedAt) : 0
   if (relA !== relB) return relB - relA

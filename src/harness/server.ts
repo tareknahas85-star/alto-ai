@@ -1550,7 +1550,7 @@ export class HarnessServer {
             {
               role: 'system',
               content:
-                'You author concise, actionable SKILL.md files for an AI coding agent called Alto Clean. Respond ONLY with a valid JSON object (no markdown fences) containing: {"slug":"kebab-case-ascii-slug","name":"short title","description":"one sentence trigger description","body":"markdown instructions with clear numbered Workflow steps"}. Write name/description/body in the same language as the user idea.'
+                'You author concise, actionable SKILL.md files for an AI coding agent called Alto. Respond ONLY with a valid JSON object (no markdown fences) containing: {"slug":"kebab-case-ascii-slug","name":"short title","description":"one sentence trigger description","body":"markdown instructions with clear numbered Workflow steps"}. Write name/description/body in the same language as the user idea.'
             },
             { role: 'user', content: idea }
           ],

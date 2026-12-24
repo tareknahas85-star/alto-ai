@@ -182,7 +182,7 @@ const STARTER_SKILLS: readonly BuiltinSkillDef[] = [
 ## Workflow
 1. Use \`desktop_list_windows\` and \`desktop_snapshot\` (read-only) first to locate the exact control name or AutomationId.
 2. Request \`app_open\` only for allowlisted apps (notepad, calc, explorer, edge, chrome, code, paint).
-3. Never target Alto Clean, PowerShell, cmd, password managers, Registry Editor, or Windows Security windows.
+3. Never target Alto, PowerShell, cmd, password managers, Registry Editor, or Windows Security windows.
 4. Never type into password, OTP, PIN, or card fields. Stay well under the 25-action step cap.`
   },
   {

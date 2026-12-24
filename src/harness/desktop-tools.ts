@@ -30,6 +30,7 @@ export function isDesktopIntent(text: string): boolean {
 export const BLOCKED_WINDOW_PATTERNS: readonly RegExp[] = [
   /alto[\s_-]*clean/i,
   /alto[\s_-]*ai/i,
+  /^alto$/i,
   /powershell/i,
   /\bpwsh\b/i,
   /\bcmd\.exe\b|command prompt/i,
@@ -42,7 +43,7 @@ export const BLOCKED_WINDOW_PATTERNS: readonly RegExp[] = [
 ]
 
 export const BLOCKED_WINDOW_PS_REGEX =
-  'alto[\\s_-]*clean|alto[\\s_-]*ai|powershell|pwsh|\\bcmd\\.exe\\b|command prompt|windows terminal|1password|bitwarden|keepass|lastpass|dashlane|registry editor|regedit|task manager|windows security|defender|user account control'
+  'alto[\\s_-]*clean|alto[\\s_-]*ai|^alto$|powershell|pwsh|\\bcmd\\.exe\\b|command prompt|windows terminal|1password|bitwarden|keepass|lastpass|dashlane|registry editor|regedit|task manager|windows security|defender|user account control'
 
 export const SENSITIVE_FIELD_PS_REGEX =
   'password|passcode|pin\\b|otp\\b|cvv\\b|cvc\\b|card\\s*number|credit\\s*card|secret|token'
