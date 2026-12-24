@@ -146,6 +146,15 @@ export class QuotaLedger {
     return removed
   }
 
+  /** Forgets everything recorded against one account, e.g. after its API key was replaced. */
+  clearAccount(accountId: string): void {
+    let removed = false
+    for (const [k, rec] of this.records.entries()) {
+      if (rec.accountId === accountId && this.records.delete(k)) removed = true
+    }
+    if (removed) this.persist()
+  }
+
   pruneExpired(now?: number): number {
     const t = now ?? this.now()
     let pruned = 0

@@ -1239,7 +1239,13 @@ export class HarnessServer {
 
       if (method === 'POST' && pathname === '/v1/config/providers') {
         const body = await readJsonBody(req)
+        const previousKeys = new Map(this.profiles.map((p) => [p.id, p.apiKey]))
         this.profiles = Array.isArray(body.profiles) ? (body.profiles as ConfiguredProviderProfile[]) : []
+        // Limits belong to the key that hit them, not to the card it was typed into.
+        for (const p of this.profiles) {
+          const before = previousKeys.get(p.id)
+          if (before && before !== p.apiKey) this.quotaLedger.clearAccount(p.id)
+        }
         this.activeProfileId = typeof body.activeId === 'string' ? body.activeId : undefined
         this.router.clearAllCooldowns()
         this.poolCache.clear()
@@ -1271,6 +1277,10 @@ export class HarnessServer {
           apiKey: raw.apiKey && raw.apiKey.trim() ? raw.apiKey.trim() : saved?.apiKey ?? ''
         }
         const result = await testProviderProfile(merged)
+        if (result.ok && saved && merged.apiKey === saved.apiKey) {
+          this.quotaLedger.clear(`${merged.id}:${merged.model}`)
+          this.quotaLedger.clear(merged.id)
+        }
         sendJson(req, res, 200, result)
         return
       }
