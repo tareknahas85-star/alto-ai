@@ -587,3 +587,31 @@ export interface PublishResult {
   visibility: 'private' | 'public'
   secretFindings: Array<{ file: string; line: number; label: string }>
 }
+
+export interface UpdateCheckResult {
+  ok: boolean
+  currentVersion: string
+  latestVersion?: string
+  updateAvailable: boolean
+  noReleasesYet?: boolean
+  releaseName?: string
+  releaseUrl?: string
+  releaseNotes?: string
+  publishedAt?: string
+  assetName?: string
+  assetUrl?: string
+  assetSize?: number
+  repoUrl: string
+  error?: string
+}
+
+export interface UpdateInstallStatus {
+  phase: 'idle' | 'downloading' | 'verifying' | 'launching' | 'launched' | 'error'
+  version?: string
+  assetName?: string
+  downloadedBytes: number
+  totalBytes: number
+  percent: number
+  installerPath?: string
+  error?: string
+}

@@ -47,6 +47,7 @@ import { SessionStore } from './session-store'
 import { parseGeneratedSkillDraft, registerSkillTools, SkillStore } from './skills'
 import { ToolRegistry } from './tools'
 import { APP_VERSION } from './version'
+import { checkForGitHubUpdate, DEFAULT_UPDATE_REPO, UpdateInstallerManager } from './updater'
 import { transcribeWithGoogleOrFallback } from './voice'
 
 /** API models that can call Alto's own document and media tools, Gemini first. */
@@ -184,6 +185,7 @@ export class HarnessServer {
   readonly modelRegistry: ModelRegistry
   readonly quotaLedger: QuotaLedger
   readonly notebook: NotebookManager
+  readonly updater = new UpdateInstallerManager()
   readonly jobs = new BackgroundJobManager()
   readonly loop: AgentLoop
   readonly token: string
@@ -1939,6 +1941,39 @@ export class HarnessServer {
           dryRun: body.dryRun === true
         })
         sendJson(req, res, out.blocked ? 409 : out.ok ? 200 : 400, out)
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/updates/check') {
+        const result = await checkForGitHubUpdate({
+          repo: DEFAULT_UPDATE_REPO,
+          currentVersion: APP_VERSION
+        })
+        sendJson(req, res, 200, result)
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/updates/status') {
+        sendJson(req, res, 200, { status: this.updater.getStatus() })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/updates/install') {
+        const body = await readJsonBody(req)
+        const assetUrl = typeof body.assetUrl === 'string' ? body.assetUrl.trim() : ''
+        const assetName = typeof body.assetName === 'string' ? body.assetName.trim() : 'Alto-setup.exe'
+        const version = typeof body.version === 'string' ? body.version.trim() : undefined
+        if (!assetUrl) {
+          sendJson(req, res, 400, { ok: false, error: 'assetUrl is required' })
+          return
+        }
+        const started = this.updater.startDownloadAndInstall({
+          assetUrl,
+          assetName,
+          version,
+          repo: DEFAULT_UPDATE_REPO
+        })
+        sendJson(req, res, started.ok ? 202 : 400, started)
         return
       }
 

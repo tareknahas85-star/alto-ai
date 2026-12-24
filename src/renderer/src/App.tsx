@@ -1,5 +1,6 @@
 import { Download, FolderPlus, ListChecks, Plug, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { AboutModal } from './components/AboutModal'
 import { ChatView, type LiveToolCard } from './components/ChatView'
 import { DesignOptionsCard } from './components/DesignOptionsCard'
 import { McpModal } from './components/McpModal'
@@ -31,7 +32,8 @@ import type {
   SessionEvent,
   SessionMeta,
   SkillSummary,
-  ThemeMode
+  ThemeMode,
+  UpdateCheckResult
 } from './types'
 
 const MODE_STORAGE_KEY = 'alto-clean:routing-mode'
@@ -207,6 +209,9 @@ export function App(): ReactElement {
   const [orchAsk, setOrchAsk] = useState<Extract<OrchestratorStateResponse['pick'], { kind: 'ask_owner' }> | null>(null)
   const [pendingPrompt, setPendingPrompt] = useState<{ text: string; attachments?: AttachmentInput[] } | null>(null)
   const [freeApprovedSessions, setFreeApprovedSessions] = useState<Record<string, boolean>>({})
+  const [aboutOpen, setAboutOpen] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
+  const didCheckUpdatesRef = useRef(false)
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId
@@ -443,6 +448,18 @@ export function App(): ReactElement {
     if (!health.ok) return
     void syncPendingApprovals()
   }, [health.ok, activeSessionId, syncPendingApprovals])
+
+  useEffect(() => {
+    if (!health.ok || didCheckUpdatesRef.current) return
+    didCheckUpdatesRef.current = true
+    const timer = setTimeout(() => {
+      void harnessClient
+        .checkForUpdates()
+        .then((res) => setUpdateInfo(res))
+        .catch(() => {})
+    }, 3000)
+    return () => clearTimeout(timer)
+  }, [health.ok])
 
   useEffect(() => {
     return harnessClient.onReconnect(() => {
@@ -1147,6 +1164,7 @@ export function App(): ReactElement {
         version={health.version ?? ''}
         skillsCount={enabledSkillsCount}
         mcpCount={enabledMcpServers.length}
+        updateAvailableVersion={updateInfo?.updateAvailable ? updateInfo.latestVersion ?? null : null}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onToggleLang={() => changeLang(lang === 'ar' ? 'en' : 'ar')}
         onSelectProject={(id) => void selectProject(id)}
@@ -1160,12 +1178,19 @@ export function App(): ReactElement {
         onOpenSkills={() => setSkillsOpen(true)}
         onOpenMcp={() => setMcpOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenAbout={() => setAboutOpen(true)}
       />
 
       <main className="main-area">
         <header className="topbar">
           <div className="topbar-title-wrap">
-            <div className="topbar-title" dir="auto">{activeSession?.title ?? ui.defaultSessionTitle}</div>
+            <div className="topbar-title-row">
+              <span
+                className={`dot ${health.ok ? 'dot-ok' : 'dot-warn'}`}
+                title={health.ok ? (health.pid ? `${ui.connected} · PID ${health.pid}` : ui.connected) : ui.disconnected}
+              />
+              <div className="topbar-title" dir="auto">{activeSession?.title ?? ui.defaultSessionTitle}</div>
+            </div>
             {displayWorkspace ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 <div className="topbar-sub" title={displayWorkspace}>
@@ -1199,13 +1224,6 @@ export function App(): ReactElement {
             )}
           </div>
           <div className="chips">
-            <span className="chip" title={health.pid ? `Harness PID ${health.pid}` : ui.disconnected}>
-              <span className={`dot ${health.ok ? 'dot-ok' : 'dot-warn'}`} />
-              <span>{health.ok ? ui.connected : ui.disconnected}</span>
-            </span>
-            <button className="btn btn-sm" onClick={() => void restartHarness()} title={ui.restartHarness}>
-              <RefreshCw size={12} />
-            </button>
             <button
               className={`btn btn-sm ${stepsOpen ? 'btn-primary' : ''}`}
               onClick={() => {
@@ -1275,6 +1293,9 @@ export function App(): ReactElement {
                 )}
               </div>
             )}
+            <button className="btn-icon" onClick={() => void restartHarness()} title={ui.restartHarness}>
+              <RefreshCw size={13} />
+            </button>
           </div>
         </header>
 
@@ -1464,6 +1485,16 @@ export function App(): ReactElement {
             </div>
           </div>
         </div>
+      )}
+
+      {aboutOpen && (
+        <AboutModal
+          version={health.version ?? ''}
+          lang={lang}
+          initialUpdate={updateInfo}
+          onUpdateChecked={(res) => setUpdateInfo(res)}
+          onClose={() => setAboutOpen(false)}
+        />
       )}
 
       {mcpOpen && (

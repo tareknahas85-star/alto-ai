@@ -1,5 +1,6 @@
-import { Brain, Folder, FolderPlus, Layers, MessageSquare, MessageSquarePlus, Moon, Plug, Search, Settings, Sparkles, Sun, Trash2 } from 'lucide-react'
+import { Brain, Folder, FolderPlus, Info, Layers, MessageSquare, MessageSquarePlus, Moon, Plug, Search, Settings, Sparkles, Sun, Trash2 } from 'lucide-react'
 import type { ReactElement } from 'react'
+import altoIcon from '../assets/icon.png'
 import { getUiStrings, type UiLang } from '../lib/i18n'
 import type { ProjectRecord, SessionMeta, ThemeMode } from '../types'
 
@@ -16,6 +17,7 @@ interface SidebarProps {
   version: string
   skillsCount: number
   mcpCount: number
+  updateAvailableVersion?: string | null
   onToggleTheme: () => void
   onToggleLang: () => void
   onSelectProject: (projectId: string | null) => void
@@ -29,6 +31,7 @@ interface SidebarProps {
   onOpenSkills: () => void
   onOpenMcp: () => void
   onOpenSettings: () => void
+  onOpenAbout: () => void
 }
 
 export function Sidebar({
@@ -44,6 +47,7 @@ export function Sidebar({
   version,
   skillsCount,
   mcpCount,
+  updateAvailableVersion,
   onToggleTheme,
   onToggleLang,
   onSelectProject,
@@ -56,16 +60,17 @@ export function Sidebar({
   onOpenMemory,
   onOpenSkills,
   onOpenMcp,
-  onOpenSettings
+  onOpenSettings,
+  onOpenAbout
 }: SidebarProps): ReactElement {
   const s = getUiStrings(lang)
   return (
     <aside className="sidebar">
       <div className="brand">
         <span className="brand-left">
-          <span className="brand-dot" />
+          <img src={altoIcon} alt="Alto" className="brand-logo" />
           <span>Alto</span>
-          <span className="brand-sub">v{version}</span>
+          <span className="brand-sub">{version ? `v${version}` : ''}</span>
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           <button
@@ -128,7 +133,7 @@ export function Sidebar({
               <span className="project-name">{p.name}</span>
               <button
                 type="button"
-                className="btn-icon"
+                className="btn-icon item-delete-btn"
                 style={{ padding: 2 }}
                 title={s.removeProject}
                 onClick={(e) => {
@@ -187,7 +192,7 @@ export function Sidebar({
                 <span className="session-running-dot" title={s.runningInBg} />
               )}
               <button
-                className="btn-icon"
+                className="btn-icon item-delete-btn"
                 title={s.deleteSessionTitle}
                 onClick={(e) => {
                   e.stopPropagation()
@@ -220,6 +225,22 @@ export function Sidebar({
             <span>{s.providers}</span>
           </button>
         </div>
+        <button
+          type="button"
+          className={`sidebar-about-btn ${updateAvailableVersion ? 'has-update' : ''}`}
+          onClick={onOpenAbout}
+          title={updateAvailableVersion ? `${s.aboutBtn} — ${s.updateAvailableBadge}` : s.aboutBtn}
+        >
+          <span className="sidebar-about-left">
+            <Info size={14} />
+            <span>{s.aboutBtn}</span>
+          </span>
+          {updateAvailableVersion ? (
+            <span className="sidebar-update-pill ltr">v{updateAvailableVersion}</span>
+          ) : (
+            <span className="sidebar-about-ver ltr">{version ? `v${version}` : ''}</span>
+          )}
+        </button>
       </div>
     </aside>
   )

@@ -1,5 +1,5 @@
 import { CheckCircle2, Clock, Lock, Palette, PlayCircle, ShieldAlert, UploadCloud, X, XCircle } from 'lucide-react'
-import { useState, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import { getUiStrings, type UiLang } from '../lib/i18n'
 import type { DesignOption, NotebookStep, ProjectNotebook, PublishPreview } from '../types'
@@ -29,6 +29,14 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
   const [pubError, setPubError] = useState('')
   const [pubPreview, setPubPreview] = useState<PublishPreview | null>(null)
   const [replaceOrigin, setReplaceOrigin] = useState(false)
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
 
   const toggleConfidential = async (next: boolean): Promise<void> => {
     if (!cwd) return
@@ -92,18 +100,8 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
   }
 
   return (
-    <aside
-      className="steps-panel"
-      style={{
-        width: 310,
-        maxWidth: '90vw',
-        borderInlineStart: '1px solid var(--border)',
-        background: 'var(--surface)',
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100%'
-      }}
-    >
+    <div className="steps-drawer-backdrop" onClick={onClose}>
+      <aside className="steps-panel" onClick={(e) => e.stopPropagation()}>
       <div
         style={{
           padding: '12px 14px',
@@ -320,6 +318,7 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
           {pubMsg && <div style={{ fontSize: 11, color: 'var(--teal)' }}>{pubMsg}</div>}
         </div>
       )}
-    </aside>
+      </aside>
+    </div>
   )
 }

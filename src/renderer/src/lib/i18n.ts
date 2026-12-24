@@ -269,6 +269,43 @@ export interface UiStrings {
   memoryEmpty: string
   memoryToolHint: string
 
+  // About & Updates
+  aboutBtn: string
+  updateAvailableBadge: string
+  aboutTitle: string
+  aboutVersion: string
+  aboutDeveloper: string
+  aboutGithubLabel: string
+  aboutEmailLabel: string
+  aboutUpdatesTitle: string
+  aboutCheckUpdates: string
+  aboutChecking: string
+  aboutUpToDate: string
+  aboutNoReleases: string
+  aboutUpdateFound: (ver: string) => string
+  aboutDownloadInstall: string
+  aboutDownloading: (pct: number) => string
+  aboutVerifying: string
+  aboutLaunching: string
+  aboutLaunched: string
+  aboutOpenReleases: string
+  aboutReleaseNotes: string
+  aboutCheckFailed: (err: string) => string
+
+  // Empty state quick-start cards
+  starter1Title: string
+  starter1Desc: string
+  starter1Prompt: string
+  starter2Title: string
+  starter2Desc: string
+  starter2Prompt: string
+  starter3Title: string
+  starter3Desc: string
+  starter3Prompt: string
+  starter4Title: string
+  starter4Desc: string
+  starter4Prompt: string
+
   // SkillsModal
   skillsTitle: string
   githubImportPlaceholder: string
@@ -755,7 +792,42 @@ const AR: UiStrings = {
   ownerAskResetHint: (ts) => `أقرب تجديد متوقّع: ${ts}`,
   ownerAskWaitBtn: 'استنى',
   ownerAskFreeBtn: 'كمّل على أقوى مجاني',
-  ownerAskStopBtn: 'وقّف'
+  ownerAskStopBtn: 'وقّف',
+
+  aboutBtn: 'حول Alto والتحديثات',
+  updateAvailableBadge: 'تحديث متوفر',
+  aboutTitle: 'حول Alto',
+  aboutVersion: 'الإصدار الحالي',
+  aboutDeveloper: 'المطوّر',
+  aboutGithubLabel: 'GitHub',
+  aboutEmailLabel: 'البريد الإلكتروني',
+  aboutUpdatesTitle: 'التحديثات',
+  aboutCheckUpdates: 'افحص التحديثات',
+  aboutChecking: 'عم يفحص GitHub...',
+  aboutUpToDate: 'أنت على أحدث إصدار ✓',
+  aboutNoReleases: 'ما في إصدارات منشورة بعد على GitHub.',
+  aboutUpdateFound: (ver) => `في إصدار جديد متوفر: v${ver}`,
+  aboutDownloadInstall: 'حمّل وحدّث الآن',
+  aboutDownloading: (pct) => `عم يحمّل التحديث... ${pct}%`,
+  aboutVerifying: 'عم يتحقق من ملف التثبيت...',
+  aboutLaunching: 'عم يشغّل المثبّت...',
+  aboutLaunched: 'اشتغل المثبّت — رح يتسكّر Alto هلأ ليكمل التحديث تلقائياً.',
+  aboutOpenReleases: 'صفحة الإصدارات على GitHub',
+  aboutReleaseNotes: 'شو الجديد بهالإصدار:',
+  aboutCheckFailed: (err) => `فشل فحص التحديثات: ${err}`,
+
+  starter1Title: 'بناء واجهة أو صفحة ويب',
+  starter1Desc: 'صمّم صفحة هبوط متجاوبة أو واجهة برنامج أنيقة',
+  starter1Prompt: 'ابنيلي صفحة هبوط احترافية ومتجاوبة باللغة العربية لمنتج تقني جديد مع تصميم عصري وبطاقات ميزات واضحة.',
+  starter2Title: 'مراجعة وإصلاح كود',
+  starter2Desc: 'حلّل ملفات المشروع واكتشف الأخطاء وصلّحها',
+  starter2Prompt: 'راجع بنية المشروع الحالي وطلّعلي أهم المشاكل البرمجية أو التحسينات المقترحة قبل ما نعدّل شي.',
+  starter3Title: 'إنشاء أو تحليل صورة',
+  starter3Desc: 'ولّد صورة جديدة أو ارفع صورة لتحليلها',
+  starter3Prompt: 'ولّدلي صورة احترافية عصرية لغلاف منتج تقني بخلفية داكنة ولمسات برتقالية هادية.',
+  starter4Title: 'تجهيز ملف PDF أو Office',
+  starter4Desc: 'اعمّل تقرير Word أو عرض PowerPoint أو جدول Excel',
+  starter4Prompt: 'جهّزلي ملف PDF منسّق بالعربي فيه ملخص خطة عمل قصيرة لمشروع برمجي من 4 مراحل.'
 }
 
 const EN: UiStrings = {
@@ -1117,7 +1189,42 @@ const EN: UiStrings = {
   ownerAskResetHint: (ts) => `Earliest expected reset: ${ts}`,
   ownerAskWaitBtn: 'Wait',
   ownerAskFreeBtn: 'Continue on strongest free',
-  ownerAskStopBtn: 'Stop'
+  ownerAskStopBtn: 'Stop',
+
+  aboutBtn: 'About & Updates',
+  updateAvailableBadge: 'Update available',
+  aboutTitle: 'About Alto',
+  aboutVersion: 'Current version',
+  aboutDeveloper: 'Developer',
+  aboutGithubLabel: 'GitHub',
+  aboutEmailLabel: 'Email',
+  aboutUpdatesTitle: 'Updates',
+  aboutCheckUpdates: 'Check for Updates',
+  aboutChecking: 'Checking GitHub...',
+  aboutUpToDate: "You're up to date ✓",
+  aboutNoReleases: 'No GitHub releases published yet.',
+  aboutUpdateFound: (ver) => `New version available: v${ver}`,
+  aboutDownloadInstall: 'Download & Update Now',
+  aboutDownloading: (pct) => `Downloading update... ${pct}%`,
+  aboutVerifying: 'Verifying installer...',
+  aboutLaunching: 'Launching installer...',
+  aboutLaunched: 'Installer launched — closing Alto to finish updating.',
+  aboutOpenReleases: 'GitHub Releases',
+  aboutReleaseNotes: "What's new:",
+  aboutCheckFailed: (err) => `Update check failed: ${err}`,
+
+  starter1Title: 'Build a web UI',
+  starter1Desc: 'Create a responsive landing page or app interface',
+  starter1Prompt: 'Build a modern, responsive landing page for a new software product with clean feature cards and dark/light polish.',
+  starter2Title: 'Review & fix code',
+  starter2Desc: 'Inspect project files, spot bugs, and fix them',
+  starter2Prompt: 'Review the current project structure and list the top bugs or improvements we should tackle first.',
+  starter3Title: 'Create or analyze an image',
+  starter3Desc: 'Generate a new visual or drop an image to inspect',
+  starter3Prompt: 'Generate a crisp, modern dark-mode hero cover image for a developer tool with subtle orange accents.',
+  starter4Title: 'Create a PDF or Office doc',
+  starter4Desc: 'Generate Word, Excel, PowerPoint, or PDF files',
+  starter4Prompt: 'Create a clean formatted PDF document summarizing a 4-phase software launch plan.'
 }
 
 export function getUiStrings(lang: UiLang): UiStrings {

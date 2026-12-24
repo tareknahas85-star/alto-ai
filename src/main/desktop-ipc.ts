@@ -42,7 +42,7 @@ export function registerDesktopIpc(supervisor: HarnessSupervisor, getMainWin: ()
     if (typeof rawUrl !== 'string') return false
     try {
       const u = new URL(rawUrl.trim())
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false
+      if (u.protocol !== 'https:' && u.protocol !== 'http:' && u.protocol !== 'mailto:') return false
       await shell.openExternal(u.toString())
       return true
     } catch {

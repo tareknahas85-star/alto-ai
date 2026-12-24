@@ -850,6 +850,49 @@ class HarnessClient {
     )
     return data
   }
+
+  async checkForUpdates(): Promise<import('../types').UpdateCheckResult> {
+    const { data } = await this.req<import('../types').UpdateCheckResult>('/v1/updates/check')
+    return data
+  }
+
+  async getUpdateStatus(): Promise<import('../types').UpdateInstallStatus> {
+    const { data } = await this.req<{ status?: import('../types').UpdateInstallStatus }>('/v1/updates/status')
+    return (
+      data.status ?? {
+        phase: 'idle',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0
+      }
+    )
+  }
+
+  async startUpdateInstall(input: {
+    assetUrl: string
+    assetName: string
+    version?: string
+  }): Promise<{ ok: boolean; status: import('../types').UpdateInstallStatus; error?: string }> {
+    const { status: httpStatus, data } = await this.req<{
+      ok?: boolean
+      status?: import('../types').UpdateInstallStatus
+      error?: string
+    }>('/v1/updates/install', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+    return {
+      ok: httpStatus >= 200 && httpStatus < 300 && data.ok === true,
+      status: data.status ?? {
+        phase: 'error',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        error: data.error
+      },
+      error: data.error
+    }
+  }
 }
 
 export const harnessClient = new HarnessClient()

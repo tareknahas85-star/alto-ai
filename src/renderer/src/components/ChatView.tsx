@@ -1,6 +1,7 @@
 import type React from 'react'
-import { Check, ChevronDown, ChevronLeft, Copy, ExternalLink, FileDiff, FileText, FolderOpen, GitBranch, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Undo2, Wrench, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, Code2, Copy, ExternalLink, FileDiff, FileText, FolderOpen, GitBranch, Image as ImageIcon, Layout, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Undo2, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
+import altoIcon from '../assets/icon.png'
 import { harnessClient } from '../lib/harness-client'
 import { getUiStrings, type UiLang, type UiStrings } from '../lib/i18n'
 import type {
@@ -456,6 +457,7 @@ export function ChatView({
   const recChunksRef = useRef<Blob[]>([])
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => buildTimeline(events, ui), [events, ui])
 
@@ -834,7 +836,8 @@ export function ChatView({
       <div className="chat-scroll">
         <div className="chat-inner">
           {!hasProvider && timeline.length === 0 ? (
-            <div className="empty-state">
+            <div className="empty-state empty-card">
+              <img src={altoIcon} alt="Alto" className="empty-logo" />
               <h2>{ui.emptyNoProviderTitle}</h2>
               <p>{ui.emptyNoProviderSub}</p>
               <button className="btn btn-primary" onClick={onOpenSettings}>
@@ -843,8 +846,31 @@ export function ChatView({
             </div>
           ) : timeline.length === 0 && !running ? (
             <div className="empty-state">
+              <img src={altoIcon} alt="Alto" className="empty-logo" />
               <h2>{ui.emptyReadyTitle}</h2>
               <p>{ui.emptyReadySub}</p>
+              <div className="starter-grid">
+                {[
+                  { icon: <Layout size={15} />, title: ui.starter1Title, desc: ui.starter1Desc, prompt: ui.starter1Prompt },
+                  { icon: <Code2 size={15} />, title: ui.starter2Title, desc: ui.starter2Desc, prompt: ui.starter2Prompt },
+                  { icon: <ImageIcon size={15} />, title: ui.starter3Title, desc: ui.starter3Desc, prompt: ui.starter3Prompt },
+                  { icon: <FileText size={15} />, title: ui.starter4Title, desc: ui.starter4Desc, prompt: ui.starter4Prompt }
+                ].map((card, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className="starter-card"
+                    onClick={() => {
+                      setInput(card.prompt)
+                      textareaRef.current?.focus()
+                    }}
+                  >
+                    <span className="starter-card-icon">{card.icon}</span>
+                    <span className="starter-card-title">{card.title}</span>
+                    <span className="starter-card-desc">{card.desc}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             timeline.map((item) => {
@@ -1168,6 +1194,7 @@ export function ChatView({
             )}
 
             <textarea
+              ref={textareaRef}
               dir={input ? 'auto' : undefined}
               value={input}
               onChange={(e) => setInput(e.target.value)}

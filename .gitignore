@@ -5,4 +5,7 @@ release/
 *.log
 .env
 .env.*
+*.bak*
+*.key
+*.pem
 *.tsbuildinfo
