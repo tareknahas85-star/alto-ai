@@ -1,35 +1,102 @@
+<!-- TANA-LAB-BRAND-V2-START -->
+<p align="center">
+  <img src="https://raw.githubusercontent.com/tareknahas85-star/tareknahas85-star/main/assets/banners/alto-ai.png" alt="Alto — TaNa Lab" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/tareknahas85-star"><img src="https://img.shields.io/badge/TaNa_Lab-Open_Source-0B192C?style=for-the-badge&logo=github&logoColor=00B4D8" alt="TaNa Lab"></a>
+  <a href="https://github.com/tareknahas85-star/alto-ai/releases/latest"><img src="https://img.shields.io/badge/Download-Latest_Release-00B4D8?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release"></a>
+</p>
+<!-- TANA-LAB-BRAND-V2-END -->
+
+<div align="center">
+
 # Alto
 
-Desktop AI agent with an isolated Harness runtime, multi-provider orchestrator, scoped project memory, lazy skills (`SKILL.md`), built-in connectors (MCP), and one-click GitHub Releases auto-updates.
+**وكيل ذكاء اصطناعي على كمبيوترك: بيخطط، بينفّذ، وما بيعمل شي حساس بلا موافقتك.**
+*A desktop AI agent for Windows that plans, builds, and asks before it acts.*
 
-## Download
+[![License: MIT](https://img.shields.io/badge/license-MIT-D84A32.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/tareknahas85-star/alto-ai?color=D84A32)](https://github.com/tareknahas85-star/alto-ai/releases/latest)
 
-Download the latest Windows installer (`Alto-x.y.z-setup.exe`) from [GitHub Releases](https://github.com/tareknahas85-star/alto-ai/releases).
+</div>
 
-After installing, open **About & Updates** in the bottom of the sidebar anytime to check for and install newer versions directly inside Alto.
+---
 
-## Key Features
+## ⚡ التثبيت بسطر واحد · One-line install
 
-- **Isolated Harness Runtime:** Runs agent execution in a dedicated local process with strict IPC boundaries and safe recovery.
-- **Multi-Provider Orchestrator:** Supports personal CLI accounts (Claude, ChatGPT Codex, Gemini) plus API providers (OpenRouter, APInex, NVIDIA NIM, Gemini, DeepSeek, Ollama, custom OpenAI-compatible endpoints).
-- **Plan → Execute & Steps Drawer:** Tracks structured project steps, verification checks, and safe per-turn diffs with Undo.
-- **Scoped Memory:** Global and per-project memory isolated per workspace, with optional auto-learning.
-- **Lazy Skills & Connectors:** Progressive-disclosure `SKILL.md` library (with GitHub import) and on-demand MCP connectors.
-- **Multimodal & Office:** Vision, image generation, voice transcription, and PDF / DOCX / XLSX / PPTX tools.
-- **Bilingual UI (AR/EN):** Full RTL Levantine Arabic and LTR English interfaces with dark/light themes.
+افتح PowerShell والصق:
+*Open PowerShell and paste:*
 
-## Development
+```powershell
+irm https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/scripts/install.ps1 | iex
+```
+
+بينزّل آخر نسخة من [الإصدارات](https://github.com/tareknahas85-star/alto-ai/releases/latest)، بيتأكد من بصمة SHA-256، وبيثبّتها.
+*It downloads the latest release, checks its SHA-256, and installs it.*
+
+---
+
+## 🇸🇾 بالعربي
+
+**Alto** برنامج ويندوز بيشتغل معك على مشاريعك: بتطلب منو، وهو بيوزّع الشغل على النموزج المناسب من حساباتك ومفاتيحك.
+
+### شو بيعمل؟
+
+- **منسّق متعدد المزوّدين**: حسابات CLI الشخصية (Claude وChatGPT Codex وGemini) ومزوّدين API (OpenRouter وAPInex وNVIDIA NIM وGemini وDeepSeek وOllama، وأي رابط متوافق مع OpenAI).
+- **خطة ثم تنفيذ**: خطوات واضحة، وفحص للنتيجة، وعرض للتعديلات مع زر تراجع.
+- **موافقة قبل التنفيذ**: بطاقة صلاحيات قبل العمليات الحساسة.
+- **ذاكرة ومهارات**: ذاكرة عامة وذاكرة لكل مشروع، ومهارات `SKILL.md` بتستورد من GitHub.
+- **موصلات**: Google Workspace وGitHub وPlaywright عن طريق MCP.
+- **ملفات ووسائط**: PDF وWord وExcel وPowerPoint، وقراءة صور، وتوليد صور، وتحويل الصوت لنص.
+- **عربي وإنجليزي** مع وضع نهاري وليلي.
+- **تحديث من جوّا البرنامج**: من زر **About & Updates** بأسفل القائمة الجانبية.
+
+### التنزيل اليدوي
+
+نزّل `Alto-<النسخة>-setup.exe` من [صفحة الإصدارات](https://github.com/tareknahas85-star/alto-ai/releases/latest) وشغّلو. البرنامج مو موقّع رقمياً، فإذا طلع تحذير SmartScreen اضغط «More info» ثم «Run anyway».
+
+### الخصوصية
+
+مفاتيحك بتنحفظ مشفّرة على جهازك. طلباتك بتروح للمزوّدين اللي أنت بتفعّلهم.
+
+---
+
+## 🇬🇧 In English
+
+**Alto** is a Windows desktop agent that works inside your projects and routes each request to a suitable model from your own accounts and keys.
+
+### Features
+
+- **Multi-provider orchestrator**: personal CLI accounts (Claude, ChatGPT Codex, Gemini) and API providers (OpenRouter, APInex, NVIDIA NIM, Gemini, DeepSeek, Ollama, any OpenAI-compatible endpoint).
+- **Plan, then execute**: visible steps, result checks, and per-turn diffs with Undo.
+- **Approval first**: a permission card before sensitive actions.
+- **Memory and skills**: global and per-project memory, plus `SKILL.md` skills with GitHub import.
+- **Connectors**: Google Workspace, GitHub and Playwright over MCP.
+- **Files and media**: PDF, Word, Excel, PowerPoint, vision, image generation, voice transcription.
+- **Arabic and English** UI, light and dark themes.
+- **In-app updates** from **About & Updates** at the bottom of the sidebar.
+
+### Manual install
+
+Download `Alto-<version>-setup.exe` from [Releases](https://github.com/tareknahas85-star/alto-ai/releases/latest) and run it. The installer is not code-signed, so Windows SmartScreen may warn you.
+
+### Privacy
+
+API keys are stored encrypted on your machine. Your requests go to the providers you enable.
+
+---
+
+## Development · للمطورين
 
 ```bash
 npm install
-npm run dev        # Start in development mode
-npm run typecheck  # TypeScript check (node + web)
-npm test           # Run Harness & unit test suite
-npm run build:win  # Build Windows NSIS installer into release/
+npm run dev        # development mode
+npm run typecheck  # TypeScript check
+npm test           # unit tests
+npm run build:win  # Windows installer into release/
 ```
 
-## Author
+## License · الرخصة
 
-- **Tarek Nahas**
-- GitHub: https://github.com/tareknahas85-star
-- Email: tareknahas@live.com
+MIT © 2026 Tarek Nahas — see [LICENSE](LICENSE).
