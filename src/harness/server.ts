@@ -49,6 +49,14 @@ import { ToolRegistry } from './tools'
 import { APP_VERSION } from './version'
 import { transcribeWithGoogleOrFallback } from './voice'
 
+/** API models that can call Alto's own document and media tools, Gemini first. */
+function nativeToolCandidates(profiles: ConfiguredProviderProfile[]): ProviderCandidate[] {
+  return profiles
+    .filter((p) => p.enabled !== false && !p.preset.startsWith('cli_') && p.model.trim() && (p.preset === 'ollama' || p.preset === 'custom' || p.apiKey.trim()))
+    .sort((a, b) => Number(b.preset === 'gemini') - Number(a.preset === 'gemini'))
+    .map((p) => ({ providerId: p.id, providerLabel: p.label, model: p.model.trim(), adapter: createAdapterForProfile(p) }))
+}
+
 export const SAFE_OPEN_FILE_EXTS = new Set([
   '.html', '.htm', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg',
   '.mp3', '.wav', '.ogg', '.m4a', '.mp4', '.webm', '.mov',
@@ -574,6 +582,7 @@ export class HarnessServer {
             attachments.push({ name, mimeType: mimeType || (kind === 'image' ? 'image/png' : 'text/plain'), kind, data })
           }
         }
+        this.permissions.newMessage(sessionId)
         const userText = rawText.trim() ? rawText : attachments.length > 0 ? 'انظر إلى المرفقات.' : ''
         if (!userText.trim()) {
           sendJson(req, res, 400, { error: 'text or attachments is required' })
@@ -967,6 +976,9 @@ export class HarnessServer {
                       }
                     }
                   }
+                  if (stepCand?.providerId.startsWith('__cli_') && !isConfidential && needsNativeMediaTools(brief)) {
+                    stepCand = nativeToolCandidates(effectiveProfiles)[0] ?? stepCand
+                  }
                   if (!stepCand) {
                     return { ok: false, error: `No adapter available for ${card.key}` }
                   }
@@ -1089,19 +1101,8 @@ export class HarnessServer {
             (pickedOrchCard?.kind === 'use' && pickedOrchCard.card.accountId.startsWith('__cli_'))
           )
           if (topIsCli) {
-            const nativeProfiles = effectiveProfiles
-              .filter((p) => p.enabled !== false && !p.preset.startsWith('cli_') && (p.model.trim() || p.autoPool) && (p.preset === 'ollama' || p.preset === 'custom' || p.apiKey.trim()))
-              .sort((a, b) => (a.preset === 'gemini' ? -1 : 1) - (b.preset === 'gemini' ? -1 : 1))
-            if (nativeProfiles.length > 0) {
-              const nativeExecutors: ProviderCandidate[] = nativeProfiles
-                .filter((p) => p.model.trim())
-                .map((p) => ({
-                  providerId: p.id,
-                  providerLabel: p.label,
-                  model: p.model.trim(),
-                  adapter: createAdapterForProfile(p)
-                }))
-              if (nativeExecutors.length > 0) {
+            const nativeExecutors = nativeToolCandidates(effectiveProfiles)
+            if (nativeExecutors.length > 0) {
                 const orchModel = pickedOrchCard?.kind === 'use' ? pickedOrchCard.card.modelId : undefined
                 candidates = nativeExecutors
                 if (routingMeta) {
@@ -1115,7 +1116,6 @@ export class HarnessServer {
                     }
                   }
                 }
-              }
             }
           }
           if (imgGenTask) {

@@ -1,6 +1,6 @@
 {
   "name": "alto-clean",
-  "version": "2.2.7",
+  "version": "2.2.8",
   "description": "Clean minimal desktop AI agent with isolated Harness runtime",
   "main": "./out/main/index.js",
   "author": "Tarek Nahas <tareknahas@live.com>",
@@ -13,6 +13,7 @@
     "dev": "electron-vite dev",
     "start": "electron-vite preview",
     "build": "npm run typecheck && electron-vite build",
+    "test:app": "node scripts/e2e/run.mjs",
     "build:win": "npm run build && electron-builder --win"
   },
   "dependencies": {

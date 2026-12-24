@@ -121,7 +121,7 @@ export function ModelPicker({
     totalModels === 0
       ? s.noProviderShort
       : isOrchMode
-        ? `Orchestrator · ${orchestratorTarget ? shortId(orchestratorTarget.modelId) : s.autoShort}`
+        ? `${routingMode === 'plan_execute' ? s.planExecLabel : 'Orchestrator'} · ${orchestratorTarget ? shortId(orchestratorTarget.modelId) : s.autoShort}`
         : activeManual
           ? shortId(activeManual.modelId)
           : s.chooseModel

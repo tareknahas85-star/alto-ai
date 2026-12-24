@@ -1,5 +1,6 @@
 import { Check, Copy } from 'lucide-react'
 import { useMemo, useState, type ReactElement, type ReactNode } from 'react'
+import { listDirection } from '../lib/ui-rules'
 
 const KEYWORDS = new Set([
   'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'def', 'default', 'delete', 'do',
@@ -348,18 +349,18 @@ export function MarkdownView({ text }: { text: string }): ReactElement {
         }
         if (b.kind === 'ul') {
           return (
-            <ul key={key} className="md-list">
+            <ul key={key} className="md-list" dir={listDirection(b.items)}>
               {b.items.map((item, j) => (
-                <li key={j} dir="auto">{renderInline(item, `${key}-u${j}`)}</li>
+                <li key={j}>{renderInline(item, `${key}-u${j}`)}</li>
               ))}
             </ul>
           )
         }
         if (b.kind === 'ol') {
           return (
-            <ol key={key} className="md-list" start={b.start}>
+            <ol key={key} className="md-list" start={b.start} dir={listDirection(b.items)}>
               {b.items.map((item, j) => (
-                <li key={j} dir="auto">{renderInline(item, `${key}-o${j}`)}</li>
+                <li key={j}>{renderInline(item, `${key}-o${j}`)}</li>
               ))}
             </ol>
           )

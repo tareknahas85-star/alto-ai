@@ -21,7 +21,8 @@ export interface DesignOption {
 const SKIP_DESIGN_RE = /بلّش دغري|بلش دغري|بدون خيارات|بدون ديزاين|skip design|no options|go straight/i
 const UI_GOAL_RE = /موقع|صفحة|واجهة|تطبيق|متجر|محل|داشبورد|لاندينغ|\b(?:website|landing|page|ui|dashboard|store|shop|app)\b/i
 
-const NEW_BUILD_RE = /من الصفر|مشروع جديد|موقع جديد|تطبيق جديد|from scratch|\bnew (website|site|app|landing|project)\b/i
+const NEW_BUILD_RE =
+  /من الصفر|مشروع جديد|موقع جديد|تطبيق جديد|(?:ابني|ابنيلي|اعمل|اعملي|اعمللي|صمم|صمّم|صمملي|ساويلي|سويلي)[^\n]{0,20}(?:موقع|صفحة|متجر|تطبيق|داشبورد|لاندينغ)|from scratch|\bnew (?:website|site|app|landing|project)\b|\b(?:build|create|make|design)\s+(?:me\s+)?(?:a|an)\s[^\n]{0,30}\b(?:website|landing page|web ?app|dashboard|online store)\b/i
 
 function hasPages(cwd: string): boolean {
   try {

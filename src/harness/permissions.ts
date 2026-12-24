@@ -144,9 +144,19 @@ interface PendingEntry {
   cleanup: () => void
 }
 
+const MAX_REFUSALS_PER_TOOL = 2
+
 export class PermissionGate {
   private readonly sessionGrants = new Map<string, Set<string>>()
   private readonly pending = new Map<string, PendingEntry>()
+  private readonly refusals = new Map<string, number>()
+
+  /** A new message from the owner is a fresh chance to ask. */
+  newMessage(sessionId: string): void {
+    for (const key of this.refusals.keys()) {
+      if (key.startsWith(`${sessionId}\n`)) this.refusals.delete(key)
+    }
+  }
 
   hasSessionGrant(sessionId: string, toolName: string, parsedArgs: Record<string, unknown> = {}): boolean {
     const grants = this.sessionGrants.get(sessionId)
@@ -318,6 +328,9 @@ export class PermissionGate {
     })
     if (!req.needed) return 'allow'
     if (opts.signal?.aborted) return 'deny'
+    const refusalKey = `${opts.sessionId}\n${opts.toolName}`
+    const refused = this.refusals.get(refusalKey) ?? 0
+    if (refused >= MAX_REFUSALS_PER_TOOL) return 'deny'
 
     const approvalId = randomUUID()
     const key = grantKeyFor(opts.toolName, opts.parsedArgs)
@@ -358,6 +371,7 @@ export class PermissionGate {
       opts.onRequest({ type: 'approval/request', ...meta })
     })
 
+    if (decision === 'deny') this.refusals.set(refusalKey, refused + 1)
     if (decision === 'allow_session') {
       const grants = this.sessionGrants.get(opts.sessionId) ?? new Set<string>()
       grants.add(key)

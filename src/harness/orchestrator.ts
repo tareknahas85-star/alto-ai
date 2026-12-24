@@ -78,9 +78,20 @@ export function switchNotice(
   return `⚠️ الموديل اللي اخترتو (${chosen}) ما كان متاح، فاشتغل ${usedModel}.`
 }
 
-/** Creating media needs Alto's own tools; merely reading an attached image or file does not. */
+const NATIVE_TOOL_NAME_RE = /\b(?:doc_write|media_analyze|media_generate_\w+)\b/i
+const DOCUMENT_REQUEST_RE =
+  /(?:اعمل|اعملي|اعمللي|ولّد|ولد|أنشئ|انشئ|حضّر|حضر|جهّز|جهز|صدّر|صدر|حوّل|\b(?:make|create|generate|export|prepare)\b)[^\n]{0,60}(?:\bpdf\b|\bdocx?\b|\bxlsx?\b|\bpptx?\b|\bword\b|\bexcel\b|\bpowerpoint\b|وورد|إكسل|اكسل|باوربوينت|عرض تقديمي)/i
+// writing software that handles documents is ordinary coding work
+const CODE_TALK_RE = /كود|سكربت|دالة|برنامج|مكتبة|\b(?:code|script|function|library|python|javascript|typescript)\b/i
+const AV_ANALYSIS_RE =
+  /(?:فرّغ|فرغ|تفريغ|حلّل|حلل|لخّص|لخص|\btranscri\w+|\banaly[sz]e\b|\bsummari[sz]e\b)[^\n]{0,60}(?:\.(?:wav|mp3|m4a|ogg|flac|aac|mp4|mov|webm|mkv)\b|التسجيل|الفيديو|الملف الصوتي|\brecording\b|\bvideo\b|\baudio file\b)/i
+
+/** Creating media or documents, or hearing a file, needs Alto's own tools; reading an image or text does not. */
 export function needsNativeMediaTools(userText: string): boolean {
-  return isImageGenerationRequest(userText) || MEDIA_TOOL_EXTRA_RE.test(userText.trim())
+  const text = userText.trim()
+  if (isImageGenerationRequest(text) || MEDIA_TOOL_EXTRA_RE.test(text)) return true
+  if (NATIVE_TOOL_NAME_RE.test(text) || AV_ANALYSIS_RE.test(text)) return true
+  return DOCUMENT_REQUEST_RE.test(text) && !CODE_TALK_RE.test(text)
 }
 
 export function isVisionRequest(userText: string, hasAttachments: boolean = false): boolean {

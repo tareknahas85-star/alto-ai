@@ -12,6 +12,7 @@ import { StepsPanel } from './components/StepsPanel'
 import { waitForHealth } from './lib/boot'
 import { harnessClient } from './lib/harness-client'
 import { applyDocumentLang, getUiStrings, loadSavedLang, saveLang, type UiLang } from './lib/i18n'
+import { modeForNewChat } from './lib/ui-rules'
 import type {
   ApprovalDecision,
   AttachmentInput,
@@ -101,7 +102,7 @@ const EMPTY_RUN_STATE: SessionRunState = {
 function loadSavedMode(): RoutingMode {
   try {
     const raw = localStorage.getItem(MODE_STORAGE_KEY)
-    if (raw === 'auto' || raw === 'manual' || raw === 'plan_execute') return raw
+    if (raw === 'auto' || raw === 'manual' || raw === 'plan_execute') return modeForNewChat(raw)
   } catch {
     /* ignore */
   }
@@ -557,7 +558,7 @@ export function App(): ReactElement {
     const created = await harnessClient.createSession({ cwd: targetCwd })
     setSessions((prev) => [created, ...prev])
     setPrefForSession(created.id, {
-      routingMode: activeRoutingMode,
+      routingMode: modeForNewChat(activeRoutingMode),
       selectedModel: activeSelectedModel,
       orchestratorTarget: activeOrchTarget,
       effort: activeEffort

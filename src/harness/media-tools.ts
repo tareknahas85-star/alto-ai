@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { resolveSafePath } from './builtin-tools'
+import { toPng } from './image-png'
 import type { ModelRegistry } from './model-registry'
 import type { ConfiguredProviderProfile } from './providers'
 import type { ToolRegistry } from './tools'
@@ -264,6 +265,21 @@ function sniffImageExtension(buf: Buffer, mimeType?: string): string | null {
   if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return '.webp'
   if (buf.length >= 4 && buf.subarray(0, 3).toString('ascii') === 'GIF') return '.gif'
   return null
+}
+
+/** Writes the picture in the format that was asked for when possible, else under its real extension. */
+async function saveImage(outPath: string, data: Buffer, mimeType?: string): Promise<{ path: string; data: Buffer }> {
+  const actual = sniffImageExtension(data, mimeType)
+  if (path.extname(outPath).toLowerCase() === '.png' && actual && actual !== '.png') {
+    const png = await toPng(data)
+    if (png) {
+      writeAtomicBinary(outPath, png)
+      return { path: outPath, data: png }
+    }
+  }
+  const finalPath = alignOutputExt(outPath, actual)
+  writeAtomicBinary(finalPath, data)
+  return { path: finalPath, data }
 }
 
 function alignOutputExt(outPath: string, detectedExt: string | null): string {
@@ -669,9 +685,8 @@ export function registerMediaTools(
                 const mime = part.inlineData?.mimeType ?? part.inline_data?.mime_type
                 if (b64) {
                   const buf = Buffer.from(b64, 'base64')
-                  const finalPath = alignOutputExt(outPath, sniffImageExtension(buf, mime))
-                  writeAtomicBinary(finalPath, buf)
-                  return `Generated image saved: ${finalPath} (${(buf.length / 1024).toFixed(1)} KB, engine: ${imgModel})`
+                  const saved = await saveImage(outPath, buf, mime)
+                  return `Generated image saved: ${saved.path} (${(saved.data.length / 1024).toFixed(1)} KB, engine: ${imgModel})`
                 }
               }
             }
@@ -707,9 +722,8 @@ export function registerMediaTools(
               const b64 = json.predictions?.[0]?.bytesBase64Encoded
               if (b64) {
                 const buf = Buffer.from(b64, 'base64')
-                const finalPath = alignOutputExt(outPath, sniffImageExtension(buf, json.predictions?.[0]?.mimeType))
-                writeAtomicBinary(finalPath, buf)
-                return `Generated image saved: ${finalPath} (${(buf.length / 1024).toFixed(1)} KB, engine: ${pModel})`
+                const saved = await saveImage(outPath, buf, json.predictions?.[0]?.mimeType)
+                return `Generated image saved: ${saved.path} (${(saved.data.length / 1024).toFixed(1)} KB, engine: ${pModel})`
               }
             }
           } catch {
@@ -747,9 +761,8 @@ export function registerMediaTools(
             const b64 = json.data?.[0]?.b64_json
             if (b64) {
               const buf = Buffer.from(b64, 'base64')
-              const finalPath = alignOutputExt(outPath, sniffImageExtension(buf))
-              writeAtomicBinary(finalPath, buf)
-              return `Generated image saved: ${finalPath} (${(buf.length / 1024).toFixed(1)} KB, engine: openai)`
+              const saved = await saveImage(outPath, buf)
+              return `Generated image saved: ${saved.path} (${(saved.data.length / 1024).toFixed(1)} KB, engine: openai)`
             }
           }
         } catch {
