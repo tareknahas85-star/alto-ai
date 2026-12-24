@@ -34,7 +34,7 @@ import { enforceStepGrades, parseStrictJson, type OrchestratorBrain } from '../s
 import { pickCrossVendorReviewer, pickOrchestrator, pickStepExecutor } from '../src/harness/orchestrator-picker'
 import { normalizeUrlForAllowCheck, PermissionGate } from '../src/harness/permissions'
 import { previewPublish, publishProjectToGitHub, scanWorkspaceForSecrets } from '../src/harness/publish'
-import { classifyTask, isImageGenerationRequest, isMediaToolRequest, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, scoreModelForIntent, visionBonusForModel } from '../src/harness/orchestrator'
+import { classifyTask, isImageGenerationRequest, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, scoreModelForIntent, visionBonusForModel } from '../src/harness/orchestrator'
 import { createAdapterForProfile, ProviderRouter } from '../src/harness/providers'
 import { QuotaLedger } from '../src/harness/quota-ledger'
 import { HarnessServer, resolveOpenPathAction } from '../src/harness/server'
@@ -2313,7 +2313,6 @@ test('v2.2.1: live Claude /v1/models, active model identity, strict manual mode,
   assert.equal(isImageGenerationRequest('ولّد لي صورة لبوستر شركة'), true)
   assert.equal(isImageGenerationRequest('Generate a PNG logo using Nano Banana'), true)
   assert.equal(isImageGenerationRequest('اشرح لي كيف يشتغل async/await'), false)
-  assert.equal(isMediaToolRequest('ولّد لي صورة شعار', false), true)
 
   // 5. Live HarnessServer test: mode=auto + image generation prompt + CLI Opus + Gemini -> delegates to Gemini with directive!
   let capturedSystem = ''

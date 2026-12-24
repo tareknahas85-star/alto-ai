@@ -83,12 +83,6 @@ export function needsNativeMediaTools(userText: string): boolean {
   return isImageGenerationRequest(userText) || MEDIA_TOOL_EXTRA_RE.test(userText.trim())
 }
 
-export function isMediaToolRequest(userText: string, hasAttachments: boolean = false): boolean {
-  if (isImageGenerationRequest(userText)) return true
-  if (isVisionRequest(userText, hasAttachments)) return true
-  return MEDIA_TOOL_EXTRA_RE.test(userText.trim())
-}
-
 export function isVisionRequest(userText: string, hasAttachments: boolean = false): boolean {
   if (hasAttachments) return true
   return VISION_REF_RE.test(userText)

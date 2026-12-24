@@ -27,7 +27,6 @@ export function applyDocumentLang(lang: UiLang): void {
 
 export interface UiStrings {
   // General & Language
-  langName: string
   otherLangShort: string
   toggleLangTitle: string
   welcomeTitle: string
@@ -210,15 +209,12 @@ export interface UiStrings {
   // SettingsModal
   settingsTitle: string
   uiLanguage: string
-  personalAccountsTitle: string
   personalAccountsSub: string
   refreshStatus: string
   loginBtn: string
-  addBtn: string
   cliNotInstalled: string
   cliConnected: string
   cliNeedsLogin: string
-  cliGeminiNote: string
   cliAlreadyAdded: (label: string) => string
   cliAddedMsg: (label: string) => string
   deepseekNote: string
@@ -401,7 +397,6 @@ export interface UiStrings {
 }
 
 const AR: UiStrings = {
-  langName: 'العربية',
   otherLangShort: 'EN',
   toggleLangTitle: 'Switch to English (LTR)',
   welcomeTitle: 'اختار لغة الواجهة · Choose Interface Language',
@@ -579,15 +574,12 @@ const AR: UiStrings = {
 
   settingsTitle: 'إعدادات المزوّدين والموديلات',
   uiLanguage: 'لغة الواجهة (Language)',
-  personalAccountsTitle: 'سجّل دخول بحسابك الشخصي (Claude · ChatGPT · Gemini)',
   personalAccountsSub: 'بيستعمل الأدوات الرسمية المثبّتة على جهازك (بدون نسخ Cookies أو مفاتيح). سجّل دخولك مرة وحدة وبعدين ضيف المحرّك.',
   refreshStatus: 'حدّث الحالة',
   loginBtn: 'سجّل دخول',
-  addBtn: 'ضيف',
   cliNotInstalled: 'مو مثبّت',
   cliConnected: 'متصل',
   cliNeedsLogin: 'بدو دخول',
-  cliGeminiNote: 'للمشاريع المؤسسية بس — للحساب الشخصي استعمل مفتاح Gemini API المجاني تحت.',
   cliAlreadyAdded: (label) => `"${label}" موجود أصلاً بقائمتك وحدّدناه كأساسي.`,
   cliAddedMsg: (label) => `انضاف "${label}". اكبس «احفظ وزامن» ليتفعّل.`,
   deepseekNote: 'DeepSeek ما عنده أداة CLI أو OAuth رسمية لتسجيل الدخول بالمتصفح حالياً — بيشتغل عبر مفتاح API رسمي بس.',
@@ -767,7 +759,6 @@ const AR: UiStrings = {
 }
 
 const EN: UiStrings = {
-  langName: 'English',
   otherLangShort: 'ع',
   toggleLangTitle: 'التبديل إلى العربية الشامية (RTL)',
   welcomeTitle: 'Choose Interface Language · اختار لغة الواجهة',
@@ -945,15 +936,12 @@ const EN: UiStrings = {
 
   settingsTitle: 'Providers & Models Settings',
   uiLanguage: 'Interface Language',
-  personalAccountsTitle: 'Sign in with Personal Account (Claude · ChatGPT · Gemini)',
   personalAccountsSub: 'Uses official local CLI tools installed on your machine (no cookie/key scraping). Sign in once, then add the engine.',
   refreshStatus: 'Refresh',
   loginBtn: 'Sign in',
-  addBtn: 'Add',
   cliNotInstalled: 'Not installed',
   cliConnected: 'Connected',
   cliNeedsLogin: 'Needs login',
-  cliGeminiNote: 'For enterprise GCP projects only — for personal accounts use a free Gemini API key below.',
   cliAlreadyAdded: (label) => `"${label}" is already in your list and set as primary.`,
   cliAddedMsg: (label) => `Added "${label}". Click "Save & Sync" to enable it.`,
   deepseekNote: 'DeepSeek does not currently offer an official desktop OAuth CLI — connect via official API key only.',

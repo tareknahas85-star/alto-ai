@@ -185,10 +185,6 @@ const CHECK_TTL_MS = 60_000
 const binaryCache = new Map<string, { value: boolean; at: number }>()
 let ghStatusCache: { value: boolean; at: number } | null = null
 
-export function isConnectorId(id: string): id is ConnectorId {
-  return CONNECTOR_PRESETS.some((p) => p.id === id)
-}
-
 export function getConnectorPreset(id: string): ConnectorPreset | undefined {
   return CONNECTOR_PRESETS.find((p) => p.id === id)
 }

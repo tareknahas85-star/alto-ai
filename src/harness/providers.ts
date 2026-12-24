@@ -821,6 +821,72 @@ export class ProviderRouter {
     })
   }
 
+  private callCandidate(
+    candidate: ProviderCandidate,
+    req: Omit<LlmCompletionRequest, 'model'>,
+    policy: Partial<RetryPolicy> | undefined,
+    signal: AbortSignal | undefined,
+    emit: (ev: RouterEvent) => void
+  ): Promise<LlmCompletionResponse> {
+    return withRetry(
+      async () =>
+        candidate.adapter.complete(
+          { ...req, model: candidate.model, messages: withActiveModelIdentity(req.messages, candidate) },
+          signal
+        ),
+      {
+        policy,
+        provider: candidate.providerId,
+        signal,
+        random: this.random,
+        onRetry: ({ attempt, delayMs, error }) => {
+          emit({ type: 'provider/retry', providerId: candidate.providerId, model: candidate.model, attempt, delayMs, code: error.code })
+        }
+      }
+    )
+  }
+
+  /** Classifies and records a failed attempt; rethrows when no other candidate may be tried. */
+  private async recordAttemptError(
+    err: unknown,
+    providerId: string,
+    key: string,
+    signal: AbortSignal | undefined
+  ): Promise<HarnessError> {
+      let classified = classifyError(err, providerId)
+      if (classified.code === 'ABORTED') {
+        if (signal?.aborted) throw classified
+        classified = new HarnessError('TIMEOUT', classified.message || 'Provider request timed out', {
+          retryable: true,
+          provider: providerId,
+          cause: err
+        })
+      }
+      // Critical #10: never retry or fail over after a CLI timed out mid-mutation
+      if (classified.code === 'TIMEOUT' && classified.retryable === false) {
+        this.recordFailure(key, classified)
+        throw classified
+      }
+      // Distinguish user offline network from individual provider outage (ن7).
+      // ECONNREFUSED means a host/port actively refused the connection (e.g. closed local proxy / Ollama),
+      // never "user offline".
+      const isLocalRefusedErr =
+        /econnrefused|connection refused/i.test(classified.message) ||
+        (key.startsWith('__cli_') && /127\.0\.0\.1|localhost|proxy/i.test(classified.message))
+      if (classified.code === 'TRANSPORT' && !isLocalRefusedErr) {
+        const online = await checkNetworkOnline()
+        if (!online) {
+          throw new HarnessError('TRANSPORT', 'لا يوجد اتصال بالإنترنت حالياً — لم يتم تعطيل النماذج.', {
+            retryable: false,
+            provider: providerId,
+            cause: err
+          })
+        }
+      }
+    this.recordFailure(key, classified)
+    return classified
+  }
+
   async complete(
     candidates: ProviderCandidate[],
     req: Omit<LlmCompletionRequest, 'model'>,
@@ -887,56 +953,11 @@ export class ProviderRouter {
 
       const callStart = this.now()
       try {
-        const res = await withRetry(
-          async () =>
-            candidate.adapter.complete(
-              { ...req, model: candidate.model, messages: withActiveModelIdentity(req.messages, candidate) },
-              opts.signal
-            ),
-          {
-            policy: effectivePolicy,
-            provider: candidate.providerId,
-            signal: opts.signal,
-            random: this.random,
-            onRetry: ({ attempt, delayMs, error }) => {
-              emit({ type: 'provider/retry', providerId: candidate.providerId, model: candidate.model, attempt, delayMs, code: error.code })
-            }
-          }
-        )
+        const res = await this.callCandidate(candidate, req, effectivePolicy, opts.signal, emit)
         this.recordOk(key, Math.max(0, this.now() - callStart))
         return res
       } catch (err) {
-        let classified = classifyError(err, candidate.providerId)
-        if (classified.code === 'ABORTED') {
-          if (opts.signal?.aborted) throw classified
-          classified = new HarnessError('TIMEOUT', classified.message || 'Provider request timed out', {
-            retryable: true,
-            provider: candidate.providerId,
-            cause: err
-          })
-        }
-        // Critical #10: never retry or fail over after a CLI timed out mid-mutation
-        if (classified.code === 'TIMEOUT' && classified.retryable === false) {
-          this.recordFailure(key, classified)
-          throw classified
-        }
-        // Distinguish user offline network from individual provider outage (ن7).
-        // ECONNREFUSED means a host/port actively refused the connection (e.g. closed local proxy / Ollama),
-        // never "user offline".
-        const isLocalRefusedErr =
-          /econnrefused|connection refused/i.test(classified.message) ||
-          (key.startsWith('__cli_') && /127\.0\.0\.1|localhost|proxy/i.test(classified.message))
-        if (classified.code === 'TRANSPORT' && !isLocalRefusedErr) {
-          const online = await checkNetworkOnline()
-          if (!online) {
-            throw new HarnessError('TRANSPORT', 'لا يوجد اتصال بالإنترنت حالياً — لم يتم تعطيل النماذج.', {
-              retryable: false,
-              provider: candidate.providerId,
-              cause: err
-            })
-          }
-        }
-        this.recordFailure(key, classified)
+        const classified = await this.recordAttemptError(err, candidate.providerId, key, opts.signal)
         lastError = classified
         reasons.push(`${key}: [${classified.code}] ${classified.message.slice(0, 180)}`)
 
@@ -979,56 +1000,11 @@ export class ProviderRouter {
       await sleepAbortable(waitMs, opts.signal)
       this.clearCooldown(key)
       try {
-        const res = await withRetry(
-          async () =>
-            candidate.adapter.complete(
-              { ...req, model: candidate.model, messages: withActiveModelIdentity(req.messages, candidate) },
-              opts.signal
-            ),
-          {
-            policy: this.retryPolicy,
-            provider: candidate.providerId,
-            signal: opts.signal,
-            random: this.random,
-            onRetry: ({ attempt, delayMs, error }) => {
-              emit({ type: 'provider/retry', providerId: candidate.providerId, model: candidate.model, attempt, delayMs, code: error.code })
-            }
-          }
-        )
+        const res = await this.callCandidate(candidate, req, this.retryPolicy, opts.signal, emit)
         this.recordOk(key)
         return res
       } catch (err) {
-        let classified = classifyError(err, candidate.providerId)
-        if (classified.code === 'ABORTED') {
-          if (opts.signal?.aborted) throw classified
-          classified = new HarnessError('TIMEOUT', classified.message || 'Provider request timed out', {
-            retryable: true,
-            provider: candidate.providerId,
-            cause: err
-          })
-        }
-        // Critical #10: never retry or fail over after a CLI timed out mid-mutation
-        if (classified.code === 'TIMEOUT' && classified.retryable === false) {
-          this.recordFailure(key, classified)
-          throw classified
-        }
-        // Distinguish user offline network from individual provider outage (ن7).
-        // ECONNREFUSED means a host/port actively refused the connection (e.g. closed local proxy / Ollama),
-        // never "user offline".
-        const isLocalRefusedErr =
-          /econnrefused|connection refused/i.test(classified.message) ||
-          (key.startsWith('__cli_') && /127\.0\.0\.1|localhost|proxy/i.test(classified.message))
-        if (classified.code === 'TRANSPORT' && !isLocalRefusedErr) {
-          const online = await checkNetworkOnline()
-          if (!online) {
-            throw new HarnessError('TRANSPORT', 'لا يوجد اتصال بالإنترنت حالياً — لم يتم تعطيل النماذج.', {
-              retryable: false,
-              provider: candidate.providerId,
-              cause: err
-            })
-          }
-        }
-        this.recordFailure(key, classified)
+        const classified = await this.recordAttemptError(err, candidate.providerId, key, opts.signal)
         lastError = classified
         reasons.push(`${key} (after wait): [${classified.code}] ${classified.message.slice(0, 180)}`)
       }
@@ -1068,29 +1044,6 @@ export function createAdapterForProfile(p: ConfiguredProviderProfile): LlmProvid
       maxContextTokens: p.preset === 'ollama' ? 32_000 : 128_000
     }
   })
-}
-
-export function buildCandidatesFromProfiles(
-  profiles: ConfiguredProviderProfile[],
-  activeId?: string
-): ProviderCandidate[] {
-  const enabled = profiles.filter((p) => {
-    if (!p.enabled || !p.model.trim()) return false
-    const presetInfo = PROVIDER_PRESETS[p.preset]
-    if (presetInfo?.needsKey && !p.apiKey.trim()) return false
-    return true
-  })
-
-  const sorted = activeId
-    ? [...enabled.filter((p) => p.id === activeId), ...enabled.filter((p) => p.id !== activeId)]
-    : enabled
-
-  return sorted.map((p) => ({
-    providerId: p.id,
-    providerLabel: p.label,
-    model: p.model.trim(),
-    adapter: createAdapterForProfile(p)
-  }))
 }
 
 export async function testProviderProfile(

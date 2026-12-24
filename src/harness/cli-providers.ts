@@ -70,7 +70,7 @@ function findOnPath(cmd: string): string | null {
   }
 }
 
-export function resolveCliBinary(kind: CliEngineKind): string | null {
+function knownCliBinary(kind: CliEngineKind): string | undefined {
   const appData = process.env.APPDATA ?? ''
   const localAppData = process.env.LOCALAPPDATA ?? ''
   const candidates: string[] = []
@@ -86,10 +86,11 @@ export function resolveCliBinary(kind: CliEngineKind): string | null {
     }
   }
 
-  for (const c of candidates) {
-    if (c && fs.existsSync(c)) return c
-  }
-  return findOnPath(kind)
+  return candidates.find((c) => fs.existsSync(c))
+}
+
+export function resolveCliBinary(kind: CliEngineKind): string | null {
+  return knownCliBinary(kind) ?? findOnPath(kind)
 }
 
 export function readClaudeModelEntries(opts?: {
@@ -226,47 +227,7 @@ export function detectCliStatuses(forceRefresh: boolean = false): CliEngineStatu
   if (!forceRefresh && cliStatusCache && Date.now() - cliStatusCache.at < CLI_CACHE_TTL_MS) {
     return cliStatusCache.items
   }
-  const codexEntries = readCodexModelEntries()
-  const claudeEntries = readClaudeModelEntries()
-  const geminiEntries: CliModelEntry[] = [
-    { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite' },
-    { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
-    { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }
-  ]
-  const claudeDefault = claudeEntries.find((e) => /sonnet/i.test(e.id))?.id ?? claudeEntries[0]?.id ?? 'sonnet'
-  const specs: Array<{
-    kind: CliEngineKind
-    preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
-    label: string
-    defaultModel: string
-    models: string[]
-    modelEntries: CliModelEntry[]
-  }> = [
-    {
-      kind: 'claude',
-      preset: 'cli_claude',
-      label: 'Claude (حساب شخصي)',
-      defaultModel: claudeDefault,
-      models: claudeEntries.map((e) => e.id),
-      modelEntries: claudeEntries
-    },
-    {
-      kind: 'codex',
-      preset: 'cli_codex',
-      label: 'ChatGPT Codex (حساب شخصي)',
-      defaultModel: codexEntries[0]?.id ?? 'gpt-5.4',
-      models: codexEntries.map((e) => e.id),
-      modelEntries: codexEntries
-    },
-    {
-      kind: 'gemini',
-      preset: 'cli_gemini',
-      label: 'Gemini (حساب Google)',
-      defaultModel: geminiEntries[0].id,
-      models: geminiEntries.map((e) => e.id),
-      modelEntries: geminiEntries
-    }
-  ]
+  const specs = getCliSpecs()
 
   const items = specs.map((s) => {
     const binaryPath = resolveCliBinary(s.kind)
@@ -304,23 +265,7 @@ function findOnPathAsync(cmd: string): Promise<string | null> {
 }
 
 async function resolveCliBinaryAsync(kind: CliEngineKind): Promise<string | null> {
-  const appData = process.env.APPDATA ?? ''
-  const localAppData = process.env.LOCALAPPDATA ?? ''
-  const candidates: string[] = []
-  if (isWin) {
-    if (kind === 'claude') {
-      candidates.push(path.join(appData, 'npm', 'claude.cmd'))
-    } else if (kind === 'codex') {
-      candidates.push(path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'))
-      candidates.push(path.join(appData, 'npm', 'codex.cmd'))
-    } else if (kind === 'gemini') {
-      candidates.push(path.join(appData, 'npm', 'gemini.cmd'))
-    }
-  }
-  for (const c of candidates) {
-    if (c && fs.existsSync(c)) return c
-  }
-  return findOnPathAsync(kind)
+  return knownCliBinary(kind) ?? findOnPathAsync(kind)
 }
 
 function getCliSpecs(): Array<{

@@ -7,6 +7,8 @@ files:
   - out/**
   - package.json
   - resources/**
+  - "!node_modules/{lucide-react,react,react-dom,scheduler}/**"
+  - "!**/*.{map,d.ts,d.mts,d.cts}"
 win:
   executableName: alto
   target:
