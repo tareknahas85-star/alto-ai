@@ -1,3 +1,4 @@
+import { OPENAI_TRANSCRIBE_MODEL } from './capability-models'
 import { HarnessError } from './errors'
 import type { ConfiguredProviderProfile } from './providers'
 
@@ -7,6 +8,8 @@ export interface VoiceTranscribeInput {
   profiles: ConfiguredProviderProfile[]
   languageHint?: string
   allowEnvGeminiKey?: boolean
+  /** The model the owner chose for hearing audio: the only one tried. */
+  pinnedModel?: string
   fetchImpl?: typeof fetch
 }
 
@@ -77,7 +80,7 @@ export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput
         ? 'Transcribe this audio verbatim. Preserve exact technical terms. Return ONLY the transcript text with no commentary.'
         : 'حوّل هذا الصوت إلى نص دقيق كما نُطق تماماً (بالعربية أو الإنجليزية). احتفظ بالمصطلحات التقنية بالإنجليزية. أعد النص المفرّغ فقط بدون أي شرح أو مقدمات.'
 
-    for (const model of chain) {
+    for (const model of input.pinnedModel ? [input.pinnedModel] : chain) {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
       let res: Response
       try {
@@ -144,7 +147,7 @@ export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput
     const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('wav') ? 'wav' : mimeType.includes('mp4') ? 'm4a' : 'webm'
     const form = new FormData()
     form.append('file', new Blob([bytes], { type: mimeType }), `recording.${ext}`)
-    form.append('model', 'whisper-1')
+    form.append('model', OPENAI_TRANSCRIBE_MODEL)
     const res = await doFetch(`${base}/audio/transcriptions`, {
       method: 'POST',
       headers: { authorization: `Bearer ${openaiProfile.apiKey.trim()}` },
@@ -163,7 +166,7 @@ export async function transcribeWithGoogleOrFallback(input: VoiceTranscribeInput
     if (!text) {
       throw new HarnessError('EMPTY_RESPONSE', 'لم يتم التقاط كلام واضح في التسجيل الصوتي.', { retryable: false, status: 422 })
     }
-    return { ok: true, text, engine: 'openai-whisper', model: 'whisper-1' }
+    return { ok: true, text, engine: 'openai-whisper', model: OPENAI_TRANSCRIBE_MODEL }
   }
 
   if (geminiError) {

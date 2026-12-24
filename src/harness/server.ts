@@ -10,6 +10,7 @@ import { saveAttachments, withAttachmentText } from './attachments'
 import { resolveSafePath } from './builtin-tools'
 import { CheckpointManager } from './checkpoints'
 import { createVirtualCliProfiles, detectCliStatuses, detectCliStatusesAsync, killAllCliProcesses, launchCliLogin, type CliEngineKind } from './cli-providers'
+import { CapabilityDefaults, isCapability, listGeminiModels, pinnedProfile, sortByCapability, type CapabilityChoice, type CapabilitySource } from './capability-models'
 import type { LoopAttachment } from './compaction'
 import { configureConnector, listConnectorStatuses, removeConnector, type ConnectorConfigureInput } from './connectors'
 import { IDEA_PROMPT } from './design-ideas'
@@ -24,7 +25,7 @@ import { ModelRegistry, type ModelCard } from './model-registry'
 import { newestFirstWithinFamily } from './model-order'
 import { NotebookManager } from './notebook'
 import { registerOfficeTools } from './office-tools'
-import { BAD_MODEL_RE, isImageGenerationRequest, needsNativeMediaTools, switchNotice, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
+import { BAD_MODEL_RE, isImageGenerationRequest, needsNativeMediaTools, requestedCapability, switchNotice, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
 import { enforceStepGrades, LlmOrchestratorBrain } from './orchestrator-brain'
 import { chooseOrchestrator, pickOrchestrator, putFirst, rankPaidFallbacks } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
@@ -194,6 +195,7 @@ export class HarnessServer {
   private readonly startedAt = Date.now()
   private readonly candidatesResolver?: (body: Record<string, unknown>) => ProviderCandidate[]
   private readonly includeVirtualCli: boolean
+  private readonly capabilityDefaults: CapabilityDefaults
   private readonly lastIntentBySession = new Map<string, TaskIntentKind>()
   private readonly designOptionsCache = new Map<string, DesignOption[]>()
   private readonly planRuns = new Map<string, AbortController>()
@@ -213,6 +215,7 @@ export class HarnessServer {
     const dataDir = path.dirname(opts.sessionsRoot)
     this.quotaLedger = new QuotaLedger(path.join(dataDir, 'quota.json'))
     this.modelRegistry = new ModelRegistry(path.join(dataDir, 'models.json'))
+    this.capabilityDefaults = new CapabilityDefaults(path.join(dataDir, 'capabilities.json'))
     this.notebook = new NotebookManager()
     this.sessions = new SessionStore(opts.sessionsRoot)
     this.registry = opts.registry ?? new ToolRegistry()
@@ -229,7 +232,8 @@ export class HarnessServer {
     registerSkillTools(this.registry, this.skills)
     registerMediaTools(this.registry, (cwd) => this.getAllowedProfiles(cwd).profiles, {
       modelRegistry: this.modelRegistry,
-      isConfidential: (cwd) => this.getAllowedProfiles(cwd).confidential
+      isConfidential: (cwd) => this.getAllowedProfiles(cwd).confidential,
+      capabilityDefault: (capability) => this.capabilityDefaults.get(capability)
     })
     registerOfficeTools(this.registry)
     registerDesktopTools(this.registry)
@@ -363,6 +367,36 @@ export class HarnessServer {
       updatedAt: this.lastCatalogUpdatedAt,
       groups: filteredGroups
     }
+  }
+
+  /** Who runs a request that needs Alto's own tools: only the chosen model for documents, else API models in order. */
+  private nativeExecutors(text: string, profiles: ConfiguredProviderProfile[]): ProviderCandidate[] {
+    const capability = requestedCapability(text)
+    const choice = capability && this.capabilityDefaults.get(capability)
+    if (!choice) return nativeToolCandidates(profiles)
+    if (capability === 'documents') return nativeToolCandidates([pinnedProfile(profiles, capability, choice)])
+    // The tool itself uses the chosen model; let the same account pay for the chat around it.
+    return nativeToolCandidates(profiles).sort(
+      (a, b) => Number(b.providerId === choice.profileId) - Number(a.providerId === choice.profileId)
+    )
+  }
+
+  private hasDocumentChoice(text: string): boolean {
+    return requestedCapability(text) === 'documents' && this.capabilityDefaults.get('documents') !== undefined
+  }
+
+  private async capabilitySources(): Promise<CapabilitySource[]> {
+    const { groups } = await this.buildModelCatalog(false)
+    const profiles = this.getEffectiveProfiles().filter((p) => p.enabled)
+    return Promise.all(
+      profiles.map(async (profile) => ({
+        profile,
+        chatModels: groups.find((g) => g.providerId === profile.id)?.models ?? [],
+        // A key that cannot list its models still has its chat models sorted.
+        mediaModels:
+          profile.preset === 'gemini' && profile.apiKey.trim() ? await listGeminiModels(profile.apiKey.trim()).catch(() => []) : []
+      }))
+    )
   }
 
   private publicConfigStatus(): { count: number; enabledCount: number; activeId?: string; activeModel?: string; activeLabel?: string } {
@@ -978,8 +1012,11 @@ export class HarnessServer {
                       }
                     }
                   }
-                  if (stepCand?.providerId.startsWith('__cli_') && !isConfidential && needsNativeMediaTools(brief)) {
-                    stepCand = nativeToolCandidates(effectiveProfiles)[0] ?? stepCand
+                  if (
+                    this.hasDocumentChoice(brief) ||
+                    (stepCand?.providerId.startsWith('__cli_') && !isConfidential && needsNativeMediaTools(brief))
+                  ) {
+                    stepCand = this.nativeExecutors(brief, effectiveProfiles)[0] ?? stepCand
                   }
                   if (!stepCand) {
                     return { ok: false, error: `No adapter available for ${card.key}` }
@@ -1091,9 +1128,11 @@ export class HarnessServer {
         }
 
         let mediaSystemDirective = ''
+        let reroutedToNative = false
+        const documentChoice = this.hasDocumentChoice(userText)
         if (
           mode === 'auto' &&
-          !isConfidential &&
+          (!isConfidential || documentChoice) &&
           !this.candidatesResolver &&
           needsNativeMediaTools(userText)
         ) {
@@ -1102,9 +1141,10 @@ export class HarnessServer {
             candidates[0]?.adapter.capabilities.nativeTools === false ||
             (pickedOrchCard?.kind === 'use' && pickedOrchCard.card.accountId.startsWith('__cli_'))
           )
-          if (topIsCli) {
-            const nativeExecutors = nativeToolCandidates(effectiveProfiles)
+          if (topIsCli || documentChoice) {
+            const nativeExecutors = this.nativeExecutors(userText, effectiveProfiles)
             if (nativeExecutors.length > 0) {
+                reroutedToNative = true
                 const orchModel = pickedOrchCard?.kind === 'use' ? pickedOrchCard.card.modelId : undefined
                 candidates = nativeExecutors
                 if (routingMeta) {
@@ -1173,7 +1213,7 @@ export class HarnessServer {
           throw err
         }
         // A hand-picked model that could not be used (quota, outage) must not change silently.
-        const swapped = switchNotice(mode, preferredModelId, orchestratorModelId, result.model)
+        const swapped = switchNotice(mode, preferredModelId, reroutedToNative ? undefined : orchestratorModelId, result.model)
         if (swapped) notices.push(swapped)
         for (const text of notices) {
           this.sessions.append(sessionId, {
@@ -1317,6 +1357,27 @@ export class HarnessServer {
       if (method === 'POST' && pathname === '/v1/orchestrator/refresh') {
         const catalog = await this.buildModelCatalog(true)
         sendJson(req, res, 200, { ok: true, pools: this.poolCache.getStatus(), catalog })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/capabilities') {
+        const options = sortByCapability(await this.capabilitySources())
+        sendJson(req, res, 200, { options, choices: this.capabilityDefaults.all() })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/capabilities') {
+        const body = await readJsonBody(req)
+        const choice = body.choice as CapabilityChoice | null
+        const validChoice =
+          choice === null ||
+          (typeof choice?.profileId === 'string' && typeof choice.modelId === 'string' && Boolean(choice.profileId && choice.modelId))
+        if (!isCapability(body.capability) || !validChoice) {
+          sendJson(req, res, 400, { error: 'capability and choice {profileId, modelId} or null are required' })
+          return
+        }
+        this.capabilityDefaults.set(body.capability, choice)
+        sendJson(req, res, 200, { choices: this.capabilityDefaults.all() })
         return
       }
 
@@ -1675,12 +1736,14 @@ export class HarnessServer {
           })
           return
         }
+        const audioChoice = this.capabilityDefaults.get('audio')
         const result = await transcribeWithGoogleOrFallback({
           audioBase64,
           mimeType,
           languageHint,
-          profiles: allowedProfiles,
-          allowEnvGeminiKey: !confidential
+          profiles: audioChoice ? [pinnedProfile(allowedProfiles, 'audio', audioChoice)] : allowedProfiles,
+          allowEnvGeminiKey: !confidential && !audioChoice,
+          pinnedModel: audioChoice?.modelId
         })
         sendJson(req, res, 200, result)
         return

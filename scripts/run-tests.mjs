@@ -17,6 +17,7 @@ const entries = [
   { src: path.join(root, 'tests', 'fixes6.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes6-tests.cjs') },
   { src: path.join(root, 'tests', 'fixes7.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes7-tests.cjs') },
   { src: path.join(root, 'tests', 'fixes8.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes8-tests.cjs') },
+  { src: path.join(root, 'tests', 'fixes9.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes9-tests.cjs') },
   { src: path.join(root, 'tests', 'updater.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-updater-tests.cjs') }
 ]
 

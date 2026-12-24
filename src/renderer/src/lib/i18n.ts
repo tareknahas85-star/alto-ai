@@ -1,3 +1,4 @@
+import type { Capability } from '../types'
 export type UiLang = 'ar' | 'en'
 
 export const LANG_STORAGE_KEY = 'alto-clean:lang'
@@ -217,6 +218,17 @@ export interface UiStrings {
   cliNeedsLogin: string
   cliAlreadyAdded: (label: string) => string
   cliAddedMsg: (label: string) => string
+  providersTab: string
+  capTab: string
+  capIntro: string
+  capLoading: string
+  capAuto: string
+  capFree: string
+  capPaid: string
+  capEmpty: string
+  capMissing: (model: string) => string
+  capNames: Record<Capability, string>
+  capDescriptions: Record<Capability, string>
   googleVoiceTitle: string
   googleVoiceDesc: string
   googleFreeKeyBtn: string
@@ -617,6 +629,31 @@ const AR: UiStrings = {
   cliNeedsLogin: 'بدو دخول',
   cliAlreadyAdded: (label) => `"${label}" موجود أصلاً بقائمتك وحدّدناه كأساسي.`,
   cliAddedMsg: (label) => `انضاف "${label}". اكبس «احفظ وزامن» ليتفعّل.`,
+  providersTab: 'المزوّدين',
+  capTab: 'فرز النماذج',
+  capIntro: 'نماذجك مفروزة حسب شو بتعرف تعمل. «تلقائي» يعني Alto بيختار. وإذا اخترت نموذج، الشغلة بتروح إلو حصراً، وإذا فشل بيقلك السبب وما بيجرّب مفتاح تاني.',
+  capLoading: 'عم يفرز نماذجك...',
+  capAuto: 'تلقائي',
+  capFree: 'مجاني',
+  capPaid: 'مدفوع',
+  capEmpty: 'ما في بمفاتيحك نموذج بيقدر Alto يستعملو لهالشغلة.',
+  capMissing: (model) => `النموذج اللي اخترتو (${model}) مش متاح هلأ. اختار غيرو أو رجّعو تلقائي.`,
+  capNames: {
+    image: 'توليد الصور',
+    speech: 'تحويل النص لصوت',
+    video: 'توليد الفيديو',
+    audio: 'سماع الصوت',
+    vision: 'قراءة ملفات الصور والفيديو',
+    documents: 'المستندات (Word · PDF · Excel)'
+  },
+  capDescriptions: {
+    image: 'صور ولوغوهات وبوسترات.',
+    speech: 'قراءة نص بصوت.',
+    video: 'مقاطع فيديو من وصف.',
+    audio: 'تفريغ الملفات الصوتية والمايكروفون.',
+    vision: 'ملفات على جهازك. الصورة الملصوقة بالمحادثة بيقراها نموذج المحادثة نفسو. الفيديو بيقراه Gemini بس.',
+    documents: 'النموذج اللي بيكتب المستند وبيستعمل أدوات Alto.'
+  },
   googleVoiceTitle: 'صوت Google المجاني (بدل صوت ويندوز):',
   googleVoiceDesc: 'ضيف مزوّد Gemini بمفتاح مجاني من Google AI Studio ليشتغل المايكروفون 🎤 بدقة عالية للعربي والإنجليزي.',
   googleFreeKeyBtn: 'مفتاح مجاني',
@@ -1012,6 +1049,31 @@ const EN: UiStrings = {
   cliNeedsLogin: 'Needs login',
   cliAlreadyAdded: (label) => `"${label}" is already in your list and set as primary.`,
   cliAddedMsg: (label) => `Added "${label}". Click "Save & Sync" to enable it.`,
+  providersTab: 'Providers',
+  capTab: 'Models by ability',
+  capIntro: 'Your models, sorted by what they can do. "Auto" lets Alto choose. If you pick a model, that work goes only to it; if it fails you see why, and no other key is tried.',
+  capLoading: 'Sorting your models...',
+  capAuto: 'Auto',
+  capFree: 'free',
+  capPaid: 'paid',
+  capEmpty: 'None of your keys has a model Alto can use for this.',
+  capMissing: (model) => `The model you picked (${model}) is not available now. Pick another or go back to Auto.`,
+  capNames: {
+    image: 'Create images',
+    speech: 'Text to speech',
+    video: 'Create video',
+    audio: 'Hear audio',
+    vision: 'Read image and video files',
+    documents: 'Documents (Word · PDF · Excel)'
+  },
+  capDescriptions: {
+    image: 'Pictures, logos and posters.',
+    speech: 'Reads text aloud.',
+    video: 'Video clips from a description.',
+    audio: 'Transcribes audio files and the microphone.',
+    vision: 'Files on your computer. A picture pasted into a chat is read by the chat model itself. Only Gemini reads video.',
+    documents: 'The model that writes the document using Alto\'s tools.'
+  },
   googleVoiceTitle: 'Free Google Voice (replaces Windows Speech):',
   googleVoiceDesc: 'Add Gemini with a free Google AI Studio API key for accurate Arabic & English mic transcription.',
   googleFreeKeyBtn: 'Free Key',

@@ -1,3 +1,4 @@
+import type { Capability, CapabilityChoice, CapabilityState } from '../types'
 import type {
   ApprovalDecision,
   AttachmentInput,
@@ -666,6 +667,21 @@ class HarnessClient {
       method: 'DELETE'
     })
     return Array.isArray(data.projects) ? data.projects : []
+  }
+
+  async getCapabilities(): Promise<CapabilityState> {
+    const { status, data } = await this.req<CapabilityState & { error?: string }>('/v1/capabilities')
+    if (status !== 200) throw new Error(data.error ?? `HTTP ${status}`)
+    return data
+  }
+
+  async setCapability(capability: Capability, choice: CapabilityChoice | null): Promise<CapabilityState['choices']> {
+    const { status, data } = await this.req<{ choices: CapabilityState['choices']; error?: string }>('/v1/capabilities', {
+      method: 'POST',
+      body: JSON.stringify({ capability, choice })
+    })
+    if (status !== 200) throw new Error(data.error ?? `HTTP ${status}`)
+    return data.choices
   }
 
   async getModelCatalog(): Promise<ModelCatalogResponse> {

@@ -615,3 +615,21 @@ export interface UpdateInstallStatus {
   installerPath?: string
   error?: string
 }
+
+export const CAPABILITY_ORDER = ['image', 'speech', 'video', 'audio', 'vision', 'documents'] as const
+export type Capability = (typeof CAPABILITY_ORDER)[number]
+
+export interface CapabilityChoice {
+  profileId: string
+  modelId: string
+}
+
+export interface CapabilityOption extends CapabilityChoice {
+  profileLabel: string
+  cost: 'free' | 'account' | 'paid_key'
+}
+
+export interface CapabilityState {
+  options: Record<Capability, CapabilityOption[]>
+  choices: Partial<Record<Capability, CapabilityChoice>>
+}

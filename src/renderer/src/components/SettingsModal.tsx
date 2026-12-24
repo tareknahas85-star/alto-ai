@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, CheckCircle2, ExternalLink, ListFilter, LogIn, Mic,
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import { getUiStrings, type UiLang } from '../lib/i18n'
+import { CapabilitiesTab } from './CapabilitiesTab'
 import {
   PRESET_META,
   type CliEngineStatus,
@@ -75,6 +76,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({})
   const [fetchedModels, setFetchedModels] = useState<Record<string, FetchedModelState>>({})
   const [saving, setSaving] = useState(false)
+  const [tab, setTab] = useState<'providers' | 'capabilities'>('providers')
   const [saveMsg, setSaveMsg] = useState('')
   const [cliEngines, setCliEngines] = useState<CliEngineStatus[]>([])
   const [cliMsg, setCliMsg] = useState('')
@@ -332,6 +334,17 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
         </div>
 
         <div className="modal-body">
+          <div className="cap-tabs">
+            <button type="button" className={`tab-btn ${tab === 'providers' ? 'active' : ''}`} onClick={() => setTab('providers')}>
+              {s.providersTab}
+            </button>
+            <button type="button" className={`tab-btn ${tab === 'capabilities' ? 'active' : ''}`} onClick={() => setTab('capabilities')}>
+              {s.capTab}
+            </button>
+          </div>
+          {tab === 'capabilities' && <CapabilitiesTab lang={lang} />}
+          {tab === 'providers' && (
+            <>
           <div className="auto-learn-bar">
             <strong style={{ fontSize: 13 }}>{s.uiLanguage}</strong>
             <div style={{ display: 'inline-flex', gap: 6 }}>
@@ -736,6 +749,8 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
                 </div>
               )
             })
+          )}
+            </>
           )}
         </div>
 

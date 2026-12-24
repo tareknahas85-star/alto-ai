@@ -1,3 +1,4 @@
+import type { Capability } from './capability-models'
 import {
   createAdapterForProfile,
   listProviderModels,
@@ -88,10 +89,29 @@ const AV_ANALYSIS_RE =
 
 /** Creating media or documents, or hearing a file, needs Alto's own tools; reading an image or text does not. */
 export function needsNativeMediaTools(userText: string): boolean {
+  return requestedCapability(userText) !== undefined
+}
+
+const VIDEO_WORD_RE = /فيديو|مقطع|video|\.(?:mp4|mov|webm|mkv)\b/i
+
+/** Which of Alto's own capabilities the request asks for, if any. */
+export function requestedCapability(userText: string): Capability | undefined {
   const text = userText.trim()
-  if (isImageGenerationRequest(text) || MEDIA_TOOL_EXTRA_RE.test(text)) return true
-  if (NATIVE_TOOL_NAME_RE.test(text) || AV_ANALYSIS_RE.test(text)) return true
-  return DOCUMENT_REQUEST_RE.test(text) && !CODE_TALK_RE.test(text)
+  if (isImageGenerationRequest(text)) return 'image'
+  const generated = MEDIA_TOOL_EXTRA_RE.exec(text)
+  if (generated) return VIDEO_WORD_RE.test(generated[0]) ? 'video' : 'speech'
+  const analyzed = AV_ANALYSIS_RE.exec(text)
+  if (analyzed) return VIDEO_WORD_RE.test(analyzed[0]) ? 'vision' : 'audio'
+  const tool = NATIVE_TOOL_NAME_RE.exec(text)?.[0].toLowerCase()
+  if (tool) return TOOL_CAPABILITY[tool] ?? 'image'
+  return DOCUMENT_REQUEST_RE.test(text) && !CODE_TALK_RE.test(text) ? 'documents' : undefined
+}
+
+const TOOL_CAPABILITY: Record<string, Capability> = {
+  doc_write: 'documents',
+  media_analyze: 'vision',
+  media_generate_audio: 'speech',
+  media_generate_video: 'video'
 }
 
 export function isVisionRequest(userText: string, hasAttachments: boolean = false): boolean {

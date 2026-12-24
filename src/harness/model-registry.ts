@@ -49,7 +49,7 @@ function vendorOfPreset(preset: string, modelId: string): string {
   return preset
 }
 
-function resolveCostTier(profile: ConfiguredProviderProfile, modelIsFree: boolean): ModelCostTier {
+export function resolveCostTier(profile: ConfiguredProviderProfile, modelIsFree: boolean): ModelCostTier {
   if (profile.preset.startsWith('cli_')) return 'account'
   if (profile.preset === 'gemini') return profile.costTier ?? 'free'
   if (profile.preset === 'openai' || profile.preset === 'anthropic' || profile.preset === 'deepseek') {
@@ -60,7 +60,7 @@ function resolveCostTier(profile: ConfiguredProviderProfile, modelIsFree: boolea
   return profile.costTier ?? 'paid_key'
 }
 
-function inferModalities(modelId: string, preset: string): {
+export function inferModalities(modelId: string, preset: string): {
   input: ModelCard['input']
   output: ModelCard['output']
 } {
@@ -108,7 +108,7 @@ function inferParams(modelId: string): ModelCard['params'] {
 
 const KNOWN_TOOL_FAMILY_RE = /claude|opus|sonnet|fable|haiku|gemini|gpt-4|gpt-5|^o[134]|deepseek|qwen|kimi|glm/i
 
-function inferToolSupport(modelId: string, preset: string, explicit?: boolean): ModelCard['tools'] {
+export function inferToolSupport(modelId: string, preset: string, explicit?: boolean): ModelCard['tools'] {
   if (preset.startsWith('cli_')) return 'yes'
   if (explicit === false) return 'no'
   if (explicit === true) return 'yes'

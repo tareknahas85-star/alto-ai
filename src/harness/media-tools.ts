@@ -1,3 +1,4 @@
+import { OPENAI_IMAGE_MODEL, OPENAI_SPEECH_MODEL, pinnedProfile, type Capability, type CapabilityChoice } from './capability-models'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -389,12 +390,24 @@ export function registerMediaTools(
     fetchImpl?: typeof fetch
     modelRegistry?: ModelRegistry
     isConfidential?: (cwd?: string) => boolean
+    capabilityDefault?: (capability: Capability) => CapabilityChoice | undefined
   } = {}
 ): void {
-  const resolveAllowed = (cwd?: string): { profiles: ConfiguredProviderProfile[]; confidential: boolean } => {
+  /** With a model chosen by hand, its account is the only one a tool sees and `pinnedModel` the only model it tries. */
+  const resolveAllowed = (
+    cwd: string | undefined,
+    capability: Capability
+  ): { profiles: ConfiguredProviderProfile[]; confidential: boolean; pinnedModel?: string; envKeyAllowed: boolean } => {
     const confidential = Boolean(deps.isConfidential?.(cwd))
     const profiles = getProfiles(cwd)
-    return { profiles, confidential }
+    const choice = deps.capabilityDefault?.(capability)
+    if (!choice) return { profiles, confidential, envKeyAllowed: !confidential }
+    return {
+      profiles: [pinnedProfile(profiles, capability, choice)],
+      confidential,
+      pinnedModel: choice.modelId,
+      envKeyAllowed: false
+    }
   }
   const doFetch = deps.fetchImpl ?? fetch
 
@@ -435,11 +448,11 @@ export function registerMediaTools(
               ? 'حلّل محتوى هذا الفيديو (الصورة والصوت)، مع ذكر المشاهد الرئيسية وتفريغ أي كلام مسموع.'
               : 'صف وحلّل هذه الصورة بدقة واستخرج أي نص واضح فيها.'
 
-      const { profiles, confidential } = resolveAllowed(ctx.cwd)
+      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx.cwd, isAudio ? 'audio' : 'vision')
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_analyze.')
       }
-      const geminiKey = getGeminiKey(profiles, !confidential)
+      const geminiKey = getGeminiKey(profiles, envKeyAllowed)
       const errors: string[] = []
       const deadlineAt = Date.now() + 95_000
 
@@ -451,7 +464,7 @@ export function registerMediaTools(
       const effectiveImageMime = compressedImage?.mimeType ?? mimeType
 
       if (geminiKey) {
-        const modelChain = resolveGeminiMultimodalChain(profiles)
+        const modelChain = pinnedModel ? [pinnedModel] : resolveGeminiMultimodalChain(profiles)
         let uploadedName: string | undefined
         try {
           let mediaPart: Record<string, unknown>
@@ -535,14 +548,16 @@ export function registerMediaTools(
         }
       }
 
-      if (isAudio) {
+      // A chosen Gemini model was already tried above; only another provider is left to ask here.
+      if (isAudio && !(pinnedModel && geminiKey)) {
         try {
           const b64 = fs.readFileSync(target).toString('base64')
           const out = await transcribeWithGoogleOrFallback({
             audioBase64: b64,
             mimeType,
             profiles,
-            allowEnvGeminiKey: !confidential,
+            allowEnvGeminiKey: envKeyAllowed,
+            pinnedModel,
             fetchImpl: doFetch
           })
           return `[${out.engine} · ${out.model}]\n${out.text}`
@@ -594,6 +609,9 @@ export function registerMediaTools(
       if (errors.length > 0) {
         throw new Error(`media_analyze failed across available providers: ${errors.slice(0, 4).join(' | ')}`)
       }
+      if (isVideo && pinnedModel) {
+        throw new Error(`النموذج اللي اخترتو (${pinnedModel}) ما بيقرا فيديو. اختار نموذج Gemini من الإعدادات ← فرز النماذج.`)
+      }
       if (isVideo) {
         return 'لتحليل ملفات الفيديو (الصورة والصوت)، أضف مفتاح Gemini API المجاني من Google AI Studio داخل الإعدادات.'
       }
@@ -625,11 +643,11 @@ export function registerMediaTools(
           : path.join('generated-images', `img-${Date.now()}.png`)
       const outPath = resolveSafePath(relOut, ctx.cwd)
       const aspectRatio = typeof args.aspectRatio === 'string' ? args.aspectRatio.trim() : '1:1'
-      const { profiles, confidential } = resolveAllowed(ctx.cwd)
+      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx.cwd, 'image')
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_generate_image.')
       }
-      const geminiKey = getGeminiKey(profiles, !confidential)
+      const geminiKey = getGeminiKey(profiles, envKeyAllowed)
 
       // Why each engine said no; "check your key" hides quota and model errors.
       let lastError = ''
@@ -641,7 +659,10 @@ export function registerMediaTools(
       }
 
       if (geminiKey) {
-        const discovered = await discoverGeminiImageModels(geminiKey, doFetch, ctx.signal)
+        const pinnedPredicts = /imagen/i.test(pinnedModel ?? '')
+        const discovered = pinnedModel
+          ? { contentModels: [], predictModels: [] }
+          : await discoverGeminiImageModels(geminiKey, doFetch, ctx.signal)
         const registryImageModels = (deps.modelRegistry?.findMediaModels('image') ?? [])
           .filter((c) => c.provider === 'gemini')
           .map((c) => c.modelId.replace(/^models\//, ''))
@@ -655,7 +676,7 @@ export function registerMediaTools(
             'gemini-nano-banana-3'
           ])
         ]
-        for (const imgModel of imageModels) {
+        for (const imgModel of pinnedModel ? (pinnedPredicts ? [] : [pinnedModel]) : imageModels) {
           try {
             const flashRes = await doFetch(
               `https://generativelanguage.googleapis.com/v1beta/models/${imgModel}:generateContent`,
@@ -697,7 +718,7 @@ export function registerMediaTools(
 
         // Secondary Gemini: discovered Imagen models / Imagen 3
         const predictModels = [...new Set([...discovered.predictModels, 'imagen-3.0-generate-002'])]
-        for (const pModel of predictModels) {
+        for (const pModel of pinnedModel ? (pinnedPredicts ? [pinnedModel] : []) : predictModels) {
           try {
             const imgRes = await doFetch(
               `https://generativelanguage.googleapis.com/v1beta/models/${pModel}:predict`,
@@ -735,7 +756,7 @@ export function registerMediaTools(
       const openai = getOpenAiProfile(profiles)
       if (openai) {
         const base = (openai.baseURL.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '')
-        const imageModel = 'gpt-image-1'
+        const imageModel = pinnedModel ?? OPENAI_IMAGE_MODEL
         const reqBody: Record<string, unknown> = {
           model: imageModel,
           prompt,
@@ -797,11 +818,11 @@ export function registerMediaTools(
       const text = typeof args.text === 'string' ? args.text.trim() : ''
       if (!text) throw new Error('text is required')
       const voice = typeof args.voice === 'string' && args.voice.trim() ? args.voice.trim() : 'Kore'
-      const { profiles, confidential } = resolveAllowed(ctx.cwd)
+      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx.cwd, 'speech')
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_generate_audio.')
       }
-      const geminiKey = getGeminiKey(profiles, !confidential)
+      const geminiKey = getGeminiKey(profiles, envKeyAllowed)
       let cloudError: string | undefined
 
       if (geminiKey) {
@@ -817,7 +838,7 @@ export function registerMediaTools(
           'gemini-3.1-flash-tts-preview',
           'gemini-2.5-flash-preview-tts'
         ]
-        for (const ttsModel of ttsModels) {
+        for (const ttsModel of pinnedModel ? [pinnedModel] : ttsModels) {
           const res = await doFetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent`,
             {
@@ -888,7 +909,7 @@ export function registerMediaTools(
             authorization: `Bearer ${openai.apiKey.trim()}`
           },
           body: JSON.stringify({
-            model: 'gpt-4o-mini-tts',
+            model: pinnedModel ?? OPENAI_SPEECH_MODEL,
             input: text,
             voice: voice === 'Kore' ? 'alloy' : voice
           }),
@@ -949,17 +970,17 @@ export function registerMediaTools(
           : path.join('generated-videos', `video-${Date.now()}.mp4`)
       const outPath = resolveSafePath(relOut, ctx.cwd)
       const aspectRatio = typeof args.aspectRatio === 'string' && args.aspectRatio.trim() ? args.aspectRatio.trim() : '16:9'
-      const { profiles, confidential } = resolveAllowed(ctx.cwd)
+      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx.cwd, 'video')
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_generate_video.')
       }
-      const geminiKey = getGeminiKey(profiles, !confidential)
+      const geminiKey = getGeminiKey(profiles, envKeyAllowed)
 
       if (!geminiKey) {
         return 'لتوليد الفيديو (MP4)، أضف مفتاح Gemini API يدعم Google Veo داخل الإعدادات.'
       }
 
-      const veoModels = ['veo-3.0-generate-001', 'veo-2.0-generate-001']
+      const veoModels = pinnedModel ? [pinnedModel] : ['veo-3.0-generate-001', 'veo-2.0-generate-001']
       let startJson: { name?: string } | null = null
       let chosenVeo = veoModels[0]
       let lastVeoErr = ''
