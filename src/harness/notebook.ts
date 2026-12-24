@@ -8,7 +8,7 @@ export type NotebookStepStatus = 'todo' | 'running' | 'interrupted' | 'failed' |
 export type NotebookStepKind = 'code' | 'ui' | 'doc' | 'image' | 'audio' | 'video' | 'research' | 'text'
 
 export interface StepCheck {
-  type: 'command' | 'file_exists' | 'doc_valid' | 'media_valid' | 'web_valid' | 'review'
+  type: 'command' | 'file_exists' | 'syntax_valid' | 'doc_valid' | 'media_valid' | 'web_valid' | 'review'
   run?: string
   path?: string
   expect?: string

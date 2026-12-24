@@ -96,6 +96,23 @@ const DESTRUCTIVE_OR_SECURITY_RE =
 
 const CODE_VERIFIABLE_TYPES = new Set(['command', 'file_exists', 'doc_valid', 'media_valid', 'web_valid'])
 
+const TEST_FILE_RE = /\.(test|spec)\.(js|mjs|cjs)$/i
+/** Only plain names are ever put on a command line; the planner's paths are model output. */
+const PLAIN_PATH_RE = /^[\p{L}\p{N}_./ -]+$/u
+
+/** Checks that code can run itself, whatever the planner asked for. */
+function addCodeChecks(files: string[], checks: StepCheck[]): void {
+  for (const file of files) {
+    if (/\.(js|mjs|cjs|json)$/i.test(file) && !checks.some((c) => c.type === 'syntax_valid' && c.path === file)) {
+      checks.push({ type: 'syntax_valid', path: file })
+    }
+  }
+  const tests = files.filter((f) => TEST_FILE_RE.test(f) && PLAIN_PATH_RE.test(f) && !f.startsWith('-'))
+  if (tests.length > 0 && !checks.some((c) => c.type === 'command')) {
+    checks.push({ type: 'command', run: `node --test ${tests.map((f) => `"${f}"`).join(' ')}` })
+  }
+}
+
 /**
  * Code always has the final say on step grades — can ONLY upgrade, never downgrade!
  */
@@ -134,6 +151,8 @@ export function enforceStepGrades(draftSteps: PlanStepDraft[], notebook?: Projec
     const hasCodeCheck = checks.some((c) => CODE_VERIFIABLE_TYPES.has(c.type))
     if (!hasCodeCheck && grade < 4) grade = (grade + 1) as StepGrade
     if ((freeFailuresByKind.get(raw.kind) ?? 0) >= 2 && grade < 3) grade = 3
+    // Added after grading, so they never change who does the work.
+    addCodeChecks(files, checks)
 
     return {
       id,
@@ -233,7 +252,7 @@ export class LlmOrchestratorBrain implements OrchestratorBrain {
 
   plan(i: PlanInput): Promise<PlanDraft> {
     return this.ask(
-      'Return STRICT JSON ONLY: {"stage":"build","steps":[{"id":"s1","title":"...","kind":"code|ui|doc|image|audio|video|research|text","grade":1|2|3|4,"files":["..."],"skill":"optional","checks":[{"type":"command|file_exists|doc_valid|media_valid|web_valid|review","run":"...","path":"..."}]}]}. Every step MUST have at least one check.',
+      'Return STRICT JSON ONLY: {"stage":"build","steps":[{"id":"s1","title":"...","kind":"code|ui|doc|image|audio|video|research|text","grade":1|2|3|4,"files":["..."],"skill":"optional","checks":[{"type":"command|file_exists|doc_valid|media_valid|web_valid|review","run":"...","path":"..."}]}]}. Every step MUST have at least one check. A check that a file exists proves nothing: for every code step either include a test file in "files" or add a {"type":"command"} check that exercises the code and exits non-zero on failure.',
       `Goal: ${i.goal}\nFiles:\n${i.filesPreview.join('\n')}${i.designSummary ? `\nDesign:\n${i.designSummary}` : ''}${i.lessons?.length ? `\nLessons:\n${i.lessons.join('\n')}` : ''}`,
       isPlanDraft
     )

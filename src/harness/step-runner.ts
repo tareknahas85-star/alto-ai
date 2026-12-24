@@ -244,7 +244,11 @@ export class StepRunner {
           .join('\n')
       )
 
-      if (verified.passed) {
+      // A refused check must not cost the owner the work, or trigger a stronger-model retry.
+      const failures = verified.results.filter((r) => !r.passed)
+      const onlyRefused = failures.length > 0 && failures.every((r) => r.denied)
+
+      if (verified.passed || onlyRefused) {
         // Stage 9: Independent cross-vendor review (evidence only, never executor claims)
         if (verified.requiresReview && this.deps.brain) {
           const reviewCards = this.deps.getCards().filter((c) => nb.orchestrator.freeApproved || c.cost !== 'free')
@@ -296,7 +300,8 @@ export class StepRunner {
         }
 
         // Only code marks a step verified, and a file merely existing proves nothing about it.
-        const proven = verified.results.some((r) => !r.deferred && r.type !== 'file_exists')
+        const proven =
+          !onlyRefused && verified.results.some((r) => !r.deferred && r.type !== 'file_exists' && r.type !== 'syntax_valid')
         this.deps.notebookManager.recordAttempt(opts.cwd, step.id, {
           model: card.modelId,
           account: card.accountId,

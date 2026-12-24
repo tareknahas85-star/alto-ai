@@ -88,6 +88,17 @@ function strongest(cards: ModelCard[], intent: 'orchestrator' | 'coding' | 'gene
   return [...cards].sort((a, b) => rankStrength(a, b, intent))[0]
 }
 
+/** Every paid model, in the order to try them: provider order first, strongest first inside it. */
+export function rankPaidFallbacks(cards: ModelCard[], providerOrder: string[]): ModelCard[] {
+  const place = (c: ModelCard): number => {
+    const i = providerOrder.indexOf(c.provider)
+    return i >= 0 ? i : providerOrder.length
+  }
+  return cards
+    .filter((c) => c.cost !== 'free' && !MEDIA_MODEL_RE.test(c.modelId))
+    .sort((a, b) => place(a) - place(b) || rankStrength(a, b, 'orchestrator'))
+}
+
 export function pickOrchestrator(
   cards: ModelCard[],
   quota: QuotaLedger,
@@ -102,6 +113,7 @@ export function pickOrchestrator(
     if (isCardExpired(c, now)) return false
     if (!quota.isOpen(c, now)) return false
     if (settings.confidential && (!c.confidentialOk || c.cost === 'free')) return false
+    if (MEDIA_MODEL_RE.test(c.modelId)) return false
     return true
   })
 
@@ -149,6 +161,33 @@ export function chooseOrchestrator(
   return pickOrchestrator(cards, quota, settings, now)
 }
 
+/** 1 = light (haiku, flash-lite, mini), 2 = middle (sonnet, flash), 3 = strongest. */
+function modelWeight(modelId: string): 1 | 2 | 3 {
+  if (/haiku|flash-lite|[-_]mini\b|\bnano\b/i.test(modelId)) return 1
+  if (/sonnet|flash/i.test(modelId)) return 2
+  return 3
+}
+
+const MEDIA_MODEL_RE = /omni|image|tts|audio|lyria|veo|embedding/i
+
+/** The lightest paid model that still meets the grade, so easy work does not burn the big quota. */
+function lightestFor(grade: 1 | 2, paid: ModelCard[], intent: 'coding' | 'general'): ModelCard | undefined {
+  const order = (c: ModelCard): number => {
+    const i = DEFAULT_ORCHESTRATOR_SETTINGS.orchestratorOrder.indexOf(c.provider)
+    return i >= 0 ? i : 99
+  }
+  for (let weight = grade; weight <= 3; weight++) {
+    const bucket = paid.filter((c) => modelWeight(c.modelId) === weight && !MEDIA_MODEL_RE.test(c.modelId))
+    if (bucket.length === 0) continue
+    const first = Math.min(...bucket.map(order))
+    return strongest(
+      bucket.filter((c) => order(c) === first),
+      intent
+    )
+  }
+  return strongest(paid, intent)
+}
+
 export function pickStepExecutor(opts: {
   grade: StepGrade
   kind: string
@@ -189,7 +228,7 @@ export function pickStepExecutor(opts: {
     if (!opts.confidential && freeCards.length > 0) {
       return strongest(freeCards, intent)
     }
-    return strongest(paidCards, intent)
+    return lightestFor(effectiveGrade <= 1 ? 1 : 2, paidCards, intent === 'coding' ? 'coding' : 'general')
   }
 
   if (effectiveGrade === 3) {

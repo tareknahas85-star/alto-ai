@@ -1,6 +1,7 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { startApprovalHook } from './cli-approval'
+import { saveAttachments, withAttachmentText } from './attachments'
+import { startApprovalHook, type CliToolApprover } from './cli-approval'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -620,7 +621,8 @@ export function launchCliLogin(kind: CliEngineKind): { ok: boolean; message: str
   }
 }
 
-function buildCliPrompt(messages: LoopMessage[]): string {
+/** CLI engines take text on stdin only, so attachments are saved where the CLI can read them. */
+export function buildCliPrompt(messages: LoopMessage[], cwd: string): string {
   const parts: string[] = []
   const sys = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n')
   if (sys.trim()) {
@@ -629,11 +631,8 @@ function buildCliPrompt(messages: LoopMessage[]): string {
   const convo = messages.filter((m) => m.role !== 'system').slice(-16)
   for (const m of convo) {
     if (m.role === 'user') {
-      const attHint =
-        m.attachments && m.attachments.length > 0
-          ? `\n[Attachments included: ${m.attachments.map((a) => `${a.name} (${a.kind})`).join(', ')}. Note: binary images cannot be passed directly via CLI stdin; inspect workspace files if saved.]`
-          : ''
-      parts.push(`USER:\n${m.content}${attHint}`)
+      const attached = m.attachments ?? []
+      parts.push(`USER:\n${withAttachmentText(m.content, attached, saveAttachments(cwd, attached))}`)
     } else if (m.role === 'assistant') {
       if (m.content.trim()) parts.push(`ASSISTANT:\n${m.content}`)
     } else if (m.role === 'tool') {
@@ -714,6 +713,26 @@ export async function killAllCliProcesses(): Promise<void> {
   await Promise.all(running.map(([, stop]) => stop(reason)))
 }
 
+/** Codex and Gemini run read-only unless the owner allows this run to change the project. */
+export async function mayCliWrite(engine: CliEngineKind, folder: string, approve?: CliToolApprover): Promise<boolean> {
+  return approve ? (await approve('CliRun', { engine, folder })).allow : false
+}
+
+/** The failure Codex itself reported in its JSON stream; stderr only carries log noise. */
+export function codexError(stdout: string): string {
+  let message = ''
+  for (const line of stdout.split('\n')) {
+    try {
+      const j = JSON.parse(line) as { type?: string; message?: string; error?: { message?: string } }
+      if (j.type === 'turn.failed') message = j.error?.message || message
+      else if (j.type === 'error') message = j.message || message
+    } catch {
+      /* not a JSON line */
+    }
+  }
+  return message
+}
+
 export function buildCodexArgs(opts: { model: string; strict: boolean; cwd: string; outFile: string }): string[] {
   return [
     'exec',
@@ -722,6 +741,11 @@ export function buildCodexArgs(opts: { model: string; strict: boolean; cwd: stri
     // Same rule as for Claude: the user's own MCP servers and allow rules stay out of Alto.
     '--ignore-user-config',
     '--ignore-rules',
+    // hooks.json and connected apps are read even when config.toml is ignored.
+    '--disable',
+    'hooks',
+    '--disable',
+    'apps',
     '-s',
     opts.strict ? 'read-only' : 'workspace-write',
     '-C',
@@ -748,6 +772,14 @@ export function buildGeminiArgs(opts: { model: string; strict: boolean }): strin
     'json',
     ...(opts.model.trim() ? ['-m', opts.model.trim()] : [])
   ]
+}
+
+/**
+ * The user's own CLAUDE.md files (home folder and above) are instructions for their own
+ * sessions, not for Alto. Project rules still arrive through Alto's trust prompt.
+ */
+export function claudeEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...base, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }
 }
 
 export function buildClaudeArgs(opts: { model: string; effort?: string; strict: boolean; settingsPath?: string }): string[] {
@@ -939,7 +971,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
       fs.mkdirSync(fallbackSandbox, { recursive: true })
     }
     const isStrict = req.permissionMode === 'strict'
-    const prompt = buildCliPrompt(req.messages)
+    const prompt = buildCliPrompt(req.messages, cwd)
     const env: NodeJS.ProcessEnv = buildChildEnv()
 
     if (this.kind === 'claude') {
@@ -956,7 +988,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         args,
         input: prompt,
         cwd,
-        env,
+        env: claudeEnv(env),
         signal,
         didMutate: () => didMutate,
         isWaiting: () => (hook?.pending() ?? 0) > 0,
@@ -1032,9 +1064,14 @@ export class CliProviderAdapter implements LlmProviderAdapter {
       return { text, toolCalls: [], model: usedModel || req.model, provider: this.id }
     }
 
+    // Claude returned above: from here on it is Codex or Gemini.
+    const mayWrite = await mayCliWrite(this.kind, cwd, req.approveCliTool)
+    // Stop may have been pressed while the card was open.
+    if (signal?.aborted) throw new HarnessError('ABORTED', 'CLI run aborted by user', { retryable: false })
+
     if (this.kind === 'codex') {
       const outFile = path.join(os.tmpdir(), `alto-codex-${randomUUID()}.txt`)
-      const args = buildCodexArgs({ model: req.model, strict: isStrict, cwd, outFile })
+      const args = buildCodexArgs({ model: req.model, strict: !mayWrite, cwd, outFile })
       let lastMsg = ''
       let didMutate = false
       try {
@@ -1099,7 +1136,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         if (!text) {
           const stderrText = res.stderr.trim()
           if (res.code !== 0 || stderrText) {
-            const msg = stderrText || `Codex CLI failed (code ${res.code})`
+            const msg = codexError(res.stdout) || stderrText || `Codex CLI failed (code ${res.code})`
             throw makeCliFailureError('codex', this.id, msg)
           }
           throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Codex CLI', {
@@ -1115,7 +1152,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     }
 
     // gemini CLI
-    const args = buildGeminiArgs({ model: req.model, strict: isStrict })
+    const args = buildGeminiArgs({ model: req.model, strict: !mayWrite })
     const res = await runCliProcess({
       exe,
       args,

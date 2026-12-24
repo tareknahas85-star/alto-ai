@@ -24,9 +24,9 @@ import { ModelRegistry, type ModelCard } from './model-registry'
 import { newestFirstWithinFamily } from './model-order'
 import { NotebookManager } from './notebook'
 import { registerOfficeTools } from './office-tools'
-import { BAD_MODEL_RE, isImageGenerationRequest, isMediaToolRequest, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
+import { BAD_MODEL_RE, isImageGenerationRequest, needsNativeMediaTools, switchNotice, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
 import { enforceStepGrades, LlmOrchestratorBrain } from './orchestrator-brain'
-import { chooseOrchestrator, pickOrchestrator, putFirst } from './orchestrator-picker'
+import { chooseOrchestrator, pickOrchestrator, putFirst, rankPaidFallbacks } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ensureProjectAltoDir, hashFileContent, ProjectStore } from './projects'
 import { previewPublish, publishProjectToGitHub } from './publish'
@@ -616,7 +616,7 @@ export class HarnessServer {
           body.checkDesign === true &&
           effectiveCwd &&
           !fs.existsSync(path.join(path.resolve(effectiveCwd), '.alto', 'design', 'DESIGN.md')) &&
-          shouldOfferDesignOptions(userText, { mode: mode === 'plan_execute' ? 'project' : 'one_step' })
+          shouldOfferDesignOptions(userText, { mode: mode === 'plan_execute' ? 'project' : 'one_step', cwd: path.resolve(effectiveCwd) })
         ) {
           const designPick = this.candidatesResolver
             ? undefined
@@ -777,31 +777,22 @@ export class HarnessServer {
                     })()
                 if (isPaid) paidOnlyMap.set(ck, c)
               }
-              // Include other open paid/account orchestrator cards (e.g. Codex, paid Gemini, OpenAI)
-              const orderRank = (provider: string): number => {
-                const idx = ['claude', 'gemini', 'openai'].indexOf(provider)
-                return idx >= 0 ? idx : 99
-              }
-              const extraPaidCards = orchestratorScopedCards
-                .filter(
-                  (c) =>
-                    c.key !== orchKey &&
-                    !paidOnlyMap.has(c.key) &&
-                    c.cost !== 'free' &&
-                    this.quotaLedger.isOpen(c)
-                )
-                .sort((a, b) => orderRank(a.provider) - orderRank(b.provider))
-              for (const card of extraPaidCards) {
+              // Other open paid/account models, strongest first: a failed first choice must fall
+              // to the next best one, not to whatever the profile happens to list.
+              const ranked = new Map<string, ProviderCandidate>()
+              for (const card of rankPaidFallbacks(orchestratorScopedCards, ['claude', 'gemini', 'openai'])) {
+                if (card.key === orchKey || !this.quotaLedger.isOpen(card)) continue
                 const cp = effectiveProfiles.find((p) => p.id === card.accountId && p.enabled !== false)
                 if (!cp) continue
-                paidOnlyMap.set(card.key, {
+                ranked.set(card.key, {
                   providerId: cp.id,
                   providerLabel: cp.label,
                   model: card.modelId,
                   adapter: createAdapterForProfile(cp)
                 })
               }
-              const paidOnlyRest = [...paidOnlyMap.values()]
+              for (const [key, cand] of paidOnlyMap) if (!ranked.has(key)) ranked.set(key, cand)
+              const paidOnlyRest = [...ranked.values()]
               candidates = body.allowFreeOrchestrator === true
                 ? [orchCand, ...candidates.filter((c) => `${c.providerId}:${c.model}` !== orchKey)]
                 : [orchCand, ...paidOnlyRest]
@@ -862,6 +853,8 @@ export class HarnessServer {
 
         // Critical #5: Wire LlmOrchestratorBrain + StepRunner + permission-gated verifyStep into live plan_execute
         const projectNb = effectiveCwd ? this.notebook.load(effectiveCwd) : null
+        // Things the owner should know about how this request was handled.
+        const notices: string[] = []
         if (mode === 'plan_execute' && effectiveCwd) {
           const brainCandidates = plannerCandidates && plannerCandidates.length > 0 ? plannerCandidates : candidates
           const planRun = new AbortController()
@@ -895,8 +888,12 @@ export class HarnessServer {
                 filesPreview: listWorkspacePreview(effectiveCwd)
               })
               gradedSteps = enforceStepGrades(plannedDraft.steps, projectNb)
-            } catch {
-              // Fall back gracefully to standard single-loop runTurn (marked done_unverified)
+            } catch (err) {
+              // Fall back to a single turn, but say so: the owner asked for a plan.
+              if (!planRun.signal.aborted) {
+                const why = (err instanceof Error ? err.message : String(err)).slice(0, 180)
+                notices.push(`⚠️ ما زبط التخطيط، فنفّذت الطلب كدور واحد بلا خطوات ولا فحص. السبب: ${why}`)
+              }
             }
             if (planRun.signal.aborted) {
               planAborted()
@@ -1005,6 +1002,7 @@ export class HarnessServer {
                 },
                 verify: (step, cwd) =>
                   verifyStep(step, cwd, {
+                    signal: planRun.signal,
                     authorizeCommand: async (cmd) => {
                       if (permissionMode === 'auto') return true
                       const decision = await this.permissions.checkAndAwait({
@@ -1083,7 +1081,7 @@ export class HarnessServer {
           mode === 'auto' &&
           !isConfidential &&
           !this.candidatesResolver &&
-          isMediaToolRequest(userText, attachments.length > 0)
+          needsNativeMediaTools(userText)
         ) {
           const imgGenTask = isImageGenerationRequest(userText)
           const topIsCli = Boolean(
@@ -1171,6 +1169,18 @@ export class HarnessServer {
             }
           }
           throw err
+        }
+        // A hand-picked model that could not be used (quota, outage) must not change silently.
+        const swapped = switchNotice(mode, preferredModelId, orchestratorModelId, result.model)
+        if (swapped) notices.push(swapped)
+        for (const text of notices) {
+          this.sessions.append(sessionId, {
+            type: 'assistant/message',
+            turnId: result.turnId,
+            text,
+            model: result.model,
+            provider: result.provider
+          })
         }
         if (effectiveCwd && (projectNb || mode === 'plan_execute')) {
           try {

@@ -742,6 +742,20 @@ export class ProviderRouter {
       blockedUntil !== undefined &&
       (err.code === 'TRANSPORT' || (err.code === 'SERVER' && !err.retryable && key.startsWith('__cli_')))
 
+    // A model the vendor no longer serves would otherwise stay the "strongest" pick forever.
+    const retired = err.status === 404 && /no longer available|not[ _]found|does not exist|decommissioned|deprecated/i.test(err.message)
+    if (retired && this.quotaLedger) {
+      const colonIdx = key.indexOf(':')
+      this.quotaLedger.recordLimit({
+        key,
+        accountId: colonIdx > 0 ? key.slice(0, colonIdx) : key,
+        modelId: colonIdx > 0 ? key.slice(colonIdx + 1) : undefined,
+        kind: 'week',
+        source: 'provider',
+        reason: err.message
+      })
+    }
+
     if (
       this.quotaLedger &&
       (err.code === 'RATE_LIMIT' || err.code === 'BILLING' || err.code === 'AUTH' || shouldRecordTransportOrCliServer)

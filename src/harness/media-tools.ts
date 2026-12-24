@@ -615,6 +615,15 @@ export function registerMediaTools(
       }
       const geminiKey = getGeminiKey(profiles, !confidential)
 
+      // Why each engine said no; "check your key" hides quota and model errors.
+      let lastError = ''
+      const note = async (engine: string, res: Response): Promise<void> => {
+        const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null
+        const why = `${engine}: HTTP ${res.status} ${body?.error?.message ?? ''}`.trim().slice(0, 300)
+        // A missing model is expected while trying names; keep the more telling reason.
+        if (res.status !== 404 || !lastError) lastError = why
+      }
+
       if (geminiKey) {
         const discovered = await discoverGeminiImageModels(geminiKey, doFetch, ctx.signal)
         const registryImageModels = (deps.modelRegistry?.findMediaModels('image') ?? [])
@@ -647,6 +656,7 @@ export function registerMediaTools(
                   signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
               }
             )
+            if (!flashRes.ok) await note(imgModel, flashRes)
             if (flashRes.ok) {
               const json = (await flashRes.json()) as {
                 candidates?: Array<{
@@ -689,6 +699,7 @@ export function registerMediaTools(
                 signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
               }
             )
+            if (!imgRes.ok) await note(pModel, imgRes)
             if (imgRes.ok) {
               const json = (await imgRes.json()) as {
                 predictions?: Array<{ bytesBase64Encoded?: string; mimeType?: string }>
@@ -730,6 +741,7 @@ export function registerMediaTools(
             body: JSON.stringify(reqBody),
               signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
           })
+          if (!res.ok) await note(imageModel, res)
           if (res.ok) {
             const json = (await res.json()) as { data?: Array<{ b64_json?: string }> }
             const b64 = json.data?.[0]?.b64_json
@@ -746,7 +758,9 @@ export function registerMediaTools(
       }
 
       throw new Error(
-        'تعذّر توليد الصورة. تأكد من وجود مفتاح Gemini API (يدعم توليد الصور) أو OpenAI API فعّال في الإعدادات.'
+        lastError
+          ? `تعذّر توليد الصورة. السبب من المزوّد: ${lastError}`
+          : 'تعذّر توليد الصورة. تأكد من وجود مفتاح Gemini API (يدعم توليد الصور) أو OpenAI API فعّال في الإعدادات.'
       )
     }
   })

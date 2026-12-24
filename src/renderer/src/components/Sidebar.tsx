@@ -170,7 +170,7 @@ export function Sidebar({
               onClick={() => onSelect(sess.id)}
               title={sess.title}
             >
-              <span className="session-title">{sess.title}</span>
+              <span className="session-title" dir="auto">{sess.title}</span>
               {pendingApprovalSessionIds.includes(sess.id) && (
                 <span
                   title={s.waitingApprovalHint}

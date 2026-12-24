@@ -790,10 +790,12 @@ export function App(): ReactElement {
       }
     })
 
+    // Re-sending after a design or owner question replaces the bubble that was held on screen.
+    const resend = Boolean(opts?.skipDesignCheck || opts?.allowFreeOrchestrator)
     setEventsBySession((prev) => ({
       ...prev,
       [runSid]: [
-        ...(prev[runSid] ?? []),
+        ...(prev[runSid] ?? []).filter((e) => !(resend && e.type === 'user/message' && e.seq > 1_000_000_000)),
         {
           seq: Date.now(),
           ts: Date.now(),
@@ -1162,7 +1164,7 @@ export function App(): ReactElement {
       <main className="main-area">
         <header className="topbar">
           <div className="topbar-title-wrap">
-            <div className="topbar-title">{activeSession?.title ?? ui.defaultSessionTitle}</div>
+            <div className="topbar-title" dir="auto">{activeSession?.title ?? ui.defaultSessionTitle}</div>
             {displayWorkspace ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 <div className="topbar-sub" title={displayWorkspace}>
@@ -1275,75 +1277,78 @@ export function App(): ReactElement {
           </div>
         </header>
 
-        {orchAsk && (
-          <OwnerAskCard
-            resetsAt={orchAsk.resetsAt}
-            reason={orchAsk.reason}
-            hasFreeOption={Boolean(orchAsk.freeOption)}
-            lang={lang}
-            onWait={() => {
-              const p = pendingPrompt
-              if (p) setRestoredDraft({ seq: Date.now(), text: p.text, attachments: p.attachments })
-              setOrchAsk(null)
-              setPendingPrompt(null)
-            }}
-            onUseFree={() => {
-              const p = pendingPrompt
-              if (activeSessionId) {
-                setFreeApprovedSessions((prev) => ({ ...prev, [activeSessionId]: true }))
-              }
-              setOrchAsk(null)
-              setPendingPrompt(null)
-              if (p) {
-                void sendMessage(p.text, p.attachments, {
-                  allowFreeOrchestrator: true,
-                  skipDesignCheck: true
-                })
-              }
-            }}
-            onStop={() => {
-              const p = pendingPrompt
-              if (p) setRestoredDraft({ seq: Date.now(), text: p.text, attachments: p.attachments })
-              setOrchAsk(null)
-              setPendingPrompt(null)
-            }}
-          />
-        )}
-
-        {designOptions.length > 0 && displayWorkspace && (
-          <DesignOptionsCard
-            options={designOptions}
-            lang={lang}
-            onPick={(idx, dest) => {
-              const p = pendingPrompt
-              void harnessClient
-                .chooseDesignOption(displayWorkspace, idx, dest)
-                .then((res) => {
-                  setDesignOptions([])
-                  setPendingPrompt(null)
-                  setGlobalNote(ui.designChosenNote(res.chosen.name))
-                  return harnessClient.getProjectNotebook(displayWorkspace)
-                })
-                .then((nb) => {
-                  if (nb) setNotebook(nb)
-                  if (p) {
-                    void sendMessage(p.text, p.attachments, { skipDesignCheck: true })
-                  }
-                })
-                .catch(() => {})
-            }}
-            onSkip={() => {
-              const p = pendingPrompt
-              setDesignOptions([])
-              setPendingPrompt(null)
-              if (p) {
-                void sendMessage(p.text, p.attachments, { skipDesignCheck: true })
-              }
-            }}
-          />
-        )}
-
         <ChatView
+          question={
+            <>
+    {orchAsk && (
+            <OwnerAskCard
+              resetsAt={orchAsk.resetsAt}
+              reason={orchAsk.reason}
+              hasFreeOption={Boolean(orchAsk.freeOption)}
+              lang={lang}
+              onWait={() => {
+                const p = pendingPrompt
+                if (p) setRestoredDraft({ seq: Date.now(), text: p.text, attachments: p.attachments })
+                setOrchAsk(null)
+                setPendingPrompt(null)
+              }}
+              onUseFree={() => {
+                const p = pendingPrompt
+                if (activeSessionId) {
+                  setFreeApprovedSessions((prev) => ({ ...prev, [activeSessionId]: true }))
+                }
+                setOrchAsk(null)
+                setPendingPrompt(null)
+                if (p) {
+                  void sendMessage(p.text, p.attachments, {
+                    allowFreeOrchestrator: true,
+                    skipDesignCheck: true
+                  })
+                }
+              }}
+              onStop={() => {
+                const p = pendingPrompt
+                if (p) setRestoredDraft({ seq: Date.now(), text: p.text, attachments: p.attachments })
+                setOrchAsk(null)
+                setPendingPrompt(null)
+              }}
+            />
+          )}
+
+          {designOptions.length > 0 && displayWorkspace && (
+            <DesignOptionsCard
+              options={designOptions}
+              lang={lang}
+              onPick={(idx, dest) => {
+                const p = pendingPrompt
+                void harnessClient
+                  .chooseDesignOption(displayWorkspace, idx, dest)
+                  .then((res) => {
+                    setDesignOptions([])
+                    setPendingPrompt(null)
+                    setGlobalNote(ui.designChosenNote(res.chosen.name))
+                    return harnessClient.getProjectNotebook(displayWorkspace)
+                  })
+                  .then((nb) => {
+                    if (nb) setNotebook(nb)
+                    if (p) {
+                      void sendMessage(p.text, p.attachments, { skipDesignCheck: true })
+                    }
+                  })
+                  .catch(() => {})
+              }}
+              onSkip={() => {
+                const p = pendingPrompt
+                setDesignOptions([])
+                setPendingPrompt(null)
+                if (p) {
+                  void sendMessage(p.text, p.attachments, { skipDesignCheck: true })
+                }
+              }}
+            />
+          )}
+            </>
+          }
           sessionId={activeSessionId}
           cwd={displayWorkspace}
           events={activeEvents}

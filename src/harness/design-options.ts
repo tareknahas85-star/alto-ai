@@ -21,12 +21,24 @@ export interface DesignOption {
 const SKIP_DESIGN_RE = /بلّش دغري|بلش دغري|بدون خيارات|بدون ديزاين|skip design|no options|go straight/i
 const UI_GOAL_RE = /موقع|صفحة|واجهة|تطبيق|متجر|محل|داشبورد|لاندينغ|\b(?:website|landing|page|ui|dashboard|store|shop|app)\b/i
 
+const NEW_BUILD_RE = /من الصفر|مشروع جديد|موقع جديد|تطبيق جديد|from scratch|\bnew (website|site|app|landing|project)\b/i
+
+function hasPages(cwd: string): boolean {
+  try {
+    return fs.readdirSync(cwd).some((f) => /\.(html?|tsx|jsx|vue|svelte|php)$/i.test(f) || f === 'package.json' || f === 'src')
+  } catch {
+    return false
+  }
+}
+
 export function shouldOfferDesignOptions(
   userText: string,
-  triage: { mode: string; needsDesign?: boolean }
+  triage: { mode: string; needsDesign?: boolean; cwd?: string }
 ): boolean {
   if (SKIP_DESIGN_RE.test(userText)) return false
   if (triage.needsDesign === true) return true
+  // Outside plan mode: only a clear "build me a new one", in a folder with no pages yet.
+  if (triage.cwd && NEW_BUILD_RE.test(userText) && UI_GOAL_RE.test(userText) && !hasPages(triage.cwd)) return true
   if (triage.mode === 'project' && UI_GOAL_RE.test(userText)) return true
   return false
 }

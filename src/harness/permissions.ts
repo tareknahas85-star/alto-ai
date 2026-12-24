@@ -171,6 +171,16 @@ export class PermissionGate {
       return { needed: false, risk: 'medium', summary: '', details: '' }
     }
 
+    if (toolName === 'cli_run') {
+      const engine = String(parsedArgs.engine ?? '')
+      return {
+        needed: true,
+        risk: 'high',
+        summary: `السماح لـ ${engine} بتعديل المشروع خلال هالتشغيل`,
+        details: `${engine} ما بيقدر يسأل عن كل أمر لحاله: إذا سمحت، بيعدّل ملفات وبينفّذ أوامر جوّا ${String(parsedArgs.folder ?? '')} بلا ما يرجع يسألك. إذا رفضت، بيشتغل للقراءة بس.`
+      }
+    }
+
     if (toolName === 'memory_delete') {
       return {
         needed: true,

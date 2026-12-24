@@ -11,7 +11,9 @@ const entries = [
   { src: path.join(root, 'tests', 'batch3.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-batch3-tests.cjs') },
   { src: path.join(root, 'tests', 'fixes.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes-tests.cjs') },
   { src: path.join(root, 'tests', 'fixes2.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes2-tests.cjs') },
-  { src: path.join(root, 'tests', 'fixes3.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes3-tests.cjs') }
+  { src: path.join(root, 'tests', 'fixes3.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes3-tests.cjs') },
+  { src: path.join(root, 'tests', 'fixes4.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes4-tests.cjs') },
+  { src: path.join(root, 'tests', 'fixes5.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes5-tests.cjs') }
 ]
 
 // Pure-Node build: zero Electron stub so any accidental electron import fails immediately.

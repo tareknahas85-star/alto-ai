@@ -1,3 +1,4 @@
+import type React from 'react'
 import { Check, ChevronDown, ChevronLeft, Copy, ExternalLink, FileDiff, FileText, FolderOpen, GitBranch, Mic, MicOff, Paperclip, Play, Send, ShieldAlert, Square, Undo2, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
@@ -342,6 +343,8 @@ interface ChatViewProps {
   onOpenMemory: () => void
   onOpenSkills?: () => void
   onNewSession: () => void
+  /** A question waiting on the owner (design pick, free model): shown after the request it is about. */
+  question?: React.ReactNode
 }
 
 export type { LiveToolCard }
@@ -403,6 +406,7 @@ export function ChatView({
   effort,
   lang,
   poolRefreshing,
+  question,
   onSelectManualModel,
   onSelectOrchestrator,
   onChangeEffort,
@@ -476,7 +480,7 @@ export function ChatView({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [timeline.length, streamText, liveTools.length, statusNote, pendingApproval?.approvalId])
+  }, [timeline.length, streamText, liveTools.length, statusNote, pendingApproval?.approvalId, Boolean(question)])
 
   useEffect(() => {
     if (!restoredDraft) return
@@ -869,7 +873,7 @@ export function ChatView({
                         ))}
                       </div>
                     )}
-                    {body}
+                    <div dir="auto">{body}</div>
                     {item.source === 'inbox' && (
                       <div className="msg-meta">{ui.inboxBadge}</div>
                     )}
@@ -1018,7 +1022,7 @@ export function ChatView({
                 return <ToolCard key={item.key} tool={item.tool} ui={ui} />
               }
               return (
-                <div key={item.key} className="msg msg-error">
+                <div key={item.key} className="msg msg-error" dir="auto">
                   {item.text}
                 </div>
               )
@@ -1094,6 +1098,7 @@ export function ChatView({
               </button>
             </div>
           )}
+          {question}
           <div ref={bottomRef} />
         </div>
       </div>
@@ -1163,6 +1168,7 @@ export function ChatView({
             )}
 
             <textarea
+              dir={input ? 'auto' : undefined}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}

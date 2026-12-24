@@ -250,6 +250,8 @@ export function killProcessTree(pid: number): Promise<void> {
   return Promise.resolve()
 }
 
+const BINARY_FILE_RE = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|docx|xlsx|pptx|mp3|wav|ogg|mp4|mov|webm|zip)$/i
+
 export function registerCoreTools(registry: ToolRegistry): void {
   registry.register({
     name: 'echo_time',
@@ -327,6 +329,12 @@ export function registerCoreTools(registry: ToolRegistry): void {
     },
     timeoutMs: 20_000,
     execute: async (args, ctx) => {
+      // Text in a binary file is a broken file that looks like success.
+      if (BINARY_FILE_RE.test(String(args.path))) {
+        throw new Error(
+          'fs_write only writes text; this would be a broken file. Use media_generate_image / media_generate_audio or doc_write. If that tool failed, tell the user it failed; do not imitate the file.'
+        )
+      }
       const target = resolveSafePath(String(args.path), ctx.cwd)
       const written = await writeAtomicVerified(path.dirname(target), target, String(args.content))
       return `Written ${written.bytes} bytes to ${written.path} (sha256: ${written.sha256.slice(0, 16)})`

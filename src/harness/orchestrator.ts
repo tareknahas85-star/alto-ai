@@ -65,6 +65,24 @@ export function isImageGenerationRequest(userText: string): boolean {
   return IMAGE_GEN_AR_RE.test(t) || IMAGE_GEN_EN_RE.test(t)
 }
 
+/** What to tell the owner when the model they picked by hand is not the one that answered. */
+export function switchNotice(
+  mode: string,
+  manualModel: string | undefined,
+  orchestratorModel: string | undefined,
+  usedModel: string
+): string | undefined {
+  const chosen = mode === 'manual' ? manualModel : orchestratorModel
+  // A bare alias ("sonnet") resolves to a versioned name; only a versioned choice can be compared.
+  if (!chosen || !/\d/.test(chosen) || !usedModel || usedModel === chosen) return undefined
+  return `⚠️ الموديل اللي اخترتو (${chosen}) ما كان متاح، فاشتغل ${usedModel}.`
+}
+
+/** Creating media needs Alto's own tools; merely reading an attached image or file does not. */
+export function needsNativeMediaTools(userText: string): boolean {
+  return isImageGenerationRequest(userText) || MEDIA_TOOL_EXTRA_RE.test(userText.trim())
+}
+
 export function isMediaToolRequest(userText: string, hasAttachments: boolean = false): boolean {
   if (isImageGenerationRequest(userText)) return true
   if (isVisionRequest(userText, hasAttachments)) return true

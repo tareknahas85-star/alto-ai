@@ -1,11 +1,11 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import mammoth from 'mammoth'
 import { PDFDocument } from 'pdf-lib'
-import { isBlockedShellCommand, resolveSafePath } from './builtin-tools'
+import { isBlockedShellCommand, killProcessTree, resolveSafePath } from './builtin-tools'
 import { buildChildEnv } from './child-env'
 import type { NotebookStep, StepCheck } from './notebook'
 
@@ -14,6 +14,8 @@ export interface CheckResult {
   target?: string
   passed: boolean
   deferred?: boolean
+  /** The owner refused to run it: nothing was tested, which is not the same as failing. */
+  denied?: boolean
   exitCode?: number
   detail: string
 }
@@ -27,7 +29,12 @@ export interface VerifyStepResult {
 
 const EXCEL_ERROR_TOKENS = ['#REF!', '#DIV/0!', '#VALUE!', '#NAME?', '#N/A']
 
-function runShellCheck(command: string, cwd: string, timeoutMs: number = 60_000): Promise<{ exitCode: number; output: string }> {
+function runShellCheck(
+  command: string,
+  cwd: string,
+  timeoutMs: number = 60_000,
+  signal?: AbortSignal
+): Promise<{ exitCode: number; output: string }> {
   return new Promise((resolve) => {
     const isWin = process.platform === 'win32'
     const child = isWin
@@ -59,14 +66,18 @@ function runShellCheck(command: string, cwd: string, timeoutMs: number = 60_000)
     child.stdout?.on('data', push)
     child.stderr?.on('data', push)
 
+    // The shell is only a wrapper: killing it alone would leave the real command running
+    // and holding the pipes, so the check would never return.
+    const killTree = (): void => {
+      if (child.pid) void killProcessTree(child.pid)
+    }
     const timer = setTimeout(() => {
       timedOut = true
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        /* ignore */
-      }
+      killTree()
     }, timeoutMs)
+    if (signal?.aborted) killTree()
+    signal?.addEventListener('abort', killTree, { once: true })
+    child.on('close', () => signal?.removeEventListener('abort', killTree))
 
     child.on('error', (err) => {
       clearTimeout(timer)
@@ -83,6 +94,43 @@ function runShellCheck(command: string, cwd: string, timeoutMs: number = 60_000)
       resolve({ exitCode: code ?? -1, output: out })
     })
   })
+}
+
+/** Parses the file without running it. */
+async function checkSyntax(fullPath: string, cwd: string): Promise<{ ok: boolean; detail: string }> {
+  if (!fs.existsSync(fullPath)) return { ok: false, detail: 'File does not exist.' }
+  if (fullPath.toLowerCase().endsWith('.json')) {
+    try {
+      JSON.parse(fs.readFileSync(fullPath, 'utf8').replace(/^\uFEFF/, ''))
+      return { ok: true, detail: 'Valid JSON.' }
+    } catch (err) {
+      return { ok: false, detail: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}` }
+    }
+  }
+  // `node --check <file>` lets a broken ES module through, so the source is piped in and
+  // parsed both ways: it is fine if either module system accepts it.
+  const source = fs.readFileSync(fullPath, 'utf8').replace(/^\uFEFF/, '').replace(/^#!.*/, '')
+  const parseAs = (inputType: 'module' | 'commonjs'): Promise<string> =>
+    new Promise((resolve) => {
+      const child = execFile(
+        process.execPath,
+        [`--input-type=${inputType}`, '--check'],
+        // Inside the app execPath is Electron, which has to be told to behave as Node.
+        { cwd, env: { ...buildChildEnv(), ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, timeout: 30_000 },
+        (err, _out, stderr) => resolve(err ? stderr.trim() || err.message : '')
+      )
+      child.stdin?.on('error', () => undefined)
+      child.stdin?.end(source)
+    })
+  const ext = path.extname(fullPath).toLowerCase()
+  const types: Array<'module' | 'commonjs'> = ext === '.mjs' ? ['module'] : ext === '.cjs' ? ['commonjs'] : ['module', 'commonjs']
+  let firstError = ''
+  for (const type of types) {
+    const error = await parseAs(type)
+    if (!error) return { ok: true, detail: 'Parses cleanly.' }
+    firstError ||= error
+  }
+  return { ok: false, detail: `Syntax error: ${firstError.slice(0, 600)}` }
 }
 
 function sniffMediaMagic(ext: string, buf: Buffer): { ok: boolean; detail: string } {
@@ -260,7 +308,7 @@ function verifyWebHtml(fullPath: string, cwd: string): { ok: boolean; detail: st
 export async function verifyStep(
   step: NotebookStep,
   cwd: string,
-  opts?: { timeoutMs?: number; authorizeCommand?: (cmd: string) => Promise<boolean> }
+  opts?: { timeoutMs?: number; signal?: AbortSignal; authorizeCommand?: (cmd: string) => Promise<boolean> }
 ): Promise<VerifyStepResult> {
   const results: CheckResult[] = []
   let requiresReview = step.grade >= 3
@@ -291,11 +339,11 @@ export async function verifyStep(
       if (opts?.authorizeCommand) {
         const allowed = await opts.authorizeCommand(cmd)
         if (!allowed) {
-          results.push({ type: 'command', target: cmd, passed: false, detail: 'Command check denied by permission gate.' })
+          results.push({ type: 'command', target: cmd, passed: false, denied: true, detail: 'Command check denied by permission gate.' })
           continue
         }
       }
-      const res = await runShellCheck(cmd, cwd, opts?.timeoutMs ?? 60_000)
+      const res = await runShellCheck(cmd, cwd, opts?.timeoutMs ?? 60_000, opts?.signal)
       const expectOk = check.expect ? res.output.includes(check.expect) : true
       const passed = res.exitCode === 0 && expectOk
       results.push({
@@ -342,6 +390,12 @@ export async function verifyStep(
           detail: ok ? `Exists (${stat.isDirectory() ? 'directory' : `${stat.size} bytes`})` : 'File exists but is empty (0 bytes).'
         })
       }
+      continue
+    }
+
+    if (check.type === 'syntax_valid') {
+      const res = await checkSyntax(fullPath, cwd)
+      results.push({ type: 'syntax_valid', target: relTarget, passed: res.ok, detail: res.detail })
       continue
     }
 
