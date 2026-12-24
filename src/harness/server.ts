@@ -6,11 +6,13 @@ import path from 'node:path'
 import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { AgentLoop, listWorkspacePreview, type HarnessEvent } from './agent-loop'
+import { saveAttachments, withAttachmentText } from './attachments'
 import { resolveSafePath } from './builtin-tools'
 import { CheckpointManager } from './checkpoints'
-import { createVirtualCliProfiles, detectCliStatuses, detectCliStatusesAsync, launchCliLogin, type CliEngineKind } from './cli-providers'
+import { createVirtualCliProfiles, detectCliStatuses, detectCliStatusesAsync, killAllCliProcesses, launchCliLogin, type CliEngineKind } from './cli-providers'
 import type { LoopAttachment } from './compaction'
 import { configureConnector, listConnectorStatuses, removeConnector, type ConnectorConfigureInput } from './connectors'
+import { IDEA_PROMPT } from './design-ideas'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions, type DesignOption } from './design-options'
 import { registerDesktopTools, resetUiActionCount } from './desktop-tools'
 import { HarnessError } from './errors'
@@ -19,11 +21,12 @@ import { McpManager, type McpServerSaveInput } from './mcp'
 import { registerMediaTools } from './media-tools'
 import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
 import { ModelRegistry, type ModelCard } from './model-registry'
+import { newestFirstWithinFamily } from './model-order'
 import { NotebookManager } from './notebook'
 import { registerOfficeTools } from './office-tools'
 import { BAD_MODEL_RE, isImageGenerationRequest, isMediaToolRequest, isVisionRequest, ModelPoolCache, resolveOrchestratedRoute, type RoutingMode, type TaskIntentKind } from './orchestrator'
 import { enforceStepGrades, LlmOrchestratorBrain } from './orchestrator-brain'
-import { pickOrchestrator } from './orchestrator-picker'
+import { chooseOrchestrator, pickOrchestrator, putFirst } from './orchestrator-picker'
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ensureProjectAltoDir, hashFileContent, ProjectStore } from './projects'
 import { previewPublish, publishProjectToGitHub } from './publish'
@@ -183,6 +186,7 @@ export class HarnessServer {
   private readonly includeVirtualCli: boolean
   private readonly lastIntentBySession = new Map<string, TaskIntentKind>()
   private readonly designOptionsCache = new Map<string, DesignOption[]>()
+  private readonly planRuns = new Map<string, AbortController>()
   private profiles: ConfiguredProviderProfile[] = []
   private activeProfileId: string | undefined
   private server: http.Server | null = null
@@ -332,7 +336,7 @@ export class HarnessServer {
           preset: p.preset,
           isCli,
           freeOnly,
-          models: [...modelMap.values()]
+          models: newestFirstWithinFamily([...modelMap.values()])
         }
       })
     )
@@ -406,6 +410,11 @@ export class HarnessServer {
         return
       }
 
+      if (method === 'GET' && pathname === '/v1/sessions/search') {
+        sendJson(req, res, 200, { ids: this.sessions.searchSessionIds(url.searchParams.get('q') ?? '') })
+        return
+      }
+
       if (method === 'GET' && pathname === '/v1/sessions') {
         sendJson(req, res, 200, { sessions: this.sessions.listSessions() })
         return
@@ -439,7 +448,7 @@ export class HarnessServer {
           return
         }
         if (method === 'DELETE') {
-          this.loop.abortSession(sessionId)
+          this.abortWork(sessionId)
           this.loop.clearLastWinner(sessionId)
           this.permissions.clearSession(sessionId)
           const ok = this.sessions.deleteSession(sessionId)
@@ -454,6 +463,10 @@ export class HarnessServer {
         if (!this.sessions.getSession(sessionId)) {
           sendJson(req, res, 404, { error: 'Session not found' })
           return
+        }
+        // A chat cut off by a quit or crash should read as stopped (with its resume button).
+        if (!this.loop.isRunning(sessionId) && !this.planRuns.has(sessionId)) {
+          this.sessions.recoverInterruptedTurn(sessionId)
         }
         sendJson(req, res, 200, this.sessions.readEvents(sessionId))
         return
@@ -478,7 +491,7 @@ export class HarnessServer {
 
       const abortMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/abort$/)
       if (method === 'POST' && abortMatch) {
-        sendJson(req, res, 200, { aborted: this.loop.abortSession(decodeURIComponent(abortMatch[1])) })
+        sendJson(req, res, 200, { aborted: this.abortWork(decodeURIComponent(abortMatch[1])) })
         return
       }
 
@@ -605,9 +618,44 @@ export class HarnessServer {
           !fs.existsSync(path.join(path.resolve(effectiveCwd), '.alto', 'design', 'DESIGN.md')) &&
           shouldOfferDesignOptions(userText, { mode: mode === 'plan_execute' ? 'project' : 'one_step' })
         ) {
+          const designPick = this.candidatesResolver
+            ? undefined
+            : chooseOrchestrator(
+                this.modelRegistry.listCards().filter((c) => effectiveProfiles.some((p) => p.id === c.accountId && p.enabled !== false)),
+                this.quotaLedger,
+                { minOrchestratorContext: 200_000, orchestratorOrder: ['claude', 'gemini', 'openai'], confidential: isConfidential },
+                { providerId: orchestratorProviderId, modelId: orchestratorModelId }
+              )
+          const designProfile =
+            designPick?.kind === 'use' ? effectiveProfiles.find((p) => p.id === designPick.card.accountId) : undefined
+          const designPaths = saveAttachments(effectiveCwd, attachments)
           const options = await generateDesignOptions({
             cwd: effectiveCwd,
-            goal: userText,
+            // Only a paid or account model is asked; without one the built-in designs are used.
+            ideate:
+              designPick?.kind === 'use' && designProfile
+                ? async () =>
+                    (
+                      await this.router.complete(
+                        [{ providerId: designProfile.id, providerLabel: designProfile.label, model: designPick.card.modelId, adapter: createAdapterForProfile(designProfile) }],
+                        {
+                          messages: [
+                            { role: 'system', content: IDEA_PROMPT },
+                            {
+                              role: 'user',
+                              content: withAttachmentText(userText, attachments, designPaths),
+                              ...(attachments.length > 0 ? { attachments: attachments.filter((a) => a.kind === 'image') } : {})
+                            }
+                          ],
+                          temperature: 0.7,
+                          maxTokens: 2500,
+                          cwd: effectiveCwd
+                        },
+                        { signal: AbortSignal.timeout(120_000) }
+                      )
+                    ).text
+                : undefined,
+            goal: [userText, ...attachments.filter((a) => a.kind === 'text').map((a) => a.data)].join('\n'),
             personalTaNaLab: true
           })
           this.designOptionsCache.set(path.resolve(effectiveCwd), options)
@@ -648,11 +696,12 @@ export class HarnessServer {
           !this.candidatesResolver
         ) {
           orchestratorScopedCards = getFreshScopedCards()
-          const orchPick = pickOrchestrator(orchestratorScopedCards, this.quotaLedger, {
-            minOrchestratorContext: 200_000,
-            orchestratorOrder: ['claude', 'gemini', 'openai'],
-            confidential: isConfidential
-          })
+          const orchPick = chooseOrchestrator(
+            orchestratorScopedCards,
+            this.quotaLedger,
+            { minOrchestratorContext: 200_000, orchestratorOrder: ['claude', 'gemini', 'openai'], confidential: isConfidential },
+            { providerId: orchestratorProviderId, modelId: orchestratorModelId }
+          )
           pickedOrchCard = orchPick
           if (orchPick.kind === 'ask_owner' && body.allowFreeOrchestrator !== true) {
             const unreachableProxies = detectCliStatuses().filter((s) => s.proxyUnreachable)
@@ -788,6 +837,9 @@ export class HarnessServer {
               intentOverride: 'planning'
             })
             plannerCandidates = planDecision.candidates.length > 0 ? planDecision.candidates : candidates
+            if (!hasExplicitOrch && pickedOrchCard?.kind === 'use') {
+              plannerCandidates = putFirst(plannerCandidates, candidates[0])
+            }
           }
         }
 
@@ -812,181 +864,217 @@ export class HarnessServer {
         const projectNb = effectiveCwd ? this.notebook.load(effectiveCwd) : null
         if (mode === 'plan_execute' && effectiveCwd) {
           const brainCandidates = plannerCandidates && plannerCandidates.length > 0 ? plannerCandidates : candidates
-          const brain = new LlmOrchestratorBrain(async (sys, usr) => {
-            const r = await this.router.complete(brainCandidates, {
-              messages: [
-                { role: 'system', content: sys },
-                { role: 'user', content: usr }
-              ],
-              temperature: 0.1,
-              maxTokens: 1600,
-              cwd: effectiveCwd
-            })
-            return r.text
-          })
-
-          let plannedDraft: Awaited<ReturnType<LlmOrchestratorBrain['plan']>> | null = null
-          let gradedSteps: ReturnType<typeof enforceStepGrades> | null = null
+          const planRun = new AbortController()
+          this.planRuns.set(sessionId, planRun)
+          const planAborted = (): void => sendJson(req, res, 499, { aborted: true, error: 'Plan aborted by user', code: 'ABORTED' })
+          const images = attachments.filter((a) => a.kind === 'image')
+          const request = withAttachmentText(userText, attachments, saveAttachments(effectiveCwd, attachments))
           try {
-            plannedDraft = await brain.plan({
-              goal: userText,
-              filesPreview: listWorkspacePreview(effectiveCwd)
-            })
-            gradedSteps = enforceStepGrades(plannedDraft.steps, projectNb)
-          } catch {
-            // Fall back gracefully to standard single-loop runTurn (marked done_unverified)
-          }
-
-          if (plannedDraft && gradedSteps && gradedSteps.length > 0) {
-            this.sessions.append(sessionId, {
-              type: 'user/message',
-              id: randomUUID(),
-              text: userText,
-              source: 'user',
-              ...(attachments.length > 0 ? { attachments } : {})
-            })
-            const nb = this.notebook.initOrLoad(effectiveCwd, userText.slice(0, 200))
-            nb.orchestrator = {
-              model: brainCandidates[0]?.model ?? candidates[0].model,
-              since: nb.orchestrator.since || new Date().toISOString(),
-              freeApproved: body.allowFreeOrchestrator === true || nb.orchestrator.freeApproved
-            }
-            nb.stage = plannedDraft.stage || 'build'
-            nb.steps = gradedSteps
-            this.notebook.save(effectiveCwd, nb)
-
-            const synthCardsFromCandidates = (): ModelCard[] =>
-              candidates.map((c) => ({
-                key: `${c.providerId}:${c.model}`,
-                accountId: c.providerId,
-                provider: c.providerId,
-                modelId: c.model,
-                cost: 'paid_key',
-                contextTokens: 200_000,
-                input: ['text', 'image'],
-                output: ['text'],
-                tools: 'yes',
-                structured: 'yes',
-                firstSeenAt: new Date().toISOString(),
-                scores: { intelligence: 85, coding: 85, agentic: 85 },
-                params: { maxTokensName: 'max_tokens', temperature: true },
-                confidentialOk: true
-              }))
-
-            const getCards = (): ModelCard[] => {
-              if (this.candidatesResolver) return synthCardsFromCandidates()
-              const activeAccountIds = new Set(effectiveProfiles.filter((p) => p.enabled !== false).map((p) => p.id))
-              const scoped = this.modelRegistry.listCards().filter((c) => activeAccountIds.has(c.accountId))
-              return scoped.length > 0 ? scoped : synthCardsFromCandidates()
-            }
-
-            const runner = new StepRunner({
-              notebookManager: this.notebook,
-              checkpoints: this.checkpoints,
-              skills: this.skills,
-              quota: this.quotaLedger,
-              getCards,
-              brain,
-              executeAttempt: async ({ turnId: attemptTurnId, card, brief, skillBody, cwd }) => {
-                const matchedCand = candidates.find(
-                  (c) => `${c.providerId}:${c.model}` === card.key
-                )
-                let stepCand = matchedCand
-                if (!stepCand) {
-                  const prof = effectiveProfiles.find((p) => p.id === card.accountId && p.enabled !== false)
-                  if (prof) {
-                    stepCand = {
-                      providerId: prof.id,
-                      providerLabel: prof.label,
-                      model: card.modelId,
-                      adapter: createAdapterForProfile(prof)
-                    }
-                  }
-                }
-                if (!stepCand) {
-                  return { ok: false, error: `No adapter available for ${card.key}` }
-                }
-                try {
-                  const turnRes = await this.loop.runTurn({
-                    sessionId,
-                    overrideTurnId: attemptTurnId,
-                    skipUserMessage: true,
-                    userText: skillBody ? `${brief}\n\n${skillBody}` : brief,
-                    candidates: [stepCand],
-                    routingMode: 'manual',
-                    permissionMode,
-                    effort,
-                    extraTools,
-                    cwd
-                  })
-                  return { ok: true, summary: turnRes.text }
-                } catch (err) {
-                  const code = err instanceof HarnessError ? err.code : ''
-                  const msg = err instanceof Error ? err.message : String(err)
-                  if (code === 'RATE_LIMIT' || code === 'BILLING') {
-                    return {
-                      ok: false,
-                      quotaExhausted: true,
-                      limitKind: code === 'BILLING' ? 'credits' : 'minute',
-                      error: msg
-                    }
-                  }
-                  return { ok: false, error: msg }
-                }
-              },
-              verify: (step, cwd) =>
-                verifyStep(step, cwd, {
-                  authorizeCommand: async (cmd) => {
-                    if (permissionMode === 'auto') return true
-                    const decision = await this.permissions.checkAndAwait({
-                      mode: permissionMode,
-                      sessionId,
-                      turnId: `verify_${step.id}`,
-                      callId: `verify_${step.id}_${Date.now()}`,
-                      toolName: 'shell_exec',
-                      parsedArgs: { command: cmd },
-                      onRequest: (ev) => this.broadcast(sessionId, ev),
-                      onResolved: (ev) => this.broadcast(sessionId, ev)
-                    })
-                    return decision === 'allow'
-                  }
-                }),
-              onEvent: (ev) => this.broadcast(sessionId, ev as unknown as HarnessEvent)
+            const brain = new LlmOrchestratorBrain(async (sys, usr) => {
+              const r = await this.router.complete(
+                brainCandidates,
+                {
+                  messages: [
+                    { role: 'system', content: sys },
+                    { role: 'user', content: usr, ...(images.length > 0 ? { attachments: images } : {}) }
+                  ],
+                  temperature: 0.1,
+                  maxTokens: 1600,
+                  cwd: effectiveCwd
+                },
+                { signal: planRun.signal }
+              )
+              return r.text
             })
 
-            let lastStepResult: StepRunResult | undefined
-            for (const st of gradedSteps) {
-              const stepRes = await runner.runStep({
-                sessionId,
-                cwd: effectiveCwd,
-                stepId: st.id,
-                confidential: isConfidential
+            let plannedDraft: Awaited<ReturnType<LlmOrchestratorBrain['plan']>> | null = null
+            let gradedSteps: ReturnType<typeof enforceStepGrades> | null = null
+            try {
+              plannedDraft = await brain.plan({
+                goal: request,
+                filesPreview: listWorkspacePreview(effectiveCwd)
               })
-              lastStepResult = stepRes
-              if (stepRes.outcome !== 'verified') {
-                sendJson(req, res, 200, {
-                  status: 'ask_owner',
-                  stepResult: stepRes,
-                  notebook: this.notebook.load(effectiveCwd)
-                })
-                return
-              }
+              gradedSteps = enforceStepGrades(plannedDraft.steps, projectNb)
+            } catch {
+              // Fall back gracefully to standard single-loop runTurn (marked done_unverified)
+            }
+            if (planRun.signal.aborted) {
+              planAborted()
+              return
             }
 
-            const finalNb = this.notebook.load(effectiveCwd)
-            sendJson(req, res, 200, {
-              result: {
-                turnId: lastStepResult?.step.id ?? 'plan_done',
-                text: gradedSteps.map((s) => `✅ ${s.title}`).join('\n'),
+            if (plannedDraft && gradedSteps && gradedSteps.length > 0) {
+              this.sessions.append(sessionId, {
+                type: 'user/message',
+                id: randomUUID(),
+                text: userText,
+                source: 'user',
+                ...(attachments.length > 0 ? { attachments } : {})
+              })
+              const nb = this.notebook.initOrLoad(effectiveCwd, userText.slice(0, 200))
+              nb.orchestrator = {
                 model: brainCandidates[0]?.model ?? candidates[0].model,
-                provider: brainCandidates[0]?.providerId ?? candidates[0].providerId,
-                steps: gradedSteps.length,
-                toolCallsCount: 0,
-                ...(routingMeta ? { routing: routingMeta } : {})
-              },
-              notebook: finalNb
-            })
-            return
+                since: nb.orchestrator.since || new Date().toISOString(),
+                freeApproved: body.allowFreeOrchestrator === true || nb.orchestrator.freeApproved
+              }
+              nb.project.goal ||= userText.slice(0, 200)
+              nb.stage = plannedDraft.stage || 'build'
+              nb.steps = gradedSteps
+              this.notebook.save(effectiveCwd, nb)
+
+              const synthCardsFromCandidates = (): ModelCard[] =>
+                candidates.map((c) => ({
+                  key: `${c.providerId}:${c.model}`,
+                  accountId: c.providerId,
+                  provider: c.providerId,
+                  modelId: c.model,
+                  cost: 'paid_key',
+                  contextTokens: 200_000,
+                  input: ['text', 'image'],
+                  output: ['text'],
+                  tools: 'yes',
+                  structured: 'yes',
+                  firstSeenAt: new Date().toISOString(),
+                  scores: { intelligence: 85, coding: 85, agentic: 85 },
+                  params: { maxTokensName: 'max_tokens', temperature: true },
+                  confidentialOk: true
+                }))
+
+              const getCards = (): ModelCard[] => {
+                if (this.candidatesResolver) return synthCardsFromCandidates()
+                const activeAccountIds = new Set(effectiveProfiles.filter((p) => p.enabled !== false).map((p) => p.id))
+                const scoped = this.modelRegistry.listCards().filter((c) => activeAccountIds.has(c.accountId))
+                return scoped.length > 0 ? scoped : synthCardsFromCandidates()
+              }
+
+              const runner = new StepRunner({
+                notebookManager: this.notebook,
+                checkpoints: this.checkpoints,
+                skills: this.skills,
+                quota: this.quotaLedger,
+                getCards,
+                brain,
+                executeAttempt: async ({ turnId: attemptTurnId, card, brief, skillBody, cwd }) => {
+                  const matchedCand = candidates.find(
+                    (c) => `${c.providerId}:${c.model}` === card.key
+                  )
+                  let stepCand = matchedCand
+                  if (!stepCand) {
+                    const prof = effectiveProfiles.find((p) => p.id === card.accountId && p.enabled !== false)
+                    if (prof) {
+                      stepCand = {
+                        providerId: prof.id,
+                        providerLabel: prof.label,
+                        model: card.modelId,
+                        adapter: createAdapterForProfile(prof)
+                      }
+                    }
+                  }
+                  if (!stepCand) {
+                    return { ok: false, error: `No adapter available for ${card.key}` }
+                  }
+                  try {
+                    const turnRes = await this.loop.runTurn({
+                      sessionId,
+                      overrideTurnId: attemptTurnId,
+                      skipUserMessage: true,
+                      userText: [brief, `[ORIGINAL REQUEST]\n${request}`, skillBody].filter(Boolean).join('\n\n'),
+                      ...(images.length > 0 ? { attachments: images } : {}),
+                      candidates: [stepCand],
+                      routingMode: 'manual',
+                      permissionMode,
+                      effort,
+                      extraTools,
+                      cwd
+                    })
+                    return { ok: true, summary: turnRes.text }
+                  } catch (err) {
+                    if (planRun.signal.aborted) return { ok: false, aborted: true }
+                    const code = err instanceof HarnessError ? err.code : ''
+                    const msg = err instanceof Error ? err.message : String(err)
+                    if (code === 'RATE_LIMIT' || code === 'BILLING') {
+                      return {
+                        ok: false,
+                        quotaExhausted: true,
+                        limitKind: code === 'BILLING' ? 'credits' : 'minute',
+                        error: msg
+                      }
+                    }
+                    return { ok: false, error: msg }
+                  }
+                },
+                verify: (step, cwd) =>
+                  verifyStep(step, cwd, {
+                    authorizeCommand: async (cmd) => {
+                      if (permissionMode === 'auto') return true
+                      const decision = await this.permissions.checkAndAwait({
+                        mode: permissionMode,
+                        sessionId,
+                        turnId: `verify_${step.id}`,
+                        callId: `verify_${step.id}_${Date.now()}`,
+                        toolName: 'shell_exec',
+                        parsedArgs: { command: cmd },
+                        signal: planRun.signal,
+                        onRequest: (ev) => this.broadcast(sessionId, ev),
+                        onResolved: (ev) => this.broadcast(sessionId, ev)
+                      })
+                      return decision === 'allow'
+                    }
+                  }),
+                onEvent: (ev) => this.broadcast(sessionId, ev as unknown as HarnessEvent),
+                isAborted: () => planRun.signal.aborted
+              })
+
+              let lastStepResult: StepRunResult | undefined
+              for (const st of gradedSteps) {
+                const stepRes = await runner.runStep({
+                  sessionId,
+                  cwd: effectiveCwd,
+                  stepId: st.id,
+                  confidential: isConfidential
+                })
+                lastStepResult = stepRes
+                if (stepRes.outcome === 'aborted') {
+                  planAborted()
+                  return
+                }
+                if (stepRes.outcome !== 'verified' && stepRes.outcome !== 'unverified') {
+                  // Only free models are left for this step: ask, with the same card as for the orchestrator.
+                  const freeOption =
+                    stepRes.reason === 'no_model_at_grade' && !this.notebook.load(effectiveCwd)?.orchestrator.freeApproved
+                      ? getCards().find((c) => c.cost === 'free')
+                      : undefined
+                  sendJson(req, res, 200, {
+                    status: 'ask_owner',
+                    ...(freeOption
+                      ? { pick: { kind: 'ask_owner', freeOption, resetsAt: stepRes.resetsAt, reason: stepRes.step.title } }
+                      : {}),
+                    stepResult: stepRes,
+                    notebook: this.notebook.load(effectiveCwd)
+                  })
+                  return
+                }
+              }
+
+              const finalNb = this.notebook.load(effectiveCwd)
+              sendJson(req, res, 200, {
+                result: {
+                  turnId: lastStepResult?.step.id ?? 'plan_done',
+                  text: (finalNb?.steps ?? [])
+                    .map((s) => (s.status === 'verified' ? `✅ ${s.title}` : `⚠️ ${s.title} — انعمل بس ما انفحص`))
+                    .join('\n'),
+                  model: brainCandidates[0]?.model ?? candidates[0].model,
+                  provider: brainCandidates[0]?.providerId ?? candidates[0].providerId,
+                  steps: gradedSteps.length,
+                  toolCallsCount: 0,
+                  ...(routingMeta ? { routing: routingMeta } : {})
+                },
+                notebook: finalNb
+              })
+              return
+            }
+          } finally {
+            if (this.planRuns.get(sessionId) === planRun) this.planRuns.delete(sessionId)
           }
         }
 
@@ -1914,7 +2002,19 @@ export class HarnessServer {
     return { port, url: `http://${this.host}:${port}`, wsUrl: `ws://${this.host}:${port}/v1/events`, token: this.token }
   }
 
+  /** Stops the running turn and, in plan mode, the whole plan around it. */
+  private abortWork(sessionId: string): boolean {
+    const plan = this.planRuns.get(sessionId)
+    plan?.abort(new HarnessError('ABORTED', 'Plan aborted by user', { retryable: false }))
+    const turn = this.loop.abortSession(sessionId)
+    return turn || Boolean(plan)
+  }
+
   async stop(): Promise<void> {
+    // First, before anything slow: nothing may keep writing files while we shut down.
+    for (const sessionId of [...this.planRuns.keys()]) this.abortWork(sessionId)
+    this.loop.abortAll()
+    await killAllCliProcesses().catch(() => {})
     if (this.catalogWarmupTimer) {
       clearTimeout(this.catalogWarmupTimer)
       this.catalogWarmupTimer = null

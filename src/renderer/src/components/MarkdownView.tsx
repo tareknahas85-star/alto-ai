@@ -185,7 +185,7 @@ type Block =
   | { kind: 'hr' }
   | { kind: 'quote'; lines: string[] }
   | { kind: 'ul'; items: string[] }
-  | { kind: 'ol'; items: string[] }
+  | { kind: 'ol'; items: string[]; start: number }
   | { kind: 'table'; headers: string[]; rows: string[][] }
   | { kind: 'p'; lines: string[] }
 
@@ -207,13 +207,14 @@ export function parseBlocks(markdown: string): Block[] {
     const line = lines[i]
 
     // Fenced code block (supports c#, js title=x, html:index.html, etc.)
-    const fence = line.match(/^```\s*([^\s`]*).*$/)
+    const fence = line.match(/^(\s*)```\s*([^\s`]*).*$/)
     if (fence) {
-      const lang = fence[1] ?? ''
+      const indent = new RegExp(`^\\s{0,${fence[1].length}}`)
+      const lang = fence[2] ?? ''
       const codeLines: string[] = []
       i += 1
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
-        codeLines.push(lines[i])
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i].replace(indent, ''))
         i += 1
       }
       if (i < lines.length) i += 1
@@ -287,11 +288,12 @@ export function parseBlocks(markdown: string): Block[] {
     // Ordered list
     if (/^\s*\d+[.)]\s+/.test(line)) {
       const items: string[] = []
+      const start = Number(line.match(/\d+/)![0])
       while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
         items.push(lines[i].replace(/^\s*\d+[.)]\s+/, ''))
         i += 1
       }
-      blocks.push({ kind: 'ol', items })
+      blocks.push({ kind: 'ol', items, start })
       continue
     }
 
@@ -300,7 +302,7 @@ export function parseBlocks(markdown: string): Block[] {
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      !/^```/.test(lines[i]) &&
+      !/^\s*```/.test(lines[i]) &&
       !/^(#{1,4})\s+/.test(lines[i]) &&
       !/^>\s?/.test(lines[i]) &&
       !/^\s*[-*•]\s+/.test(lines[i]) &&
@@ -330,10 +332,10 @@ export function MarkdownView({ text }: { text: string }): ReactElement {
         if (b.kind === 'hr') return <hr key={key} className="md-hr" />
         if (b.kind === 'heading') {
           const content = renderInline(b.text, key)
-          if (b.level === 1) return <h1 key={key} className="md-h1">{content}</h1>
-          if (b.level === 2) return <h2 key={key} className="md-h2">{content}</h2>
-          if (b.level === 3) return <h3 key={key} className="md-h3">{content}</h3>
-          return <h4 key={key} className="md-h4">{content}</h4>
+          if (b.level === 1) return <h1 dir="auto" key={key} className="md-h1">{content}</h1>
+          if (b.level === 2) return <h2 dir="auto" key={key} className="md-h2">{content}</h2>
+          if (b.level === 3) return <h3 dir="auto" key={key} className="md-h3">{content}</h3>
+          return <h4 dir="auto" key={key} className="md-h4">{content}</h4>
         }
         if (b.kind === 'quote') {
           return (
@@ -348,16 +350,16 @@ export function MarkdownView({ text }: { text: string }): ReactElement {
           return (
             <ul key={key} className="md-list">
               {b.items.map((item, j) => (
-                <li key={j}>{renderInline(item, `${key}-u${j}`)}</li>
+                <li key={j} dir="auto">{renderInline(item, `${key}-u${j}`)}</li>
               ))}
             </ul>
           )
         }
         if (b.kind === 'ol') {
           return (
-            <ol key={key} className="md-list">
+            <ol key={key} className="md-list" start={b.start}>
               {b.items.map((item, j) => (
-                <li key={j}>{renderInline(item, `${key}-o${j}`)}</li>
+                <li key={j} dir="auto">{renderInline(item, `${key}-o${j}`)}</li>
               ))}
             </ol>
           )
@@ -369,7 +371,7 @@ export function MarkdownView({ text }: { text: string }): ReactElement {
                 <thead>
                   <tr>
                     {b.headers.map((h, j) => (
-                      <th key={j}>{renderInline(h, `${key}-th${j}`)}</th>
+                      <th dir="auto" key={j}>{renderInline(h, `${key}-th${j}`)}</th>
                     ))}
                   </tr>
                 </thead>
@@ -377,7 +379,7 @@ export function MarkdownView({ text }: { text: string }): ReactElement {
                   {b.rows.map((row, r) => (
                     <tr key={r}>
                       {row.map((cell, c) => (
-                        <td key={c}>{renderInline(cell, `${key}-td${r}-${c}`)}</td>
+                        <td dir="auto" key={c}>{renderInline(cell, `${key}-td${r}-${c}`)}</td>
                       ))}
                     </tr>
                   ))}
@@ -387,7 +389,7 @@ export function MarkdownView({ text }: { text: string }): ReactElement {
           )
         }
         return (
-          <p key={key} className="md-p">
+          <p key={key} className="md-p" dir="auto">
             {b.lines.map((ln, j) => (
               <span key={j}>
                 {j > 0 && <br />}

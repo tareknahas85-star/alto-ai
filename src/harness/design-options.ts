@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { writeAtomicText } from './atomic-write'
+import { parseDesignIdeas, renderIdeaHtml } from './design-ideas'
 import type { NotebookManager } from './notebook'
 import { ensureProjectAltoDir } from './projects'
 
@@ -68,9 +69,14 @@ function captureScreenshot(browserExe: string, htmlPath: string, pngPath: string
   })
 }
 
+function withBrand(palette: string[], brand: string[] | undefined, slots: number[]): string[] {
+  return palette.map((c, i) => brand?.[slots.indexOf(i)] ?? c)
+}
+
 function buildOptionHtml(opts: {
   index: 1 | 2 | 3
   goal: string
+  brand?: string[]
   personalTaNaLab: boolean
 }): { name: string; tagline: string; palette: string[]; layoutNotes: string; html: string } {
   const safeGoal = escapeHtml(opts.goal.trim() || 'مشروع جديد')
@@ -78,7 +84,7 @@ function buildOptionHtml(opts: {
 
   if (opts.index === 1) {
     // TaNa Lab exact palette: navy #0B192C, orange #F15A24, gold #F4A261, teal #00B4D8, border #1E355A
-    const palette = tana ? ['#0B192C', '#1E355A', '#F15A24', '#00B4D8'] : ['#0F172A', '#1E293B', '#F97316', '#38BDF8']
+    const palette = withBrand(tana ? ['#0B192C', '#1E355A', '#F15A24', '#00B4D8'] : ['#0F172A', '#1E293B', '#F97316', '#38BDF8'], opts.brand, [2, 3])
     return {
       name: 'Bold Split Hero',
       tagline: 'توزيع مقسوم جريء مع زر واضح وتركيز بصري عالي',
@@ -100,7 +106,7 @@ h1{font-size:38px;margin:0 0 14px;line-height:1.25}
   }
 
   if (opts.index === 2) {
-    const palette = tana ? ['#F8FAFC', '#0B192C', '#F15A24', '#00B4D8'] : ['#F8FAFC', '#111827', '#2563EB', '#0D9488']
+    const palette = withBrand(tana ? ['#F8FAFC', '#0B192C', '#F15A24', '#00B4D8'] : ['#F8FAFC', '#111827', '#2563EB', '#0D9488'], opts.brand, [2, 3])
     return {
       name: 'Clean Light Bento',
       tagline: 'شبكة Bento فاتحة ونظيفة بتفاصيل مرتّبة وعصرية',
@@ -121,7 +127,7 @@ h1{font-size:34px;margin:0 0 10px}
     }
   }
 
-  const palette = tana ? ['#0B192C', '#00B4D8', '#F4A261', '#1E355A'] : ['#18181B', '#7C3AED', '#EC4899', '#27272A']
+  const palette = withBrand(tana ? ['#0B192C', '#00B4D8', '#F4A261', '#1E355A'] : ['#18181B', '#7C3AED', '#EC4899', '#27272A'], opts.brand, [1, 2])
   return {
     name: 'Editorial Showcase',
     tagline: 'عرض تحريري فاخر بعناوين كبيرة وأقسام متتابعة',
@@ -140,22 +146,42 @@ h1{font-size:44px;margin:14px 0 18px}
   }
 }
 
+/** A heading for the mock-ups: the quoted name if there is one, else the first short line. */
+function designTitle(goal: string): string {
+  const quoted = goal.match(/«([^»\n]{2,60})»/)?.[1]
+  const line = (quoted ?? goal.split(/[\n.!؟?]/)[0] ?? '').trim()
+  return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line
+}
+
 export async function generateDesignOptions(opts: {
   cwd: string
   goal: string
   personalTaNaLab?: boolean
   skipScreenshot?: boolean
+  /** Asks the model for three directions; anything unusable falls back to the built-in ones. */
+  ideate?: () => Promise<string>
 }): Promise<DesignOption[]> {
+  const ideas = opts.ideate ? parseDesignIdeas(await opts.ideate().catch(() => '')) : null
   const designDir = path.join(ensureProjectAltoDir(opts.cwd), 'design')
   fs.mkdirSync(designDir, { recursive: true })
   const browser = opts.skipScreenshot ? null : findHeadlessBrowser()
   const options = await Promise.all(
     ([1, 2, 3] as const).map(async (index): Promise<DesignOption> => {
-      const built = buildOptionHtml({
-        index,
-        goal: opts.goal,
-        personalTaNaLab: opts.personalTaNaLab !== false
-      })
+      const idea = ideas?.[index - 1]
+      const built = idea
+        ? {
+            name: idea.name,
+            tagline: idea.tagline,
+            palette: [...idea.palette] as string[],
+            layoutNotes: `${idea.tagline} — sections: ${idea.sections.map((s) => s.title).join(', ')}`,
+            html: renderIdeaHtml(index, idea)
+          }
+        : buildOptionHtml({
+            index,
+            goal: designTitle(opts.goal),
+            brand: [...new Set((opts.goal.match(/#[0-9a-f]{6}\b/gi) ?? []).map((c) => c.toUpperCase()))],
+            personalTaNaLab: opts.personalTaNaLab !== false
+          })
       const htmlPath = path.join(designDir, `option-${index}.html`)
       writeAtomicText(htmlPath, built.html)
       let screenshotPath: string | undefined

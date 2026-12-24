@@ -151,6 +151,8 @@ export interface LlmCompletionRequest {
   permissionMode?: 'smart' | 'strict' | 'auto'
   onDelta?: (delta: string) => void
   onCliToolEvent?: (ev: CliToolStreamEvent) => void
+  /** Asked by CLI engines before a command or write; absent means the CLI may not change anything. */
+  approveCliTool?: import('./cli-approval').CliToolApprover
 }
 
 export interface LlmCompletionResponse {

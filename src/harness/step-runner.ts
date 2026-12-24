@@ -16,6 +16,7 @@ export interface AttemptOutcome {
   resetsAt?: number
   stoppedAt?: string
   error?: string
+  aborted?: boolean
 }
 
 export interface StepRunnerEvent {
@@ -27,7 +28,7 @@ export interface StepRunnerEvent {
 }
 
 export interface StepRunResult {
-  outcome: 'verified' | 'ask_owner' | 'failed'
+  outcome: 'verified' | 'unverified' | 'aborted' | 'ask_owner' | 'failed'
   step: NotebookStep
   reason?: string
   resetsAt?: number
@@ -54,6 +55,8 @@ export interface StepRunnerDeps {
   verify?: (step: NotebookStep, cwd: string) => Promise<VerifyStepResult>
   onEvent?: (ev: StepRunnerEvent) => void
   maxTotalFailures?: number
+  /** True once the owner pressed Stop; no retry, escalation or next step after that. */
+  isAborted?: () => boolean
 }
 
 export class StepRunner {
@@ -104,7 +107,14 @@ export class StepRunner {
     this.deps.notebookManager.updateStep(opts.cwd, opts.stepId, { status: 'running' })
     this.deps.onEvent?.({ type: 'step/start', stepId: opts.stepId, grade: currentGrade })
 
+    const stopped = (): StepRunResult => {
+      this.deps.notebookManager.updateStep(opts.cwd, opts.stepId, { status: 'interrupted' })
+      const st = this.deps.notebookManager.load(opts.cwd)!.steps.find((s) => s.id === opts.stepId)!
+      return { outcome: 'aborted', step: st, reason: 'stopped_by_owner', evidencePath: lastEvidencePath, attempts: lastAttemptNum }
+    }
+
     while (true) {
+      if (this.deps.isAborted?.()) return stopped()
       const nb = this.deps.notebookManager.load(opts.cwd)!
       const step = nb.steps.find((s) => s.id === opts.stepId)!
 
@@ -115,7 +125,8 @@ export class StepRunner {
         quota: this.deps.quota,
         confidential,
         minGrade,
-        excludeKeys: [...excludedKeys]
+        excludeKeys: [...excludedKeys],
+        allowFree: nb.orchestrator.freeApproved
       })
 
       if (!card) {
@@ -172,6 +183,8 @@ export class StepRunner {
         }
       }
 
+      if (execOut.aborted || this.deps.isAborted?.()) return stopped()
+
       // Stage 8: Mid-step quota exhaustion -> save interrupted + stoppedAt + handoff (refuseDowngrade!)
       if (execOut.quotaExhausted) {
         this.deps.quota.recordLimit({
@@ -216,6 +229,7 @@ export class StepRunner {
 
       // Stage 6: Code-only verification
       const verified = await verifyFn(step, opts.cwd)
+      if (this.deps.isAborted?.()) return stopped()
       lastEvidencePath = this.deps.notebookManager.writeEvidence(
         opts.cwd,
         step.id,
@@ -233,7 +247,8 @@ export class StepRunner {
       if (verified.passed) {
         // Stage 9: Independent cross-vendor review (evidence only, never executor claims)
         if (verified.requiresReview && this.deps.brain) {
-          const reviewer = pickCrossVendorReviewer(card.provider, this.deps.getCards(), this.deps.quota, confidential)
+          const reviewCards = this.deps.getCards().filter((c) => nb.orchestrator.freeApproved || c.cost !== 'free')
+          const reviewer = pickCrossVendorReviewer(card.provider, reviewCards, this.deps.quota, confidential)
           if (reviewer) {
             this.deps.onEvent?.({
               type: 'step/review',
@@ -246,6 +261,7 @@ export class StepRunner {
               evidence: verified.evidence,
               diffSummary: execOut.diffSummary ?? `Evidence file: ${lastEvidencePath}`
             })
+            if (this.deps.isAborted?.()) return stopped()
             if (!verdict.passed) {
               totalFailures += 1
               failuresOnCurrentGrade += 1
@@ -279,7 +295,8 @@ export class StepRunner {
           }
         }
 
-        // Only code marks a step verified!
+        // Only code marks a step verified, and a file merely existing proves nothing about it.
+        const proven = verified.results.some((r) => !r.deferred && r.type !== 'file_exists')
         this.deps.notebookManager.recordAttempt(opts.cwd, step.id, {
           model: card.modelId,
           account: card.accountId,
@@ -290,7 +307,7 @@ export class StepRunner {
         })
         const nbDone = this.deps.notebookManager.load(opts.cwd)!
         const doneStep = nbDone.steps.find((s) => s.id === step.id)!
-        doneStep.status = 'verified'
+        doneStep.status = proven ? 'verified' : 'done_unverified'
         if (nbDone.stoppedAt?.step === step.id) {
           delete nbDone.stoppedAt
         }
@@ -302,7 +319,7 @@ export class StepRunner {
           model: card.modelId
         })
         return {
-          outcome: 'verified',
+          outcome: proven ? 'verified' : 'unverified',
           step: doneStep,
           evidencePath: lastEvidencePath,
           attempts: lastAttemptNum

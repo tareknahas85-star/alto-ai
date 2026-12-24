@@ -1,5 +1,6 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { startApprovalHook } from './cli-approval'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -658,7 +659,17 @@ function isConnectionErrorText(text: string): boolean {
   )
 }
 
-export function makeCliFailureError(kind: CliEngineKind, providerId: string, msg: string): HarnessError {
+/** Drops the CLI's own timestamped log lines; if nothing else is left, keeps the last reason once. */
+function readableCliError(msg: string): string {
+  const logLine = /^\d{4}-\d{2}-\d{2}T\S+\s+(?:ERROR|WARN|INFO|DEBUG)\s+\S+:\s*/
+  const lines = msg.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const plain = lines.filter((l) => !logLine.test(l))
+  if (plain.length > 0) return plain.join('\n')
+  return lines.length > 0 ? lines[lines.length - 1].replace(logLine, '') : msg
+}
+
+export function makeCliFailureError(kind: CliEngineKind, providerId: string, rawMsg: string): HarnessError {
+  const msg = readableCliError(rawMsg)
   if (isAuthErrorText(msg)) {
     const label =
       kind === 'claude'
@@ -693,7 +704,74 @@ export function makeCliFailureError(kind: CliEngineKind, providerId: string, msg
   })
 }
 
-function runCliProcess(opts: {
+/** pid -> "kill the whole tree and settle"; an entry stays until its tree is really gone. */
+const liveCliProcesses = new Map<number, (reason: HarnessError) => Promise<void>>()
+
+/** Called on app shutdown so no CLI engine keeps editing files after the window is gone. */
+export async function killAllCliProcesses(): Promise<void> {
+  const running = [...liveCliProcesses]
+  const reason = new HarnessError('ABORTED', 'CLI run stopped: app is closing', { retryable: false })
+  await Promise.all(running.map(([, stop]) => stop(reason)))
+}
+
+export function buildCodexArgs(opts: { model: string; strict: boolean; cwd: string; outFile: string }): string[] {
+  return [
+    'exec',
+    '--json',
+    '--skip-git-repo-check',
+    // Same rule as for Claude: the user's own MCP servers and allow rules stay out of Alto.
+    '--ignore-user-config',
+    '--ignore-rules',
+    '-s',
+    opts.strict ? 'read-only' : 'workspace-write',
+    '-C',
+    opts.cwd,
+    '-o',
+    opts.outFile,
+    ...(opts.model.trim() ? ['-m', opts.model.trim()] : []),
+    '-'
+  ]
+}
+
+export function buildGeminiArgs(opts: { model: string; strict: boolean }): string[] {
+  return [
+    '-p',
+    '',
+    ...(opts.strict ? [] : ['--skip-trust']),
+    '--approval-mode',
+    opts.strict ? 'default' : 'auto_edit',
+    '-e',
+    'none',
+    '--allowed-mcp-server-names',
+    'none',
+    '-o',
+    'json',
+    ...(opts.model.trim() ? ['-m', opts.model.trim()] : [])
+  ]
+}
+
+export function buildClaudeArgs(opts: { model: string; effort?: string; strict: boolean; settingsPath?: string }): string[] {
+  return [
+    '-p',
+    ...(opts.model.trim() ? ['--model', opts.model.trim()] : []),
+    ...(opts.effort ? ['--effort', opts.effort] : []),
+    '--no-session-persistence',
+    '--disable-slash-commands',
+    // Never inherit the user's own MCP servers, hooks or plugins: connector toggles in Alto must hold.
+    '--strict-mcp-config',
+    '--setting-sources',
+    'project,local',
+    // With the approval hook, `default` mode means a failing hook refuses rather than allows.
+    ...(opts.settingsPath ? ['--settings', opts.settingsPath] : []),
+    '--permission-mode',
+    opts.settingsPath ? 'default' : opts.strict ? 'plan' : 'default',
+    '--output-format',
+    'stream-json',
+    '--verbose'
+  ]
+}
+
+export function runCliProcess(opts: {
   exe: string
   args: string[]
   input: string
@@ -703,6 +781,8 @@ function runCliProcess(opts: {
   timeoutMs?: number
   maxTotalMs?: number
   didMutate?: () => boolean
+  /** True while the CLI is blocked on the owner; silence then is not a hang. */
+  isWaiting?: () => boolean
   onLine: (line: string) => void
 }): Promise<{ code: number | null; stderr: string; stdout: string }> {
   return new Promise((resolve, reject) => {
@@ -743,36 +823,47 @@ function runCliProcess(opts: {
       opts.signal?.removeEventListener('abort', onAbort)
     }
 
-    const abortAndReject = (reason: HarnessError): void => {
-      if (settled) return
+    let killing: Promise<void> | null = null
+    const abortAndReject = (reason: HarnessError): Promise<void> => {
+      // A second caller (app shutdown after Stop) waits for the kill already under way.
+      if (killing) return killing
+      if (settled) return Promise.resolve()
       settled = true
       cleanup()
       const pid = child.pid
-      if (pid) void killProcessTree(pid).finally(() => reject(reason))
-      else reject(reason)
+      killing = (pid ? killProcessTree(pid) : Promise.resolve()).finally(() => {
+        if (pid) liveCliProcesses.delete(pid)
+        reject(reason)
+      })
+      return killing
     }
 
     const onAbort = (): void => {
       abortAndReject(new HarnessError('ABORTED', 'CLI run aborted by user', { retryable: false }))
     }
 
-    const totalTimer = setTimeout(() => {
-      abortAndReject(makeTimeoutErr(`CLI run hit hard limit (${Math.round(maxTotalMs / 60_000)}m)`))
-    }, maxTotalMs)
+    const expire = (message: string, ms: number, rearm: (t: NodeJS.Timeout) => void): NodeJS.Timeout =>
+      setTimeout(() => {
+        if (opts.isWaiting?.()) rearm(expire(message, ms, rearm))
+        else void abortAndReject(makeTimeoutErr(message))
+      }, ms)
 
-    let timer = setTimeout(() => {
-      abortAndReject(makeTimeoutErr('CLI run timed out waiting for output'))
-    }, idleMs)
+    let totalTimer: NodeJS.Timeout = expire(
+      `CLI run hit hard limit (${Math.round(maxTotalMs / 60_000)}m)`,
+      maxTotalMs,
+      (t) => (totalTimer = t)
+    )
+    const idleMessage = 'CLI run timed out waiting for output'
+    let timer: NodeJS.Timeout = expire(idleMessage, idleMs, (t) => (timer = t))
 
     const bump = (): void => {
       if (settled) return
       clearTimeout(timer)
-      timer = setTimeout(() => {
-        abortAndReject(makeTimeoutErr('CLI run timed out waiting for output'))
-      }, idleMs)
+      timer = expire(idleMessage, idleMs, (t) => (timer = t))
     }
 
     opts.signal?.addEventListener('abort', onAbort, { once: true })
+    if (child.pid) liveCliProcesses.set(child.pid, abortAndReject)
 
     child.stdout?.on('data', (chunk: Buffer) => {
       bump()
@@ -795,6 +886,7 @@ function runCliProcess(opts: {
     child.on('error', (err) => {
       if (settled) return
       settled = true
+      if (child.pid) liveCliProcesses.delete(child.pid)
       cleanup()
       reject(err)
     })
@@ -802,6 +894,7 @@ function runCliProcess(opts: {
     child.on('close', (code) => {
       if (settled) return
       settled = true
+      if (child.pid) liveCliProcesses.delete(child.pid)
       cleanup()
       if (buf.trim()) opts.onLine(buf.trim())
       resolve({ code, stderr, stdout })
@@ -850,18 +943,8 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     const env: NodeJS.ProcessEnv = buildChildEnv()
 
     if (this.kind === 'claude') {
-      const args = [
-        '-p',
-        ...(req.model.trim() ? ['--model', req.model.trim()] : []),
-        ...(req.effort ? ['--effort', req.effort] : []),
-        '--no-session-persistence',
-        '--disable-slash-commands',
-        '--permission-mode',
-        isStrict ? 'plan' : 'acceptEdits',
-        '--output-format',
-        'stream-json',
-        '--verbose'
-      ]
+      const hook = req.approveCliTool ? await startApprovalHook(req.approveCliTool) : null
+      const args = buildClaudeArgs({ model: req.model, effort: req.effort, strict: isStrict, settingsPath: hook?.settingsPath })
       let finalText = ''
       let streamedText = ''
       let isErr = false
@@ -876,6 +959,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         env,
         signal,
         didMutate: () => didMutate,
+        isWaiting: () => (hook?.pending() ?? 0) > 0,
         onLine: (line) => {
           try {
             const j = JSON.parse(line) as {
@@ -932,7 +1016,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
             /* ignore non-JSON progress lines */
           }
         }
-      })
+      }).finally(() => hook?.close())
 
       const text = (finalText || streamedText).trim()
       if (isErr || (!text && res.code !== 0)) {
@@ -950,19 +1034,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
 
     if (this.kind === 'codex') {
       const outFile = path.join(os.tmpdir(), `alto-codex-${randomUUID()}.txt`)
-      const args = [
-        'exec',
-        '--json',
-        '--skip-git-repo-check',
-        '-s',
-        isStrict ? 'read-only' : 'workspace-write',
-        '-C',
-        cwd,
-        '-o',
-        outFile,
-        ...(req.model.trim() ? ['-m', req.model.trim()] : []),
-        '-'
-      ]
+      const args = buildCodexArgs({ model: req.model, strict: isStrict, cwd, outFile })
       let lastMsg = ''
       let didMutate = false
       try {
@@ -1043,16 +1115,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     }
 
     // gemini CLI
-    const args = [
-      '-p',
-      '',
-      ...(isStrict ? [] : ['--skip-trust']),
-      '--approval-mode',
-      isStrict ? 'default' : 'auto_edit',
-      '-o',
-      'json',
-      ...(req.model.trim() ? ['-m', req.model.trim()] : [])
-    ]
+    const args = buildGeminiArgs({ model: req.model, strict: isStrict })
     const res = await runCliProcess({
       exe,
       args,

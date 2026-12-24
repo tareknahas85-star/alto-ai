@@ -112,6 +112,7 @@ export interface ToolDefinition {
 
 export type ToolErrorCode =
   | 'UNKNOWN_TOOL'
+  | 'REPEATED_CALL'
   | 'INVALID_JSON'
   | 'INVALID_ARGUMENTS'
   | 'TOOL_TIMEOUT'

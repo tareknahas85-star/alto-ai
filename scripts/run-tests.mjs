@@ -8,7 +8,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const entries = [
   { src: path.join(root, 'tests', 'harness.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-harness-tests.cjs') },
   { src: path.join(root, 'tests', 'batch2.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-batch2-tests.cjs') },
-  { src: path.join(root, 'tests', 'batch3.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-batch3-tests.cjs') }
+  { src: path.join(root, 'tests', 'batch3.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-batch3-tests.cjs') },
+  { src: path.join(root, 'tests', 'fixes.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes-tests.cjs') },
+  { src: path.join(root, 'tests', 'fixes2.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes2-tests.cjs') },
+  { src: path.join(root, 'tests', 'fixes3.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-fixes3-tests.cjs') }
 ]
 
 // Pure-Node build: zero Electron stub so any accidental electron import fails immediately.

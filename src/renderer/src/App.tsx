@@ -9,6 +9,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { SkillsModal } from './components/SkillsModal'
 import { StepsPanel } from './components/StepsPanel'
+import { waitForHealth } from './lib/boot'
 import { harnessClient } from './lib/harness-client'
 import { applyDocumentLang, getUiStrings, loadSavedLang, saveLang, type UiLang } from './lib/i18n'
 import type {
@@ -300,11 +301,7 @@ export function App(): ReactElement {
       const pState = await window.altoClean.getProviders().catch(() => ({ profiles: [] }))
       if (alive) setProviders(pState)
 
-      let ok = await refreshHealth()
-      if (!ok) {
-        await new Promise((r) => setTimeout(r, 800))
-        ok = await refreshHealth()
-      }
+      const ok = await waitForHealth(refreshHealth, { isAlive: () => alive })
       if (ok && alive) {
         const [list, mcpList, projList, catGroups] = await Promise.all([
           refreshSessions().catch(() => [] as SessionMeta[]),
@@ -369,15 +366,35 @@ export function App(): ReactElement {
     [activeProjectId, projects]
   )
 
+  const [contentHits, setContentHits] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    const q = searchQuery.trim()
+    setContentHits(new Set())
+    if (q.length < 2) return
+    let alive = true
+    const timer = setTimeout(() => {
+      void harnessClient
+        .searchSessions(q)
+        .then((ids) => {
+          if (alive) setContentHits(new Set(ids))
+        })
+        .catch(() => {})
+    }, 250)
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [searchQuery])
+
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return sessions.filter((s) => {
       if (activeProjectId === '__general__' && s.cwd) return false
       if (activeProject && normPath(s.cwd) !== normPath(activeProject.path)) return false
-      if (q && !s.title.toLowerCase().includes(q)) return false
+      if (q && !s.title.toLowerCase().includes(q) && !contentHits.has(s.id)) return false
       return true
     })
-  }, [sessions, activeProjectId, activeProject, searchQuery])
+  }, [sessions, activeProjectId, activeProject, searchQuery, contentHits])
 
   const runningSessionIds = useMemo(
     () => Object.keys(runStates).filter((id) => runStates[id]?.running),
@@ -788,6 +805,7 @@ export function App(): ReactElement {
       ]
     }))
 
+    let waitingOnOwner = false
     try {
       const effectiveAllowFree = opts?.allowFreeOrchestrator === true || Boolean(freeApprovedSessions[runSid])
       const turnPref = sessionModelPrefs[runSid]
@@ -810,7 +828,11 @@ export function App(): ReactElement {
         checkDesign: !opts?.skipDesignCheck && Boolean(targetCwd),
         allowFreeOrchestrator: effectiveAllowFree
       })
-      if (turnResp.status === 'needs_design') {
+      waitingOnOwner = turnResp.status === 'needs_design' || turnResp.status === 'ask_owner'
+      if (turnResp.status === 'step_blocked') {
+        setPendingPrompt(null)
+        setGlobalNote(ui.noteStepBlocked(turnResp.title, turnResp.reason))
+      } else if (turnResp.status === 'needs_design') {
         setDesignOptions(turnResp.options)
         setPendingPrompt({ text, attachments })
       } else if (turnResp.status === 'ask_owner') {
@@ -845,7 +867,7 @@ export function App(): ReactElement {
     } finally {
       unsub()
       patchRunState(runSid, () => EMPTY_RUN_STATE)
-      await loadSessionEvents(runSid)
+      if (!waitingOnOwner) await loadSessionEvents(runSid)
       await refreshSessions()
       if (targetCwd) {
         void harnessClient.getProjectNotebook(targetCwd).then(setNotebook).catch(() => {})

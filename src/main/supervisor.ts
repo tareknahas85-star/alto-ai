@@ -314,8 +314,8 @@ export class HarnessSupervisor {
         } catch {
           /* ignore */
         }
-      }, 1_500)
-      const guardTimer = setTimeout(() => resolve(), 3_000)
+      }, 6_000)
+      const guardTimer = setTimeout(() => resolve(), 8_000)
       child.once('exit', () => {
         clearTimeout(killTimer)
         clearTimeout(guardTimer)

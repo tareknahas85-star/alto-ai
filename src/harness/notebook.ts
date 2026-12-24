@@ -224,6 +224,7 @@ export class NotebookManager {
     const parts = [
       `[PROJECT] ${nb.project.name} — ${nb.project.goal}`,
       `[STEP ${step.id}] ${step.title} (kind=${step.kind}, grade=${step.grade})`,
+      'Do ONLY this step. The other steps run separately; do not start them.',
       step.files.length > 0 ? `[TARGET FILES] ${step.files.join(', ')}` : '',
       step.checks.length > 0
         ? `[VERIFICATION CHECKS]\n${step.checks.map((c) => `- ${c.type}${c.run ? `: ${c.run}` : ''}${c.path ? `: ${c.path}` : ''}`).join('\n')}`

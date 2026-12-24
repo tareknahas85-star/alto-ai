@@ -313,6 +313,7 @@ test('Stages 7-9: StepRunner escalation+undo, mid-step quota handoff, and cross-
     nm.setSteps(ws, [
       { id: 's1', title: 'Write app.txt', kind: 'code', grade: 1, status: 'todo', files: ['app.txt'], checks: [{ type: 'file_exists', path: 'app.txt' }], attempts: [] }
     ])
+    nm.save(ws, { ...nm.load(ws)!, orchestrator: { model: 'x', since: new Date().toISOString(), freeApproved: true } })
 
     let call = 0
     const brain: OrchestratorBrain = {
@@ -348,8 +349,8 @@ test('Stages 7-9: StepRunner escalation+undo, mid-step quota handoff, and cross-
     })
 
     const out = await runner.runStep({ sessionId: 'sess1', cwd: ws, stepId: 's1' })
-    assert.equal(out.outcome, 'verified')
-    assert.equal(out.step.status, 'verified')
+    assert.equal(out.outcome, 'unverified')
+    assert.equal(out.step.status, 'done_unverified')
     assert.ok(out.evidencePath)
     assert.equal(fs.existsSync(path.join(ws, out.evidencePath!)), true)
     assert.equal(q.isOpen({ key: 'or:free', accountId: 'or' }), false)
@@ -498,6 +499,8 @@ test('Addition C (E2E Release Gate): mobile shop site -> 3 design options -> pic
         attempts: []
       }
     ])
+
+    nm.save(ws, { ...nm.load(ws)!, orchestrator: { model: 'x', since: new Date().toISOString(), freeApproved: true } })
 
     const cp = new CheckpointManager(path.join(metaDir, 'sessions'))
     const q = new QuotaLedger(path.join(metaDir, 'q.json'))

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Dirent } from 'node:fs'
 import fs from 'node:fs'
 import path from 'node:path'
+import { decideCliTool } from './cli-approval'
 import { resolveSafePath } from './builtin-tools'
 import type { CheckpointManager, TurnChangesSummary } from './checkpoints'
 import { compactMessages, type LoopAttachment, type LoopMessage } from './compaction'
@@ -19,7 +20,7 @@ import {
 import { hashFileContent, type ProjectStore } from './projects'
 import type { EffortLevel, ProviderCandidate, ProviderRouter } from './providers'
 import type { SessionEvent, SessionStore } from './session-store'
-import type { ToolDefinition, ToolRegistry } from './tools'
+import type { ToolDefinition, ToolExecutionResult, ToolRegistry } from './tools'
 
 const PLANNER_IGNORE = new Set(['node_modules', '.git', 'dist', 'out', '.next', 'coverage'])
 const MAX_PROJECT_RULES_CHARS = 12_000
@@ -286,6 +287,8 @@ function rebuildMessagesFromEvents(
   return { messages, msgSeqs }
 }
 
+const MAX_IDENTICAL_CALLS = 3
+
 export class AgentLoop {
   private readonly sessions: SessionStore
   private readonly tools: ToolRegistry
@@ -357,6 +360,10 @@ export class AgentLoop {
     if (!controller) return false
     controller.abort(new HarnessError('ABORTED', 'Session turn aborted by user', { retryable: false }))
     return true
+  }
+
+  abortAll(): void {
+    for (const sessionId of [...this.activeControllers.keys()]) this.abortSession(sessionId)
   }
 
   async runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
@@ -516,6 +523,9 @@ export class AgentLoop {
       let lastSig = ''
       let repeatCount = 0
       let finalText = ''
+      // A model that keeps issuing the very same call is looping, not working.
+      const sameCalls = new Map<string, number>()
+      let refusedRepeats = 0
       let lastModel = opts.candidates[0]?.model ?? 'unknown'
       let lastProvider = opts.candidates[0]?.providerId ?? 'unknown'
       let steps = 0
@@ -575,6 +585,23 @@ export class AgentLoop {
               cwd: effectiveCwd,
               effort: opts.effort,
               permissionMode: permMode,
+              approveCliTool: (toolName, input) =>
+                decideCliTool(toolName, input, effectiveCwd ?? process.cwd(), async (altoTool, args) => {
+                  if (permMode === 'auto') return true
+                  const outcome = await this.permissions.checkAndAwait({
+                    mode: permMode,
+                    sessionId,
+                    turnId,
+                    callId: `cli_${randomUUID().slice(0, 8)}`,
+                    toolName: altoTool,
+                    parsedArgs: args,
+                    allowedUrls,
+                    signal: controller.signal,
+                    onRequest: (ev) => this.emit(sessionId, ev),
+                    onResolved: (ev) => this.emit(sessionId, ev)
+                  })
+                  return outcome === 'allow'
+                }),
               onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta }),
               onCliToolEvent: (ev) => {
                 if (ev.phase === 'start') {
@@ -763,8 +790,20 @@ export class AgentLoop {
             }
           }
 
-          const result =
-            permOutcome === 'deny'
+          const signature = `${call.name}\n${call.arguments}`
+          const timesRun = sameCalls.get(signature) ?? 0
+          sameCalls.set(signature, timesRun + 1)
+          const repeated = timesRun >= MAX_IDENTICAL_CALLS
+          if (repeated) refusedRepeats += 1
+
+          const result: ToolExecutionResult = repeated
+            ? {
+                content: `Error: you already ran "${call.name}" with exactly these arguments ${MAX_IDENTICAL_CALLS} times. Use the result you have, do something else, or finish and say what is missing.`,
+                isError: true,
+                errorCode: 'REPEATED_CALL' as const,
+                durationMs: 0
+              }
+            : permOutcome === 'deny'
               ? {
                   content: `Error: permission denied by user for tool "${call.name}". Respect this decision and ask how the user would like to proceed.`,
                   isError: true,
@@ -779,6 +818,9 @@ export class AgentLoop {
                   spillDir,
                   extraTools: opts.extraTools
                 })
+
+          // Anything that may have changed the workspace makes re-reading it legitimate again.
+          if (!result.isError && (CHECKPOINTED_TOOLS.has(call.name) || call.name === 'shell_exec')) sameCalls.clear()
 
           if (!result.isError && checkpointTarget && this.checkpoints) {
             try {
@@ -827,6 +869,11 @@ export class AgentLoop {
             lastSig = ''
             repeatCount = 0
           }
+        }
+
+        if (refusedRepeats >= MAX_IDENTICAL_CALLS) {
+          finalText = '⏸ وقّفت هالدور: الموديل ضل يعيد نفس الأمر بلا تقدّم. جرّب موديل أقوى أو عدّل الطلب.'
+          break
         }
 
         if (stuckInjected) {

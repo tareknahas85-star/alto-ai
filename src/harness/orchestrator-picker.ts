@@ -126,6 +126,29 @@ export function pickOrchestrator(
   }
 }
 
+/** The model the owner picked by hand, if it can be used right now; otherwise the automatic pick. */
+export function chooseOrchestrator(
+  cards: ModelCard[],
+  quota: QuotaLedger,
+  settings: OrchestratorSettings = DEFAULT_ORCHESTRATOR_SETTINGS,
+  chosen?: { providerId?: string; modelId?: string },
+  now: number = Date.now()
+): OrchestratorPick {
+  if (chosen?.providerId) {
+    const card = cards.find(
+      (c) =>
+        c.accountId === chosen.providerId &&
+        (!chosen.modelId || c.modelId === chosen.modelId) &&
+        !isCardExpired(c, now) &&
+        quota.isOpen(c, now) &&
+        (!settings.confidential || (c.confidentialOk && c.cost !== 'free'))
+    )
+    // Naming a free model is itself the consent that the automatic pick would ask for.
+    if (card) return { kind: 'use', card }
+  }
+  return pickOrchestrator(cards, quota, settings, now)
+}
+
 export function pickStepExecutor(opts: {
   grade: StepGrade
   kind: string
@@ -136,6 +159,8 @@ export function pickStepExecutor(opts: {
   excludeKeys?: string[]
   minGrade?: StepGrade
   now?: number
+  /** Free models are used only after the owner said yes. */
+  allowFree?: boolean
 }): ModelCard | undefined {
   const now = opts.now ?? Date.now()
   const effectiveGrade = Math.max(opts.grade, opts.minGrade ?? 1) as StepGrade
@@ -157,7 +182,7 @@ export function pickStepExecutor(opts: {
   const intent: 'orchestrator' | 'coding' | 'general' =
     opts.kind === 'code' || opts.kind === 'ui' ? 'coding' : 'general'
 
-  const freeCards = open.filter((c) => c.cost === 'free')
+  const freeCards = opts.allowFree ? open.filter((c) => c.cost === 'free') : []
   const paidCards = open.filter((c) => c.cost !== 'free')
 
   if (effectiveGrade <= 2) {
@@ -194,4 +219,9 @@ export function pickCrossVendorReviewer(
     return true
   })
   return strongest(candidates.filter((c) => c.cost !== 'free'), 'orchestrator') ?? strongest(candidates, 'orchestrator')
+}
+
+/** Moves (or inserts) the chosen candidate to the front of a fallback list. */
+export function putFirst<T extends { providerId: string; model: string }>(list: T[], first: T): T[] {
+  return [first, ...list.filter((c) => c.providerId !== first.providerId || c.model !== first.model)]
 }

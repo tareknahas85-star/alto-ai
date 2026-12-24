@@ -380,6 +380,19 @@ export class SessionStore {
     return { events, recoveredTruncatedTail }
   }
 
+  /** Chats whose messages (either side) contain the query. */
+  searchSessionIds(query: string): string[] {
+    const q = query.trim().toLowerCase()
+    if (!q) return []
+    return this.listSessions()
+      .filter((s) =>
+        this.readEvents(s.id).events.some(
+          (ev) => (ev.type === 'user/message' || ev.type === 'assistant/message') && ev.text?.toLowerCase().includes(q)
+        )
+      )
+      .map((s) => s.id)
+  }
+
   recoverInterruptedTurn(sessionId: string): SessionEvent[] {
     const { events } = this.readEvents(sessionId)
     const appended: SessionEvent[] = []

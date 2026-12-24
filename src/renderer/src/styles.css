@@ -1529,3 +1529,10 @@ html, body, #root {
   max-height: 220px;
   overflow: auto;
 }
+
+/* the steps panel is a third column, not a second row */
+.app-shell:has(> .steps-panel) { grid-template-columns: 276px minmax(0, 1fr) auto; }
+.steps-panel { min-height: 0; overflow: hidden; }
+/* never split a short cell such as a row number */
+.md-table th, .md-table td { word-break: normal; overflow-wrap: normal; }
+.md-table td:first-child { white-space: nowrap; }

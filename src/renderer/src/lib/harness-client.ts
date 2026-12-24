@@ -171,6 +171,11 @@ class HarnessClient {
     }
   }
 
+  async searchSessions(query: string): Promise<string[]> {
+    const { status, data } = await this.req<{ ids?: string[] }>(`/v1/sessions/search?q=${encodeURIComponent(query)}`)
+    return status === 200 && Array.isArray(data.ids) ? data.ids : []
+  }
+
   async listSessions(): Promise<SessionMeta[]> {
     const { status, data } = await this.req<{ sessions?: SessionMeta[]; error?: string }>('/v1/sessions')
     if (status < 200 || status >= 300 || !Array.isArray(data.sessions)) {
@@ -243,12 +248,14 @@ class HarnessClient {
     | { status: 'completed'; result: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number } }
     | { status: 'needs_design'; options: import('../types').DesignOption[] }
     | { status: 'ask_owner'; pick: Extract<import('../types').OrchestratorStateResponse['pick'], { kind: 'ask_owner' }> }
+    | { status: 'step_blocked'; title: string; reason: string }
   > {
     const { status, data } = await this.req<{
       status?: 'needs_design' | 'ask_owner'
       options?: import('../types').DesignOption[]
       pick?: Extract<import('../types').OrchestratorStateResponse['pick'], { kind: 'ask_owner' }>
       result?: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }
+      stepResult?: { reason?: string; step: { title: string } }
       error?: string
       code?: string
     }>(`/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
@@ -260,6 +267,9 @@ class HarnessClient {
     }
     if (status === 200 && data.status === 'ask_owner' && data.pick) {
       return { status: 'ask_owner', pick: data.pick }
+    }
+    if (status === 200 && data.status === 'ask_owner' && data.stepResult) {
+      return { status: 'step_blocked', title: data.stepResult.step.title, reason: data.stepResult.reason ?? '' }
     }
     if (status !== 200 || !data.result) {
       const err = new Error(data.error ?? `Request failed (${status})`) as Error & { code?: string }

@@ -93,6 +93,7 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
 
   return (
     <aside
+      className="steps-panel"
       style={{
         width: 310,
         maxWidth: '90vw',

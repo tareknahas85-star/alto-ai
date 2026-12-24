@@ -169,6 +169,7 @@ export interface UiStrings {
   noteAddProjectFail: (err: string) => string
   noteSendFail: (err: string) => string
   noteAborted: string
+  noteStepBlocked: (title: string, reason: string) => string
   noteInboxQueued: string
   noteInboxClaimed: string
   noteAborting: string
@@ -539,6 +540,7 @@ const AR: UiStrings = {
   noteAddProjectFail: (err) => `ما قدرنا نضيف المشروع: ${err}`,
   noteSendFail: (err) => `ما قدرنا نبعت الرسالة: ${err}`,
   noteAborted: 'وقّفناها.',
+  noteStepBlocked: (title, reason) => `الخطوة «${title}» وقفت وبدها قرارك (${reason}).`,
   noteInboxQueued: 'وصلت رسالتك ورح تنضاف بأول الخطوة الجاية...',
   noteInboxClaimed: 'انضافت رسالتك وسط الشغل',
   noteAborting: 'عم يوقّف المهمة والعمليات...',
@@ -904,6 +906,7 @@ const EN: UiStrings = {
   noteAddProjectFail: (err) => `Failed to add project: ${err}`,
   noteSendFail: (err) => `Failed to send message: ${err}`,
   noteAborted: 'Stopped.',
+  noteStepBlocked: (title, reason) => `Step "${title}" is blocked and needs your decision (${reason}).`,
   noteInboxQueued: 'Message queued — will be injected at the next step...',
   noteInboxClaimed: 'Mid-run message applied',
   noteAborting: 'Stopping task and child processes...',
