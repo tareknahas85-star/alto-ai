@@ -6,7 +6,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { CapabilityDefaults, pinnedProfile, sortByCapability } from '../src/harness/capability-models'
 import { registerMediaTools } from '../src/harness/media-tools'
+import { clampVideoSeconds, generateOmniVideo } from '../src/harness/omni-video'
 import { needsNativeMediaTools, requestedCapability } from '../src/harness/orchestrator'
+import { PermissionGate } from '../src/harness/permissions'
 import type { ConfiguredProviderProfile } from '../src/harness/providers'
 import { HarnessServer } from '../src/harness/server'
 import { ToolRegistry } from '../src/harness/tools'
@@ -28,9 +30,14 @@ test('models are sorted by what Alto can really use them for', () => {
       mediaModels: [
         { id: 'gemini-3.1-flash-image', methods: ['generateContent'] },
         { id: 'gemini-3.8-flash-tts', methods: ['generateContent'] },
-        { id: 'veo-3.0-generate-001', methods: ['predictLongRunning'] },
+        { id: 'gemini-omni-1.2-flash', methods: ['generateContent'] },
         { id: 'gemini-embedding-001', methods: ['embedContent'] }
       ]
+    },
+    {
+      profile: paid,
+      chatModels: [],
+      mediaModels: ['gemini-omni-flash-preview', 'gemini-omni-1.2-flash'].map((id) => ({ id, methods: ['generateContent'] }))
     },
     { profile: profile('oai', 'openai'), chatModels: [{ id: 'gpt-5.2', isFree: false }], mediaModels: [] },
     { profile: profile('ds', 'deepseek'), chatModels: [{ id: 'deepseek-chat', isFree: false }], mediaModels: [] },
@@ -39,7 +46,7 @@ test('models are sorted by what Alto can really use them for', () => {
   const ids = (cap: keyof typeof sorted): string[] => sorted[cap].map((o) => `${o.profileId}:${o.modelId}`)
   assert.deepEqual(ids('image'), ['free:gemini-3.1-flash-image', 'oai:gpt-image-1'])
   assert.deepEqual(ids('speech'), ['free:gemini-3.8-flash-tts', 'oai:gpt-4o-mini-tts'])
-  assert.deepEqual(ids('video'), ['free:veo-3.0-generate-001'])
+  assert.deepEqual(ids('video'), ['paid:gemini-omni-1.2-flash'])
   assert.deepEqual(ids('audio'), ['free:gemini-3.8-flash', 'oai:whisper-1'])
   assert.deepEqual(ids('vision'), ['free:gemini-3.8-flash', 'oai:gpt-5.2'])
   assert.deepEqual(ids('documents'), ['free:gemini-3.8-flash', 'oai:gpt-5.2', 'ds:deepseek-chat'])
@@ -89,7 +96,7 @@ test('media tools call only the chosen key and model, even when it fails', async
   const picks = {
     image: { profileId: 'free', modelId: 'gemini-3.1-flash-image' },
     speech: { profileId: 'free', modelId: 'gemini-3.8-flash-tts' },
-    video: { profileId: 'free', modelId: 'veo-3.0-generate-001' },
+    video: { profileId: 'free', modelId: 'gemini-omni-1.2-flash' },
     audio: { profileId: 'free', modelId: 'gemini-3.5-flash-lite' }
   } as Record<string, { profileId: string; modelId: string }>
   registerMediaTools(tools, () => [paid, free, profile('oai', 'openai')], { fetchImpl, capabilityDefault: (c) => picks[c] })
@@ -100,7 +107,7 @@ test('media tools call only the chosen key and model, even when it fails', async
   }
   assert.deepEqual(await run('media_generate_image', { prompt: 'cat' }), ['key-free gemini-3.1-flash-image:generateContent'])
   assert.deepEqual(await run('media_generate_audio', { text: 'hi' }), ['key-free gemini-3.8-flash-tts:generateContent'])
-  assert.deepEqual(await run('media_generate_video', { prompt: 'rain' }), ['key-free veo-3.0-generate-001:predictLongRunning'])
+  assert.deepEqual(await run('media_generate_video', { prompt: 'rain' }), ['key-free https://generativelanguage.googleapis.com/v1beta/interactions'])
   assert.deepEqual(await run('media_analyze', { path: 'a.wav' }), ['key-free gemini-3.5-flash-lite:generateContent'])
 })
 
@@ -173,4 +180,59 @@ test('a document request goes only to the model chosen for documents', async () 
     await srv.stop()
     api.close()
   }
+})
+
+/** A stand-in for Google that answers the video request with `item` and serves the file on the second check. */
+function fakeOmni(item: Record<string, unknown>): { calls: string[]; body: () => Record<string, unknown>; fetchImpl: typeof fetch } {
+  const calls: string[] = []
+  let body: Record<string, unknown> = {}
+  let checks = 0
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input).replace('https://generativelanguage.googleapis.com/v1beta/', '')
+    calls.push(`${(init?.headers as Record<string, string>)['x-goog-api-key']} ${url}`)
+    if (url === 'interactions') {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      return Response.json({ status: 'completed', steps: [{ type: 'thought' }, { type: 'model_output', content: [item] }] })
+    }
+    if (url.includes(':download')) return new Response('MP4DATA')
+    return Response.json({ state: ++checks > 1 ? 'ACTIVE' : 'PROCESSING' })
+  }) as typeof fetch
+  return { calls, body: () => body, fetchImpl }
+}
+
+const omniRequest = { apiKey: 'k', model: 'gemini-omni-1.2-flash', prompt: 'rain', aspectRatio: '9:16', seconds: 5, wait: async () => {} }
+
+test('a video is requested from Gemini Omni, waited for and downloaded', async () => {
+  const google = fakeOmni({ type: 'video', uri: 'https://elsewhere.test/v1beta/files/abc-1:download?alt=media' })
+  const video = await generateOmniVideo({ ...omniRequest, fetchImpl: google.fetchImpl })
+  assert.equal(video.toString(), 'MP4DATA')
+  assert.deepEqual(google.calls, ['k interactions', 'k files/abc-1', 'k files/abc-1', 'k files/abc-1:download?alt=media'])
+  assert.deepEqual(google.body(), {
+    model: 'gemini-omni-1.2-flash',
+    input: 'rain',
+    response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p', duration: '5s', delivery: 'uri' }
+  })
+})
+
+test('a small video can come inside the answer, and an answer without one is an error', async () => {
+  const inline = fakeOmni({ type: 'video', data: Buffer.from('MP4').toString('base64') })
+  assert.equal((await generateOmniVideo({ ...omniRequest, fetchImpl: inline.fetchImpl })).toString(), 'MP4')
+  const refused = fakeOmni({ type: 'text', text: 'not allowed' })
+  await assert.rejects(generateOmniVideo({ ...omniRequest, fetchImpl: refused.fetchImpl }), /not allowed/)
+  assert.equal(refused.calls.length, 1)
+})
+
+test('with no pick, the video goes to the paid key', async () => {
+  const google = fakeOmni({ type: 'video', data: 'AAAA' })
+  const tools = new ToolRegistry()
+  registerMediaTools(tools, () => [free, paid], { fetchImpl: google.fetchImpl })
+  await tools.get('media_generate_video')!.execute({ prompt: 'rain' }, { cwd: mkTmp(), sessionId: 's', turnId: 't' } as never)
+  assert.deepEqual(google.calls, ['key-paid interactions'])
+})
+
+test('a video asks first and shows its cost, because it is billed per second', () => {
+  const card = new PermissionGate().requiresApproval('smart', 's', 'media_generate_video', { prompt: 'rain', durationSeconds: 10 })
+  assert.equal(card.needed, true)
+  assert.match(card.summary, /10 .*\$0\.70/)
+  assert.deepEqual([undefined, 1, 99, 'x'].map(clampVideoSeconds), [5, 3, 15, 5])
 })

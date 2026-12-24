@@ -1,3 +1,11 @@
+import {
+  clampVideoSeconds,
+  DEFAULT_VIDEO_SECONDS,
+  generateOmniVideo,
+  MAX_VIDEO_SECONDS,
+  MIN_VIDEO_SECONDS,
+  OMNI_VIDEO_MODEL
+} from './omni-video'
 import { OPENAI_IMAGE_MODEL, OPENAI_SPEECH_MODEL, pinnedProfile, type Capability, type CapabilityChoice } from './capability-models'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -949,15 +957,19 @@ export function registerMediaTools(
   registry.register({
     name: 'media_generate_video',
     description:
-      'Generate a short MP4 video from a text prompt using Google Veo API (requires Gemini API key with Veo access).',
+      'Generate one short MP4 video (720p, with sound) from a text prompt using Gemini Omni. Costs real money per second on a paid Gemini key: call it once per requested video and never retry on your own.',
     category: 'core',
-    timeoutMs: 180_000,
+    timeoutMs: 420_000,
     parameters: {
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'Detailed description of the video scene.' },
         outputPath: { type: 'string', description: 'Optional output MP4 path inside workspace.' },
-        aspectRatio: { type: 'string', description: 'Optional aspect ratio (16:9 or 9:16).' }
+        aspectRatio: { type: 'string', description: 'Optional aspect ratio (16:9 or 9:16).' },
+        durationSeconds: {
+          type: 'number',
+          description: `Length in seconds, ${MIN_VIDEO_SECONDS} to ${MAX_VIDEO_SECONDS}. Default ${DEFAULT_VIDEO_SECONDS}; go longer only when the user asks.`
+        }
       },
       required: ['prompt']
     },
@@ -974,82 +986,25 @@ export function registerMediaTools(
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_generate_video.')
       }
-      const geminiKey = getGeminiKey(profiles, envKeyAllowed)
+      // Google sells video on paid keys only, so a paid account goes first.
+      const paidFirst = [...profiles].sort((a, b) => Number(b.costTier === 'paid_key') - Number(a.costTier === 'paid_key'))
+      const geminiKey = getGeminiKey(paidFirst, envKeyAllowed)
+      if (!geminiKey) throw new Error('توليد الفيديو بدو مفتاح Gemini مدفوع. ضيفو من الإعدادات.')
 
-      if (!geminiKey) {
-        return 'لتوليد الفيديو (MP4)، أضف مفتاح Gemini API يدعم Google Veo داخل الإعدادات.'
-      }
-
-      const veoModels = pinnedModel ? [pinnedModel] : ['veo-3.0-generate-001', 'veo-2.0-generate-001']
-      let startJson: { name?: string } | null = null
-      let chosenVeo = veoModels[0]
-      let lastVeoErr = ''
-      for (const vm of veoModels) {
-        chosenVeo = vm
-        const startRes = await doFetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${vm}:predictLongRunning`,
-          {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'x-goog-api-key': geminiKey
-            },
-            body: JSON.stringify({
-              instances: [{ prompt }],
-              parameters: { aspectRatio, sampleCount: 1 }
-            }),
-              signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
-          }
-        )
-        if (startRes.ok) {
-          startJson = (await startRes.json()) as { name?: string }
-          break
-        }
-        const errText = await startRes.text().catch(() => '')
-        lastVeoErr = `${vm} (${startRes.status}): ${errText.slice(0, 180)}`
-      }
-
-      if (!startJson) {
-        return `تعذّر بدء توليد الفيديو عبر Google Veo: تأكد أن باقة مفتاح Gemini لديك تفعّل نموذج Veo. التفاصيل: ${lastVeoErr}`
-      }
-
-      const opName = startJson.name
-      if (!opName) throw new Error('Veo API did not return an operation name.')
-
-      for (let i = 0; i < 30; i++) {
-        await sleepAbortable(5000, ctx.signal)
-        const pollRes = await doFetch(
-          `https://generativelanguage.googleapis.com/v1beta/${opName}`,
-          { headers: { 'x-goog-api-key': geminiKey }, signal: ctx.signal }
-        )
-        if (!pollRes.ok) continue
-        const pollJson = (await pollRes.json()) as {
-          done?: boolean
-          error?: { message?: string }
-          response?: {
-            generateVideoResponse?: {
-              generatedSamples?: Array<{ video?: { uri?: string } }>
-            }
-          }
-        }
-        if (pollJson.error) {
-          throw new Error(`Veo generation error: ${pollJson.error.message ?? 'unknown'}`)
-        }
-        if (pollJson.done) {
-          const uri = pollJson.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri
-          if (!uri) throw new Error('Veo completed without returning a video URI.')
-          const dlRes = await doFetch(uri, {
-            headers: { 'x-goog-api-key': geminiKey },
-            signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000)
-          })
-          if (!dlRes.ok) throw new Error(`Failed to download generated video (${dlRes.status})`)
-          const buf = Buffer.from(await dlRes.arrayBuffer())
-          writeAtomicBinary(outPath, buf)
-          return `Generated video saved: ${outPath} (${(buf.length / 1024).toFixed(1)} KB, engine: ${chosenVeo})`
-        }
-      }
-
-      throw new Error('انتهت مهلة انتظار توليد الفيديو من Google Veo.')
+      const model = pinnedModel ?? OMNI_VIDEO_MODEL
+      const seconds = clampVideoSeconds(args.durationSeconds)
+      const video = await generateOmniVideo({
+        apiKey: geminiKey,
+        model,
+        prompt,
+        aspectRatio,
+        seconds,
+        fetchImpl: doFetch,
+        wait: (ms) => sleepAbortable(ms, ctx.signal),
+        signal: ctx.signal
+      })
+      writeAtomicBinary(outPath, video)
+      return `Generated video saved: ${outPath} (${(video.length / 1024).toFixed(1)} KB, ${seconds}s, engine: ${model})`
     }
   })
 }

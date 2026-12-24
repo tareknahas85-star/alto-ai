@@ -80,7 +80,7 @@ export function inferModalities(modelId: string, preset: string): {
   if (/tts|audio/.test(id)) {
     output.push('audio')
   }
-  if (/veo|video/.test(id)) {
+  if (/veo|video|gemini-omni/.test(id)) {
     output.push('video')
   }
   return { input, output }

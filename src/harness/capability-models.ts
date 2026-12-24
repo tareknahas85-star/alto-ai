@@ -109,7 +109,8 @@ export async function listGeminiModels(apiKey: string, fetchImpl: typeof fetch =
 
 function mediaCapability(model: GeminiModel): Capability | undefined {
   const can = (method: string): boolean => model.methods.includes(method)
-  if (/veo/i.test(model.id)) return can('predictLongRunning') ? 'video' : undefined
+  // The unnumbered preview names no longer answer.
+  if (/omni/i.test(model.id)) return /^gemini-omni-\d/i.test(model.id) ? 'video' : undefined
   if (/tts/i.test(model.id)) return can('generateContent') ? 'speech' : undefined
   if (/imagen/i.test(model.id)) return can('predict') ? 'image' : undefined
   if (/image|nano-banana/i.test(model.id)) return can('generateContent') ? 'image' : undefined
@@ -138,6 +139,8 @@ export function sortByCapability(sources: CapabilitySource[]): Record<Capability
     }
     for (const model of mediaModels) {
       const capability = mediaCapability(model)
+      // Google sells video on paid keys only.
+      if (capability === 'video' && resolveCostTier(profile, false) === 'free') continue
       if (capability) add(capability, model.id, false)
     }
     if (profile.preset === 'openai') {

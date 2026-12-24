@@ -649,7 +649,7 @@ const AR: UiStrings = {
   capDescriptions: {
     image: 'صور ولوغوهات وبوسترات.',
     speech: 'قراءة نص بصوت.',
-    video: 'مقاطع فيديو من وصف.',
+    video: 'مقاطع من 3 لـ 15 ثانية. بدها مفتاح Gemini مدفوع، حوالي $0.07 للثانية.',
     audio: 'تفريغ الملفات الصوتية والمايكروفون.',
     vision: 'ملفات على جهازك. الصورة الملصوقة بالمحادثة بيقراها نموذج المحادثة نفسو. الفيديو بيقراه Gemini بس.',
     documents: 'النموذج اللي بيكتب المستند وبيستعمل أدوات Alto.'
@@ -1069,7 +1069,7 @@ const EN: UiStrings = {
   capDescriptions: {
     image: 'Pictures, logos and posters.',
     speech: 'Reads text aloud.',
-    video: 'Video clips from a description.',
+    video: 'Clips of 3 to 15 seconds. Needs a paid Gemini key, about $0.07 per second.',
     audio: 'Transcribes audio files and the microphone.',
     vision: 'Files on your computer. A picture pasted into a chat is read by the chat model itself. Only Gemini reads video.',
     documents: 'The model that writes the document using Alto\'s tools.'

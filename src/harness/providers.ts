@@ -1122,7 +1122,7 @@ export async function testProviderProfile(
 }
 
 export const GEMINI_NOT_CHAT_RE =
-  /gemini-2\.5-flash-lite|computer-use|transcribe|embed|imagen|veo|aqa|bison|gecko|tts|audio|live|robotics|deep-research|learnlm|decision|nano-banana|image|gemma-3-(1|4|12)b|-exp\b|experimental/i
+  /gemini-2\.5-flash-lite|computer-use|transcribe|embed|imagen|veo|omni|aqa|bison|gecko|tts|audio|live|robotics|deep-research|learnlm|decision|nano-banana|image|gemma-3-(1|4|12)b|-exp\b|experimental/i
 
 const NVIDIA_NOT_CHAT =
   /starcoder|gemma-3-(1|4|12)b|detector|calibration|ising|-e4b|embed|rerank|retriev|guard|safety|reward|-vl\b|vl-|clip|parse|whisper|tts|riva|canary|parakeet|image|diffusion|flux|sdxl|stable|cosmos|gliner|nemoguard|content-safety|topic-control|jailbreak|segment|ocr|paddle|bge|e5-|arctic-embed|nv-embed|nvclip|fuyu|neva|kosmos|deplot|audio|speech|translate|sana|trellis|usdcode|molmim|genmol|diffdock|esm|alphafold|boltz|evo2|proteinmpnn|rfdiffusion/i

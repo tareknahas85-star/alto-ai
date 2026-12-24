@@ -1,3 +1,4 @@
+import { clampVideoSeconds, estimatedVideoCost } from './omni-video'
 import { randomUUID } from 'node:crypto'
 
 export type PermissionMode = 'smart' | 'strict' | 'auto'
@@ -247,14 +248,22 @@ export class PermissionGate {
       }
     }
 
+    if (toolName === 'media_generate_video') {
+      return {
+        needed: true,
+        risk: 'medium',
+        summary: `توليد فيديو ${clampVideoSeconds(parsedArgs.durationSeconds)} ثواني — حوالي ${estimatedVideoCost(parsedArgs.durationSeconds)} من رصيد Gemini`,
+        details: typeof parsedArgs.prompt === 'string' ? parsedArgs.prompt : JSON.stringify(parsedArgs)
+      }
+    }
+
     if (
       toolName === 'fs_write' ||
       toolName === 'fs_edit' ||
       toolName === 'fs_mkdir' ||
       toolName === 'doc_write' ||
       toolName === 'media_generate_image' ||
-      toolName === 'media_generate_audio' ||
-      toolName === 'media_generate_video'
+      toolName === 'media_generate_audio'
     ) {
       if (mode === 'smart') {
         return { needed: false, risk: 'medium', summary: '', details: '' }
