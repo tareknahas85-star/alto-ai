@@ -501,6 +501,12 @@ export class HarnessServer {
         }
       }
 
+      const filesMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/files$/)
+      if (method === 'GET' && filesMatch) {
+        sendJson(req, res, 200, { files: this.sessions.listWorkspaceFiles(decodeURIComponent(filesMatch[1])) })
+        return
+      }
+
       const eventsMatch = pathname.match(/^\/v1\/sessions\/([^/]+)\/events$/)
       if (method === 'GET' && eventsMatch) {
         const sessionId = decodeURIComponent(eventsMatch[1])

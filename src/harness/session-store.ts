@@ -236,6 +236,23 @@ export class SessionStore {
     return finalMeta
   }
 
+  /** Files made in the chat's own folder, which are deleted with it. Projects live elsewhere and are not touched. */
+  listWorkspaceFiles(sessionId: string): string[] {
+    this.assertValidId(sessionId)
+    const root = path.join(this.sessionDir(sessionId), 'workspace')
+    const files: string[] = []
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === '.git') continue
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) walk(full)
+        else files.push(path.relative(root, full).replace(/\\/g, '/'))
+      }
+    }
+    if (fs.existsSync(root)) walk(root)
+    return files.sort()
+  }
+
   deleteSession(sessionId: string): boolean {
     this.assertValidId(sessionId)
     const dir = this.sessionDir(sessionId)

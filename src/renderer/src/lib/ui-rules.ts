@@ -9,3 +9,17 @@ export function modeForNewChat(current: RoutingMode): RoutingMode {
 export function listDirection(items: string[]): 'rtl' | 'ltr' {
   return items.some((item) => /[\u0591-\u08FF]/.test(item)) ? 'rtl' : 'ltr'
 }
+
+const FILES_NAMED_IN_WARNING = 5
+
+/** The question before deleting a chat; `files` is null when they could not be listed. */
+export function deleteChatMessage(
+  files: string[] | null,
+  text: { ask: string; count: (n: number) => string; more: (n: number) => string; unknown: string; hint: string }
+): string {
+  if (files === null) return [text.ask, '', text.unknown, text.hint].join('\n')
+  if (files.length === 0) return text.ask
+  const named = files.slice(0, FILES_NAMED_IN_WARNING).map((file) => `• ${file}`)
+  const rest = files.length - named.length
+  return [text.ask, '', text.count(files.length), ...named, ...(rest > 0 ? [text.more(rest)] : []), '', text.hint].join('\n')
+}

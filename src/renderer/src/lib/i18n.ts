@@ -1,3 +1,4 @@
+import { deleteChatMessage } from './ui-rules'
 import type { Capability } from '../types'
 export type UiLang = 'ar' | 'en'
 
@@ -45,7 +46,7 @@ export interface UiStrings {
   off: string
   saveSync: string
   saving: string
-  confirmDeleteSession: string
+  confirmDeleteSession: (files: string[] | null) => string
   confirmRemoveProject: string
   confirmDeleteServer: string
   confirmUnsavedClose: string
@@ -461,7 +462,14 @@ const AR: UiStrings = {
   off: 'موقوف',
   saveSync: 'احفظ وزامن',
   saving: 'عم يحفظ...',
-  confirmDeleteSession: 'أكيد بدك تحذف هي المحادثة؟',
+  confirmDeleteSession: (files) =>
+    deleteChatMessage(files, {
+      ask: 'أكيد بدك تحذف هي المحادثة؟',
+      count: (n) => `⚠️ معها رح تنمسح نهائياً الملفات يلي انعملت فيها (${n})، وما بتروح لسلة المحذوفات:`,
+      more: (n) => `و${n} غيرها`,
+      unknown: '⚠️ ما قدرت اقرأ ملفاتها. إذا انعمل فيها ملفات، رح تنمسح نهائياً معها.',
+      hint: 'إذا بتلزمك، الغي وانسخها لمكان تاني أول.'
+    }),
   confirmRemoveProject: 'أكيد بدك تشيل هالمشروع من القائمة؟ (الملفات ما بتنحذف)',
   confirmDeleteServer: 'أكيد بدك تحذف هاد السيرفر؟',
   confirmUnsavedClose: 'في تعديلات ما انحفظت — متأكد بدك تسكّر؟',
@@ -881,7 +889,14 @@ const EN: UiStrings = {
   off: 'OFF',
   saveSync: 'Save & Sync',
   saving: 'Saving...',
-  confirmDeleteSession: 'Delete this chat?',
+  confirmDeleteSession: (files) =>
+    deleteChatMessage(files, {
+      ask: 'Delete this chat?',
+      count: (n) => `⚠️ The files made in it (${n}) are permanently deleted too, not sent to the Recycle Bin:`,
+      more: (n) => `and ${n} more`,
+      unknown: '⚠️ Its files could not be read. Any files made in it are permanently deleted too.',
+      hint: 'To keep them, cancel and copy them somewhere else first.'
+    }),
   confirmRemoveProject: 'Remove this project from the list? (Files on disk are kept)',
   confirmDeleteServer: 'Delete this MCP server?',
   confirmUnsavedClose: 'You have unsaved changes — close anyway?',

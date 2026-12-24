@@ -12,6 +12,7 @@ import { PermissionGate } from '../src/harness/permissions'
 import type { ConfiguredProviderProfile } from '../src/harness/providers'
 import { HarnessServer } from '../src/harness/server'
 import { ToolRegistry } from '../src/harness/tools'
+import { getUiStrings } from '../src/renderer/src/lib/i18n'
 import { transcribeWithGoogleOrFallback } from '../src/harness/voice'
 
 const mkTmp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'alto-cap-'))
@@ -235,4 +236,28 @@ test('a video asks first and shows its cost, because it is billed per second', (
   assert.equal(card.needed, true)
   assert.match(card.summary, /10 .*\$0\.70/)
   assert.deepEqual([undefined, 1, 99, 'x'].map(clampVideoSeconds), [5, 3, 15, 5])
+})
+
+test('deleting a chat names the files that go with it', async () => {
+  const sessionsRoot = path.join(mkTmp(), 'sessions')
+  const srv = new HarnessServer({ sessionsRoot, includeVirtualCli: false })
+  const { url, token } = await srv.start()
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+  try {
+    const created = (await (await fetch(`${url}/v1/sessions`, { method: 'POST', headers, body: '{}' })).json()) as { session: { id: string } }
+    const list = async (): Promise<string[]> =>
+      ((await (await fetch(`${url}/v1/sessions/${created.session.id}/files`, { headers })).json()) as { files: string[] }).files
+    assert.deepEqual(await list(), [])
+    const workspace = path.join(sessionsRoot, created.session.id, 'workspace')
+    fs.mkdirSync(path.join(workspace, 'brand'), { recursive: true })
+    fs.mkdirSync(path.join(workspace, 'node_modules'), { recursive: true })
+    for (const file of ['sea.mp4', 'brand/logo.png', 'node_modules/x.js']) fs.writeFileSync(path.join(workspace, file), 'x')
+    assert.deepEqual(await list(), ['brand/logo.png', 'sea.mp4'])
+  } finally {
+    await srv.stop()
+  }
+  const ask = getUiStrings('en').confirmDeleteSession
+  assert.equal(ask([]), 'Delete this chat?')
+  assert.match(ask(['a', 'b', 'c', 'd', 'e', 'f', 'g']), /\(7\)[\s\S]*• a\n[\s\S]*• e\nand 2 more/)
+  assert.match(ask(null), /could not be read/)
 })

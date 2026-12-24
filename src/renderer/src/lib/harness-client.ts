@@ -214,6 +214,12 @@ class HarnessClient {
     return data.session
   }
 
+  async listSessionFiles(sessionId: string): Promise<string[]> {
+    const { status, data } = await this.req<{ files?: string[] }>(`/v1/sessions/${encodeURIComponent(sessionId)}/files`)
+    if (status !== 200 || !Array.isArray(data.files)) throw new Error(`HTTP ${status}`)
+    return data.files
+  }
+
   async deleteSession(sessionId: string): Promise<boolean> {
     const { status } = await this.req<{ ok?: boolean }>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE'

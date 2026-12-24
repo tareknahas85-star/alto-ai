@@ -607,7 +607,9 @@ export function App(): ReactElement {
   }
 
   const deleteSession = async (id: string): Promise<void> => {
-    if (!window.confirm(ui.confirmDeleteSession)) return
+    // An unreadable list must still warn, so it is told apart from "no files".
+    const files = await harnessClient.listSessionFiles(id).catch(() => null)
+    if (!window.confirm(ui.confirmDeleteSession(files))) return
     // Stop running turn before deleting session (#36)
     if (runStates[id]?.running) {
       await harnessClient.abort(id).catch(() => {})
