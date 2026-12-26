@@ -10,7 +10,9 @@ import { MemoryStore, registerMemoryTools } from '../src/harness/memory'
 import { ProviderRouter, type LlmCompletionRequest } from '../src/harness/providers'
 import { HarnessServer } from '../src/harness/server'
 import { SessionStore } from '../src/harness/session-store'
+import { registerMediaTools } from '../src/harness/media-tools'
 import { ToolRegistry } from '../src/harness/tools'
+import { queueApproval, removeApproval } from '../src/renderer/src/lib/ui-rules'
 
 const mkTmp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'alto-turn-'))
 
@@ -113,11 +115,20 @@ for (const mode of ['auto', 'plan_execute']) {
   })
 }
 
-test('a CLI model can save to Alto memory with no connector on, and the next turn knows it', async () => {
+test('approvals asked for at the same moment wait their turn, and none is lost', () => {
+  const [first, second] = [{ approvalId: 'a' }, { approvalId: 'b' }]
+  const queue = queueApproval(queueApproval(queueApproval([], first), second), first)
+  assert.deepEqual(queue, [first, second], 'the first stays in front and a repeat is ignored')
+  assert.deepEqual(removeApproval(queue, 'a'), [second])
+  assert.deepEqual(removeApproval(queue, 'b'), [first])
+})
+
+test('a CLI model can use Alto memory and image making with no connector on', async () => {
   const dir = mkTmp()
   const memory = new MemoryStore(path.join(dir, 'memory.json'))
   const tools = new ToolRegistry()
   registerMemoryTools(tools, memory)
+  registerMediaTools(tools, () => [])
   const sessions = new SessionStore(path.join(dir, 'sessions'))
   const loop = new AgentLoop({ sessions, tools, memory, router: new ProviderRouter() })
   const { id } = sessions.createSession({ title: 'm', cwd: dir })
@@ -145,7 +156,7 @@ test('a CLI model can save to Alto memory with no connector on, and the next tur
     })
   try {
     await turn(async (req) => {
-      assert.deepEqual(req.cliTools?.tools.map((t) => t.name), ['memory_save', 'memory_list', 'memory_delete'])
+      assert.deepEqual(req.cliTools?.tools.map((t) => t.name).sort(), ['media_generate_image', 'memory_delete', 'memory_list', 'memory_save'])
       const saved = await req.cliTools!.run('memory_save', { scope: 'global', content: 'The owner likes numbered steps' })
       assert.equal(saved.isError, false, saved.content)
     })

@@ -630,7 +630,7 @@ export function registerMediaTools(
   registry.register({
     name: 'media_generate_image',
     description:
-      'Generate an image from a text prompt and save it to disk using Gemini Imagen / Flash Image, OpenAI, or OpenRouter.',
+      'Generate an image from a text prompt and save it to disk using Gemini Imagen / Flash Image, OpenAI, or OpenRouter. Use it for photos, illustrations, scenes and backgrounds; logos, diagrams and anything with exact text are sharper drawn as SVG or HTML. Each image costs the owner API credit, so make only what was asked for. Say in the answer which engine made each image, or that you drew it with code.',
     category: 'core',
     timeoutMs: 90_000,
     parameters: {

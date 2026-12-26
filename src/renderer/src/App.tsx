@@ -14,7 +14,7 @@ import { StepsPanel } from './components/StepsPanel'
 import { waitForHealth } from './lib/boot'
 import { harnessClient } from './lib/harness-client'
 import { applyDocumentLang, getUiStrings, loadSavedLang, saveLang, type UiLang } from './lib/i18n'
-import { modeForNewChat } from './lib/ui-rules'
+import { modeForNewChat, queueApproval, removeApproval } from './lib/ui-rules'
 import type {
   ApprovalDecision,
   AttachmentInput,
@@ -91,7 +91,8 @@ interface SessionRunState {
   streamText: string
   liveTools: LiveToolCard[]
   statusNote: string
-  pendingApproval: PendingApproval | null
+  /** Waiting approvals, oldest first; the chat shows the first. */
+  approvals: PendingApproval[]
 }
 
 const EMPTY_RUN_STATE: SessionRunState = {
@@ -99,7 +100,7 @@ const EMPTY_RUN_STATE: SessionRunState = {
   streamText: '',
   liveTools: [],
   statusNote: '',
-  pendingApproval: null
+  approvals: []
 }
 
 function loadSavedMode(): RoutingMode {
@@ -409,32 +410,31 @@ export function App(): ReactElement {
   )
 
   const pendingApprovalSessionIds = useMemo(
-    () => Object.keys(runStates).filter((id) => Boolean(runStates[id]?.pendingApproval)),
+    () => Object.keys(runStates).filter((id) => Boolean(runStates[id]?.approvals.length)),
     [runStates]
   )
 
   const syncPendingApprovals = useCallback(async (): Promise<void> => {
     try {
       const list = await harnessClient.listPendingApprovals()
-      const bySession = new Map<string, (typeof list)[number]>()
+      const bySession = new Map<string, typeof list>()
       for (const item of list) {
-        if (item.sessionId && !bySession.has(item.sessionId)) {
-          bySession.set(item.sessionId, item)
-        }
+        if (item.sessionId) bySession.set(item.sessionId, [...(bySession.get(item.sessionId) ?? []), item])
       }
+      const idsOf = (queue: PendingApproval[]): string => queue.map((a) => a.approvalId).join()
       setRunStates((prev) => {
         const next: Record<string, SessionRunState> = { ...prev }
         let changed = false
         for (const [sid, cur] of Object.entries(prev)) {
-          const hit = bySession.get(sid) ?? null
-          if ((cur.pendingApproval?.approvalId ?? null) !== (hit?.approvalId ?? null)) {
-            next[sid] = { ...cur, pendingApproval: hit }
+          const approvals = bySession.get(sid) ?? []
+          if (idsOf(cur.approvals) !== idsOf(approvals)) {
+            next[sid] = { ...cur, approvals }
             changed = true
           }
         }
-        for (const [sid, hit] of bySession.entries()) {
+        for (const [sid, approvals] of bySession.entries()) {
           if (!prev[sid]) {
-            next[sid] = { ...EMPTY_RUN_STATE, pendingApproval: hit }
+            next[sid] = { ...EMPTY_RUN_STATE, approvals }
             changed = true
           }
         }
@@ -721,7 +721,7 @@ export function App(): ReactElement {
       streamText: '',
       liveTools: [],
       statusNote: ui.noteStarting,
-      pendingApproval: null
+      approvals: []
     }))
 
     // Restore any pending approvals if reconnecting mid-turn (#28)
@@ -729,7 +729,7 @@ export function App(): ReactElement {
       .listPendingApprovals(runSid)
       .then((list) => {
         if (list.length > 0) {
-          patchRunState(runSid, (s) => (s.pendingApproval ? s : { ...s, pendingApproval: list[0] }))
+          patchRunState(runSid, (s) => ({ ...s, approvals: list.reduce(queueApproval, s.approvals) }))
         }
       })
       .catch(() => {})
@@ -787,7 +787,7 @@ export function App(): ReactElement {
         notifyBackground(ui.notifApprovalTitle, `${ev.toolName}: ${ev.summary}`)
         patchRunState(runSid, (s) => ({
           ...s,
-          pendingApproval: {
+          approvals: queueApproval(s.approvals, {
             approvalId: ev.approvalId,
             turnId: ev.turnId,
             callId: ev.callId,
@@ -795,13 +795,13 @@ export function App(): ReactElement {
             risk: ev.risk,
             summary: ev.summary,
             details: ev.details
-          },
+          }),
           statusNote: ui.noteWaitingApproval(ev.toolName)
         }))
       } else if (ev.type === 'approval/resolved') {
         patchRunState(runSid, (s) => ({
           ...s,
-          pendingApproval: s.pendingApproval?.approvalId === ev.approvalId ? null : s.pendingApproval,
+          approvals: removeApproval(s.approvals, ev.approvalId),
           statusNote: ''
         }))
       } else if (ev.type === 'turn/completed') {
@@ -1002,7 +1002,7 @@ export function App(): ReactElement {
       if (sid) {
         patchRunState(sid, (s) => ({
           ...s,
-          pendingApproval: s.pendingApproval?.approvalId === approvalId ? null : s.pendingApproval
+          approvals: removeApproval(s.approvals, approvalId)
         }))
       }
     })
@@ -1384,7 +1384,7 @@ export function App(): ReactElement {
           streamText={activeRunState.streamText}
           liveTools={activeRunState.liveTools}
           statusNote={activeRunState.statusNote || globalNote}
-          pendingApproval={activeRunState.pendingApproval}
+          pendingApproval={activeRunState.approvals[0] ?? null}
           activeMcpCount={activeMcpIds.length}
           skills={skills}
           activeSkillsCount={enabledSkillsCount}

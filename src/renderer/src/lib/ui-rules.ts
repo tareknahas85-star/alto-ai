@@ -10,6 +10,15 @@ export function listDirection(items: string[]): 'rtl' | 'ltr' {
   return items.some((item) => /[\u0591-\u08FF]/.test(item)) ? 'rtl' : 'ltr'
 }
 
+/** A model can ask for several things at once: each card waits its turn, since a lost one stalls the chat for good. */
+export function queueApproval<T extends { approvalId: string }>(queue: T[], next: T): T[] {
+  return queue.some((a) => a.approvalId === next.approvalId) ? queue : [...queue, next]
+}
+
+export function removeApproval<T extends { approvalId: string }>(queue: T[], approvalId: string): T[] {
+  return queue.filter((a) => a.approvalId !== approvalId)
+}
+
 const FILES_NAMED_IN_WARNING = 5
 
 /** The question before deleting a chat; `files` is null when they could not be listed. */

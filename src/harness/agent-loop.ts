@@ -184,8 +184,8 @@ export interface AgentLoopOptions {
   onEvent?: (sessionId: string, ev: HarnessEvent) => void
 }
 
-/** Alto's own tools a CLI model has no counterpart for: without them it reads the owner's memory but cannot add to it. */
-const CLI_MEMORY_TOOLS = new Set(['memory_save', 'memory_list', 'memory_delete'])
+/** Alto's own tools a CLI model has no counterpart for: adding to the owner's memory, and pictures from an image model. */
+const CLI_ALTO_TOOLS = new Set(['memory_save', 'memory_list', 'memory_delete', 'media_generate_image'])
 
 const CONNECTOR_TOOLS_HINT =
   "\n\n[CONNECTOR TOOLS]\nThe owner switched on the connector tools (names starting with mcp__) for this chat. For anything they cover, use them instead of shell commands or scripts. When asked to do something in an app window (open, click, type), do it in that window, then look at the screen again and report only what is visible there."
@@ -517,7 +517,7 @@ export class AgentLoop {
         .filter((t) => includeDesktop || !DESKTOP_TOOL_NAMES.has(t.name))
         .slice(0, opts.maxTools ?? (includeDesktop ? 30 : 26))
       const selectedTools = [...baseTools, ...(opts.extraTools ?? [])]
-      const cliTools = [...this.tools.listAll().filter((t) => CLI_MEMORY_TOOLS.has(t.name)), ...(opts.extraTools ?? [])]
+      const cliTools = [...this.tools.listAll().filter((t) => CLI_ALTO_TOOLS.has(t.name)), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)
       const workingCandidates = [...opts.candidates]
 
@@ -648,7 +648,7 @@ export class AgentLoop {
                   })
                   return outcome === 'allow'
                 }),
-              // Memory, and the connector tools the owner switched on for this chat, work the same with every model.
+              // Alto's memory and image making, and the connector tools the owner switched on for this chat, work the same with every model.
               cliTools: cliTools.length
                 ? {
                     tools: cliTools,
