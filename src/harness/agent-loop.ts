@@ -184,6 +184,12 @@ export interface AgentLoopOptions {
   onEvent?: (sessionId: string, ev: HarnessEvent) => void
 }
 
+/** Alto's own tools a CLI model has no counterpart for: without them it reads the owner's memory but cannot add to it. */
+const CLI_MEMORY_TOOLS = new Set(['memory_save', 'memory_list', 'memory_delete'])
+
+const CONNECTOR_TOOLS_HINT =
+  "\n\n[CONNECTOR TOOLS]\nThe owner switched on the connector tools (names starting with mcp__) for this chat. For anything they cover, use them instead of shell commands or scripts. When asked to do something in an app window (open, click, type), do it in that window, then look at the screen again and report only what is visible there."
+
 export interface RunTurnOptions {
   sessionId: string
   userText: string
@@ -202,6 +208,8 @@ export interface RunTurnOptions {
   maxTokens?: number
   overrideTurnId?: string
   skipUserMessage?: boolean
+  /** Already aborted when Stop was pressed before the turn began: the message is kept and no model is asked. */
+  signal?: AbortSignal
 }
 
 export interface RunTurnResult {
@@ -430,6 +438,7 @@ export class AgentLoop {
     }
 
     const controller = new AbortController()
+    if (opts.signal?.aborted) controller.abort(opts.signal.reason)
     this.activeControllers.set(sessionId, controller)
     const startedAt = Date.now()
     const turnId = opts.overrideTurnId?.trim() || randomUUID()
@@ -488,7 +497,7 @@ export class AgentLoop {
         opts.candidates.length > 0 && opts.candidates.every((c) => c.providerId === '__cli_claude__')
       const projectRulesBlock = isClaudeCliOnly ? '' : loadProjectRulesBlock(effectiveCwd, this.projects)
       const projectDesignBlock = loadProjectDesignBlock(effectiveCwd)
-      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${projectRulesBlock ? `\n\n${projectRulesBlock}` : ''}${projectDesignBlock ? `\n\n${projectDesignBlock}` : ''}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
+      const systemPrompt = `${basePrompt}\n\nOperating system: ${osLabel}\nWorking directory: ${effectiveCwd}${autoLearnHint}${opts.extraTools?.length ? CONNECTOR_TOOLS_HINT : ''}${projectRulesBlock ? `\n\n${projectRulesBlock}` : ''}${projectDesignBlock ? `\n\n${projectDesignBlock}` : ''}${memoryBlock ? `\n\n${memoryBlock}` : ''}${skillsBlock ? `\n\n${skillsBlock}` : ''}`
       const rebuilt = rebuildMessagesFromEvents(events, systemPrompt)
       let messages = rebuilt.messages
       let msgSeqs = rebuilt.msgSeqs
@@ -508,6 +517,7 @@ export class AgentLoop {
         .filter((t) => includeDesktop || !DESKTOP_TOOL_NAMES.has(t.name))
         .slice(0, opts.maxTools ?? (includeDesktop ? 30 : 26))
       const selectedTools = [...baseTools, ...(opts.extraTools ?? [])]
+      const cliTools = [...this.tools.listAll().filter((t) => CLI_MEMORY_TOOLS.has(t.name)), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)
       const workingCandidates = [...opts.candidates]
 
@@ -638,10 +648,10 @@ export class AgentLoop {
                   })
                   return outcome === 'allow'
                 }),
-              // Connector tools the owner switched on for this chat work the same with every model.
-              cliTools: opts.extraTools?.length
+              // Memory, and the connector tools the owner switched on for this chat, work the same with every model.
+              cliTools: cliTools.length
                 ? {
-                    tools: opts.extraTools,
+                    tools: cliTools,
                     run: async (name, args) => {
                       const callId = `cli_${randomUUID().slice(0, 8)}`
                       const outcome =

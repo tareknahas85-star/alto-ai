@@ -1571,10 +1571,9 @@ test('v0.6.0: orchestrator respects explicit orchestratorProviderId in auto mode
   assert.equal(dec.model, 'deepseek/deepseek-chat')
 })
 
-test('v0.7.0: detectCliStatuses returns all 3 engines cleanly', () => {
+test('v0.7.0: detectCliStatuses returns both engines cleanly', () => {
   const statuses = detectCliStatuses()
-  assert.equal(statuses.length, 3)
-  assert.deepEqual(statuses.map((s) => s.kind).sort(), ['claude', 'codex', 'gemini'])
+  assert.deepEqual(statuses.map((s) => s.kind).sort(), ['claude', 'codex'])
   for (const s of statuses) {
     assert.equal(typeof s.installed, 'boolean')
     assert.equal(typeof s.loggedInHint, 'boolean')

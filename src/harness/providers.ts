@@ -20,7 +20,6 @@ export type ProviderPreset =
   | 'custom'
   | 'cli_claude'
   | 'cli_codex'
-  | 'cli_gemini'
 
 export const PROVIDER_PRESETS: Record<ProviderPreset, { label: string; baseURL: string; defaultModel: string; needsKey: boolean }> = {
   openrouter: {
@@ -88,19 +87,12 @@ export const PROVIDER_PRESETS: Record<ProviderPreset, { label: string; baseURL: 
     baseURL: 'local-cli',
     defaultModel: 'gpt-5.4',
     needsKey: false
-  },
-  cli_gemini: {
-    label: 'Gemini (حساب Google)',
-    baseURL: 'local-cli',
-    defaultModel: 'gemini-2.5-flash',
-    needsKey: false
   }
 }
 
 export function cliKindOfPreset(preset: ProviderPreset): CliEngineKind | null {
   if (preset === 'cli_claude') return 'claude'
   if (preset === 'cli_codex') return 'codex'
-  if (preset === 'cli_gemini') return 'gemini'
   return null
 }
 

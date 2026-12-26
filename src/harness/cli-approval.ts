@@ -97,7 +97,7 @@ export async function decideCliTool(
       ? answer('fs_write', { path: target, content: String(input.content ?? '') })
       : answer('fs_edit', { path: target })
   }
-  // Codex and Gemini cannot ask per command, so the owner approves write access for the whole run.
+  // Codex cannot ask per command, so the owner approves write access for the whole run.
   if (toolName === 'CliRun') return answer('cli_run', { engine: String(input.engine ?? ''), folder: String(input.folder ?? '') })
   if (toolName === 'WebFetch') return answer('web_fetch', { url: String(input.url ?? '') })
   return answer(`cli_${toolName}`, input)

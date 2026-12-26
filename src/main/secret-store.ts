@@ -128,7 +128,8 @@ function readStored(): StoredConfig {
     const raw = JSON.parse(fs.readFileSync(configPath(), 'utf8')) as Partial<StoredConfig>
     return {
       activeId: typeof raw.activeId === 'string' ? raw.activeId : undefined,
-      profiles: Array.isArray(raw.profiles) ? raw.profiles : []
+      // Google closed personal sign-in for Gemini CLI; accounts saved by older versions are dropped.
+      profiles: Array.isArray(raw.profiles) ? raw.profiles.filter((p) => (p.preset as string) !== 'cli_gemini') : []
     }
   } catch {
     return { profiles: [] }

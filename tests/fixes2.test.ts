@@ -13,7 +13,7 @@ import { ProviderRouter } from '../src/harness/providers'
 import { SessionStore } from '../src/harness/session-store'
 import { HarnessServer } from '../src/harness/server'
 import { ToolRegistry } from '../src/harness/tools'
-import { buildClaudeArgs, buildCodexArgs, buildGeminiArgs, runCliProcess } from '../src/harness/cli-providers'
+import { buildClaudeArgs, buildCodexArgs, runCliProcess } from '../src/harness/cli-providers'
 
 const mkTmp = (p: string): string => fs.mkdtempSync(path.join(os.tmpdir(), p))
 
@@ -75,12 +75,9 @@ test('a CLI waiting on the owner is not killed by the idle timeout', async () =>
   assert.equal(res.code, 0)
 })
 
-test('codex and gemini CLIs do not load the user MCP servers, rules or extensions', () => {
+test('the codex CLI does not load the user MCP servers, rules or extensions', () => {
   const codex = buildCodexArgs({ model: 'm', strict: false, cwd: 'C:/p', outFile: 'o' })
   assert.ok(codex.includes('--ignore-user-config') && codex.includes('--ignore-rules'))
-  const gemini = buildGeminiArgs({ model: 'm', strict: false })
-  assert.equal(gemini[gemini.indexOf('-e') + 1], 'none')
-  assert.ok(gemini.includes('--allowed-mcp-server-names'))
 })
 
 async function withServer(

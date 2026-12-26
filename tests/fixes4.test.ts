@@ -50,7 +50,7 @@ test('broken code fails the step, and valid syntax alone is not proof', async ()
   assert.equal((await run('bad.json')).passed, false)
 })
 
-test('Codex and Gemini CLIs only get write access after the owner says yes', async () => {
+test('The Codex CLI only gets write access after the owner says yes', async () => {
   assert.equal(await mayCliWrite('codex', 'C:/p', undefined), false, 'no approver means read-only')
   const asked: string[] = []
   const approver = (allow: boolean) => (tool: string, input: Record<string, unknown>) =>
@@ -59,7 +59,7 @@ test('Codex and Gemini CLIs only get write access after the owner says yes', asy
       return allow
     })
   assert.equal(await mayCliWrite('codex', 'C:/p', approver(false)), false)
-  assert.equal(await mayCliWrite('gemini', 'C:/p', approver(true)), true)
+  assert.equal(await mayCliWrite('codex', 'C:/p', approver(true)), true)
   assert.deepEqual(asked, ['cli_run', 'cli_run'])
   const gate = new PermissionGate()
   for (const mode of ['smart', 'strict'] as const) {

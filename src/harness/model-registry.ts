@@ -37,7 +37,7 @@ export interface CatalogGroupInput {
 
 function vendorOfPreset(preset: string, modelId: string): string {
   if (preset === 'cli_claude' || preset === 'anthropic') return 'claude'
-  if (preset === 'cli_gemini' || preset === 'gemini') return 'gemini'
+  if (preset === 'gemini') return 'gemini'
   if (preset === 'cli_codex' || preset === 'openai') return 'openai'
   if (preset === 'deepseek') return 'deepseek'
   if (preset === 'nvidia') return 'nvidia'
@@ -88,7 +88,7 @@ export function inferModalities(modelId: string, preset: string): {
 
 function inferContextTokens(modelId: string, preset: string): number {
   const id = modelId.toLowerCase()
-  if (/gemini/.test(id) || preset === 'gemini' || preset === 'cli_gemini') return 1_000_000
+  if (/gemini/.test(id) || preset === 'gemini') return 1_000_000
   if (/claude|opus|sonnet|fable|haiku/.test(id) || preset === 'cli_claude' || preset === 'anthropic') return 200_000
   if (/gpt-5|gpt-4\.1/.test(id) || preset === 'cli_codex') return 400_000
   if (/gpt-4o|^o[134]/.test(id)) return 128_000

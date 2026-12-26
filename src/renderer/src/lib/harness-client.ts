@@ -739,7 +739,7 @@ class HarnessClient {
     return status === 200 && Array.isArray(data.engines) ? data.engines : []
   }
 
-  async launchCliLogin(kind: 'claude' | 'codex' | 'gemini'): Promise<{ ok: boolean; message: string }> {
+  async launchCliLogin(kind: 'claude' | 'codex'): Promise<{ ok: boolean; message: string }> {
     const { data } = await this.req<{ ok?: boolean; message?: string; error?: string }>('/v1/cli/login', {
       method: 'POST',
       body: JSON.stringify({ kind })

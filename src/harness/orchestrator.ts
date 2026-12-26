@@ -122,7 +122,7 @@ export function isVisionRequest(userText: string, hasAttachments: boolean = fals
 export function visionBonusForModel(modelId: string, preset: ProviderPreset, isVision: boolean): number {
   if (!isVision) return 0
   const id = modelId.toLowerCase()
-  if (VISION_CAPABLE_MODEL_RE.test(id) || preset === 'gemini' || preset === 'cli_claude' || preset === 'cli_codex' || preset === 'cli_gemini') {
+  if (VISION_CAPABLE_MODEL_RE.test(id) || preset === 'gemini' || preset === 'cli_claude' || preset === 'cli_codex') {
     return 65
   }
   if (TEXT_ONLY_MODEL_RE.test(id)) {
@@ -198,12 +198,10 @@ export function scoreModelForIntent(
     if (/-coder|coder-/i.test(id)) score += 10
     if (SMALL_MODEL_RE.test(id)) score -= 10
     if (preset === 'cli_claude' || preset === 'cli_codex') score += 35
-    if (preset === 'cli_gemini') score += 20
   } else if (intent === 'planning') {
     if (PLANNING_STRONG_RE.test(id)) score += 50
     if (SMALL_MODEL_RE.test(id)) score -= 12
     if (preset === 'cli_claude' || preset === 'cli_codex') score += 40
-    if (preset === 'cli_gemini') score += 25
   } else {
     if (FAST_STRONG_RE.test(id)) score += 42
     if (preset === 'ollama') score += 20

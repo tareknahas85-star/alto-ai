@@ -83,6 +83,10 @@ function sanitizeNameSegment(raw: string): string {
   return cleaned.slice(0, 32) || 'srv'
 }
 
+const MAX_TOOLS_PER_CONNECTOR = 20
+/** With Alto's own tools (up to 30) this stays within the 128 tools the OpenAI API accepts. */
+const MAX_CONNECTOR_TOOLS = 98
+
 export function buildMcpToolName(serverId: string, toolName: string): string {
   const safeSrv = sanitizeNameSegment(serverId)
   const safeTool = sanitizeNameSegment(toolName)
@@ -785,17 +789,17 @@ export class McpManager {
     serverIds: string[],
     opts: { maxPerServer?: number; maxTotal?: number } = {}
   ): Promise<ToolDefinition[]> {
-    const maxPerServer = opts.maxPerServer ?? 20
-    const maxTotal = opts.maxTotal ?? 40
+    const maxPerServer = opts.maxPerServer ?? MAX_TOOLS_PER_CONNECTOR
+    const maxTotal = opts.maxTotal ?? MAX_CONNECTOR_TOOLS
     const uniqueIds = [...new Set(serverIds.map((s) => s.trim()).filter(Boolean))]
 
     const connected: Array<{ cfg: McpServerConfig; conn: McpStdioConnection; candidates: McpDiscoveredTool[] }> = []
+    const wanted = this.configs.filter((c) => c.enabled && uniqueIds.includes(c.id))
+    await Promise.all(wanted.map((c) => this.connectServer(c.id)))
     for (const id of uniqueIds) {
-      const cfg = this.configs.find((c) => c.id === id && c.enabled)
-      if (!cfg) continue
-      const status = await this.connectServer(id)
+      const cfg = wanted.find((c) => c.id === id)
       const rt = this.runtimes.get(id)
-      if (status.status !== 'connected' || !rt?.conn) continue
+      if (!cfg || rt?.status !== 'connected' || !rt.conn) continue
       connected.push({
         cfg,
         conn: rt.conn,

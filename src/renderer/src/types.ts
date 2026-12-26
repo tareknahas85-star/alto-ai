@@ -10,7 +10,6 @@ export type ProviderPreset =
   | 'custom'
   | 'cli_claude'
   | 'cli_codex'
-  | 'cli_gemini'
 
 export interface CliModelEntry {
   id: string
@@ -18,8 +17,8 @@ export interface CliModelEntry {
 }
 
 export interface CliEngineStatus {
-  kind: 'claude' | 'codex' | 'gemini'
-  preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
+  kind: 'claude' | 'codex'
+  preset: 'cli_claude' | 'cli_codex'
   label: string
   installed: boolean
   binaryPath: string | null
@@ -502,13 +501,6 @@ export const PRESET_META: Record<
     label: 'ChatGPT Codex (حساب شخصي)',
     baseURL: 'local-cli',
     defaultModel: 'gpt-5.4',
-    needsKey: false,
-    placeholder: 'غير مطلوب — يستخدم حسابك الرسمي'
-  },
-  cli_gemini: {
-    label: 'Gemini (حساب Google)',
-    baseURL: 'local-cli',
-    defaultModel: 'gemini-2.5-flash',
     needsKey: false,
     placeholder: 'غير مطلوب — يستخدم حسابك الرسمي'
   }

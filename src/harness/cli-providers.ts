@@ -18,7 +18,7 @@ import type {
   ProviderCapabilities
 } from './providers'
 
-export type CliEngineKind = 'claude' | 'codex' | 'gemini'
+export type CliEngineKind = 'claude' | 'codex'
 
 export interface CliModelEntry {
   id: string
@@ -27,7 +27,7 @@ export interface CliModelEntry {
 
 export interface CliEngineStatus {
   kind: CliEngineKind
-  preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
+  preset: 'cli_claude' | 'cli_codex'
   label: string
   installed: boolean
   binaryPath: string | null
@@ -81,8 +81,6 @@ function knownCliBinary(kind: CliEngineKind): string | undefined {
     } else if (kind === 'codex') {
       candidates.push(path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'))
       candidates.push(path.join(appData, 'npm', 'codex.cmd'))
-    } else if (kind === 'gemini') {
-      candidates.push(path.join(appData, 'npm', 'gemini.cmd'))
     }
   }
 
@@ -214,10 +212,7 @@ function checkLoggedInHint(kind: CliEngineKind): boolean {
         fs.existsSync(path.join(home, '.claude.json'))
       )
     }
-    if (kind === 'codex') {
-      return fs.existsSync(path.join(home, '.codex', 'auth.json'))
-    }
-    return fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json'))
+    return fs.existsSync(path.join(home, '.codex', 'auth.json'))
   } catch {
     return false
   }
@@ -270,7 +265,7 @@ async function resolveCliBinaryAsync(kind: CliEngineKind): Promise<string | null
 
 function getCliSpecs(): Array<{
   kind: CliEngineKind
-  preset: 'cli_claude' | 'cli_codex' | 'cli_gemini'
+  preset: 'cli_claude' | 'cli_codex'
   label: string
   defaultModel: string
   models: string[]
@@ -278,11 +273,6 @@ function getCliSpecs(): Array<{
 }> {
   const codexEntries = readCodexModelEntries()
   const claudeEntries = readClaudeModelEntries()
-  const geminiEntries: CliModelEntry[] = [
-    { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite' },
-    { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
-    { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }
-  ]
   const claudeDefault = claudeEntries.find((e) => /sonnet/i.test(e.id))?.id ?? claudeEntries[0]?.id ?? 'sonnet'
   return [
     {
@@ -300,14 +290,6 @@ function getCliSpecs(): Array<{
       defaultModel: codexEntries[0]?.id ?? 'gpt-5.4',
       models: codexEntries.map((e) => e.id),
       modelEntries: codexEntries
-    },
-    {
-      kind: 'gemini',
-      preset: 'cli_gemini',
-      label: 'Gemini (حساب Google)',
-      defaultModel: geminiEntries[0].id,
-      models: geminiEntries.map((e) => e.id),
-      modelEntries: geminiEntries
     }
   ]
 }
@@ -498,9 +480,8 @@ export async function detectCliStatusesAsync(forceRefresh: boolean = false): Pro
 }
 
 export function createVirtualCliProfiles(): ConfiguredProviderProfile[] {
-  const hasGcpProject = Boolean(process.env.GOOGLE_CLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT_ID)
   return detectCliStatuses()
-    .filter((s) => s.installed && s.loggedInHint && !s.proxyUnreachable && (s.kind !== 'gemini' || hasGcpProject))
+    .filter((s) => s.installed && s.loggedInHint && !s.proxyUnreachable)
     .map((s) => ({
       id: `__cli_${s.kind}__`,
       label: s.label,
@@ -510,7 +491,7 @@ export function createVirtualCliProfiles(): ConfiguredProviderProfile[] {
       model: s.defaultModel,
       enabled: true,
       autoPool: false,
-      role: s.kind === 'gemini' ? 'fast' : 'planning'
+      role: 'planning'
     }))
 }
 
@@ -528,9 +509,7 @@ export function launchCliLogin(kind: CliEngineKind): { ok: boolean; message: str
       const psCmd =
         kind === 'claude'
           ? `& '${escaped}' auth login`
-          : kind === 'codex'
-            ? `& '${escaped}' login`
-            : `& '${escaped}'`
+          : `& '${escaped}' login`
       const child = spawn(
         'cmd.exe',
         ['/c', 'start', `Alto - ${kind} Login`, 'powershell.exe', '-NoExit', '-Command', psCmd],
@@ -545,9 +524,7 @@ export function launchCliLogin(kind: CliEngineKind): { ok: boolean; message: str
       const subCmd =
         kind === 'claude'
           ? `"${bin}" auth login`
-          : kind === 'codex'
-            ? `"${bin}" login`
-            : `"${bin}"`
+          : `"${bin}" login`
       const child = spawn('/bin/sh', ['-c', subCmd], {
         detached: true,
         stdio: 'ignore'
@@ -618,9 +595,7 @@ export function makeCliFailureError(kind: CliEngineKind, providerId: string, raw
     const label =
       kind === 'claude'
         ? `يرجى تسجيل الدخول إلى حساب Claude أولاً من الإعدادات: ${msg.slice(0, 220)}`
-        : kind === 'codex'
-          ? `يرجى تسجيل الدخول إلى حساب ChatGPT Codex أولاً من الإعدادات: ${msg.slice(0, 220)}`
-          : `تعذّر استخدام حساب Gemini CLI (${msg.slice(0, 180)}). يمكنك بدلاً من ذلك إضافة مفتاح Gemini المجاني من Google AI Studio.`
+        : `يرجى تسجيل الدخول إلى حساب ChatGPT Codex أولاً من الإعدادات: ${msg.slice(0, 220)}`
     return new HarnessError('AUTH', label, {
       retryable: false,
       status: 401,
@@ -699,23 +674,6 @@ export function buildCodexArgs(opts: { model: string; strict: boolean; cwd: stri
     opts.outFile,
     ...(opts.model.trim() ? ['-m', opts.model.trim()] : []),
     '-'
-  ]
-}
-
-export function buildGeminiArgs(opts: { model: string; strict: boolean }): string[] {
-  return [
-    '-p',
-    '',
-    ...(opts.strict ? [] : ['--skip-trust']),
-    '--approval-mode',
-    opts.strict ? 'default' : 'auto_edit',
-    '-e',
-    'none',
-    '--allowed-mcp-server-names',
-    'none',
-    '-o',
-    'json',
-    ...(opts.model.trim() ? ['-m', opts.model.trim()] : [])
   ]
 }
 
@@ -1024,126 +982,89 @@ export class CliProviderAdapter implements LlmProviderAdapter {
       return { text, toolCalls: [], model: usedModel || req.model, provider: this.id }
     }
 
-    // Claude returned above: from here on it is Codex or Gemini.
+    // Claude returned above: from here on it is Codex.
     const mayWrite = await mayCliWrite(this.kind, cwd, req.approveCliTool)
     // Stop may have been pressed while the card was open.
     if (signal?.aborted) throw new HarnessError('ABORTED', 'CLI run aborted by user', { retryable: false })
 
-    if (this.kind === 'codex') {
-      const outFile = path.join(os.tmpdir(), `alto-codex-${randomUUID()}.txt`)
-      const args = buildCodexArgs({ model: req.model, strict: !mayWrite, cwd, outFile })
-      let lastMsg = ''
-      let didMutate = false
-      try {
-        const res = await runCliProcess({
-          exe,
-          args,
-          input: prompt,
-          cwd,
-          env,
-          signal,
-          didMutate: () => didMutate,
-          onLine: (line) => {
-            try {
-              const j = JSON.parse(line) as {
-                type?: string
-                item?: {
-                  id?: string
-                  type?: string
-                  text?: string
-                  command?: string
-                  aggregated_output?: string
-                  exit_code?: number
-                  tool?: string
-                  changes?: unknown
-                }
-              }
-              if (j.type === 'item.started' && j.item) {
-                if (j.item.type === 'command_execution' || j.item.type === 'file_change' || j.item.type === 'mcp_tool_call') {
-                  didMutate = true
-                  req.onCliToolEvent?.({
-                    phase: 'start',
-                    callId: j.item.id || `codex_${randomUUID().slice(0, 8)}`,
-                    name: j.item.tool || j.item.type,
-                    summary: (j.item.command || '').slice(0, 200)
-                  })
-                }
-              } else if (j.type === 'item.completed' && j.item) {
-                if (j.item.type === 'agent_message' && j.item.text) {
-                  lastMsg = j.item.text
-                } else if (j.item.type === 'command_execution' || j.item.type === 'file_change' || j.item.type === 'mcp_tool_call') {
-                  req.onCliToolEvent?.({
-                    phase: 'end',
-                    callId: j.item.id || '',
-                    name: j.item.tool || j.item.type,
-                    isError: typeof j.item.exit_code === 'number' && j.item.exit_code !== 0,
-                    summary: (j.item.aggregated_output || '').slice(0, 200)
-                  })
-                }
-              }
-            } catch {
-              /* ignore */
-            }
-          }
-        })
-        let fileText = ''
-        try {
-          fileText = fs.readFileSync(outFile, 'utf8').trim()
-        } catch {
-          /* ignore */
-        }
-        const text = (fileText || lastMsg).trim()
-        if (!text) {
-          const stderrText = res.stderr.trim()
-          if (res.code !== 0 || stderrText) {
-            const msg = codexError(res.stdout) || stderrText || `Codex CLI failed (code ${res.code})`
-            throw makeCliFailureError('codex', this.id, msg)
-          }
-          throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Codex CLI', {
-            retryable: !didMutate,
-            provider: this.id
-          })
-        }
-        req.onDelta?.(text)
-        return { text, toolCalls: [], model: req.model, provider: this.id }
-      } finally {
-        fs.rmSync(outFile, { force: true })
-      }
-    }
-
-    // gemini CLI
-    const args = buildGeminiArgs({ model: req.model, strict: !mayWrite })
-    const res = await runCliProcess({
-      exe,
-      args,
-      input: prompt,
-      cwd,
-      env,
-      signal,
-      onLine: () => {
-        /* collected in res.stdout */
-      }
-    })
-    let text = ''
+    const outFile = path.join(os.tmpdir(), `alto-codex-${randomUUID()}.txt`)
+    const args = buildCodexArgs({ model: req.model, strict: !mayWrite, cwd, outFile })
+    let lastMsg = ''
+    let didMutate = false
     try {
-      const parsed = JSON.parse(res.stdout.trim()) as { response?: string; text?: string; error?: { message?: string } }
-      if (parsed.error?.message) {
-        throw makeCliFailureError('gemini', this.id, parsed.error.message)
+      const res = await runCliProcess({
+        exe,
+        args,
+        input: prompt,
+        cwd,
+        env,
+        signal,
+        didMutate: () => didMutate,
+        onLine: (line) => {
+          try {
+            const j = JSON.parse(line) as {
+              type?: string
+              item?: {
+                id?: string
+                type?: string
+                text?: string
+                command?: string
+                aggregated_output?: string
+                exit_code?: number
+                tool?: string
+                changes?: unknown
+              }
+            }
+            if (j.type === 'item.started' && j.item) {
+              if (j.item.type === 'command_execution' || j.item.type === 'file_change' || j.item.type === 'mcp_tool_call') {
+                didMutate = true
+                req.onCliToolEvent?.({
+                  phase: 'start',
+                  callId: j.item.id || `codex_${randomUUID().slice(0, 8)}`,
+                  name: j.item.tool || j.item.type,
+                  summary: (j.item.command || '').slice(0, 200)
+                })
+              }
+            } else if (j.type === 'item.completed' && j.item) {
+              if (j.item.type === 'agent_message' && j.item.text) {
+                lastMsg = j.item.text
+              } else if (j.item.type === 'command_execution' || j.item.type === 'file_change' || j.item.type === 'mcp_tool_call') {
+                req.onCliToolEvent?.({
+                  phase: 'end',
+                  callId: j.item.id || '',
+                  name: j.item.tool || j.item.type,
+                  isError: typeof j.item.exit_code === 'number' && j.item.exit_code !== 0,
+                  summary: (j.item.aggregated_output || '').slice(0, 200)
+                })
+              }
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+      })
+      let fileText = ''
+      try {
+        fileText = fs.readFileSync(outFile, 'utf8').trim()
+      } catch {
+        /* ignore */
       }
-      text = (parsed.response ?? parsed.text ?? '').trim()
-    } catch (err) {
-      if (err instanceof HarnessError) throw err
-      text = res.stdout.trim()
-    }
-    if (!text) {
-      const stderrText = res.stderr.trim()
-      if (res.code !== 0 || stderrText) {
-        const msg = stderrText || `Gemini CLI failed (code ${res.code})`
-        throw makeCliFailureError('gemini', this.id, msg)
+      const text = (fileText || lastMsg).trim()
+      if (!text) {
+        const stderrText = res.stderr.trim()
+        if (res.code !== 0 || stderrText) {
+          const msg = codexError(res.stdout) || stderrText || `Codex CLI failed (code ${res.code})`
+          throw makeCliFailureError('codex', this.id, msg)
+        }
+        throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Codex CLI', {
+          retryable: !didMutate,
+          provider: this.id
+        })
       }
-      throw new HarnessError('EMPTY_RESPONSE', 'Empty response from Gemini CLI', { provider: this.id })
+      req.onDelta?.(text)
+      return { text, toolCalls: [], model: req.model, provider: this.id }
+    } finally {
+      fs.rmSync(outFile, { force: true })
     }
-    req.onDelta?.(text)
-    return { text, toolCalls: [], model: req.model, provider: this.id }
   }
 }

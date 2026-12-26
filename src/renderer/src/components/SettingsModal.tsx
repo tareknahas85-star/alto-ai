@@ -31,7 +31,6 @@ interface SettingsModalProps {
 const PRESET_LIST: ProviderPreset[] = [
   'cli_claude',
   'cli_codex',
-  'cli_gemini',
   'gemini',
   'openrouter',
   'apinex',
@@ -97,7 +96,6 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
         let added = false
         for (const eng of list) {
           if (!eng.installed || !eng.loggedInHint) continue
-          if (eng.kind === 'gemini') continue
           if (next.some((p) => p.preset === eng.preset)) continue
           next.unshift({
             id: `__cli_${eng.kind}__`,
@@ -125,7 +123,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
     void refreshCli()
   }, [refreshCli])
 
-  const loginCli = async (kind: 'claude' | 'codex' | 'gemini'): Promise<void> => {
+  const loginCli = async (kind: 'claude' | 'codex'): Promise<void> => {
     setCliMsg('')
     const res = await harnessClient.launchCliLogin(kind)
     setCliMsg(res.message)
@@ -149,7 +147,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
         model: eng.defaultModel,
         enabled: true,
         autoPool: false,
-        role: eng.kind === 'gemini' ? 'fast' : 'planning',
+        role: 'planning',
         apiKey: '',
         hasKey: false,
         keyHint: ''
