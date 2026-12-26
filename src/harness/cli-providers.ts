@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { saveAttachments, withAttachmentText } from './attachments'
-import { startApprovalHook, type CliToolApprover } from './cli-approval'
+import { ALTO_MCP_TOOLS, startApprovalHook, type CliToolApprover } from './cli-approval'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -727,7 +727,13 @@ export function claudeEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...base, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }
 }
 
-export function buildClaudeArgs(opts: { model: string; effort?: string; strict: boolean; settingsPath?: string }): string[] {
+export function buildClaudeArgs(opts: {
+  model: string
+  effort?: string
+  strict: boolean
+  settingsPath?: string
+  mcpConfigPath?: string
+}): string[] {
   return [
     '-p',
     ...(opts.model.trim() ? ['--model', opts.model.trim()] : []),
@@ -736,6 +742,7 @@ export function buildClaudeArgs(opts: { model: string; effort?: string; strict: 
     '--disable-slash-commands',
     // Never inherit the user's own MCP servers, hooks or plugins: connector toggles in Alto must hold.
     '--strict-mcp-config',
+    ...(opts.mcpConfigPath ? ['--mcp-config', opts.mcpConfigPath, '--allowedTools', ALTO_MCP_TOOLS] : []),
     '--setting-sources',
     'project,local',
     // With the approval hook, `default` mode means a failing hook refuses rather than allows.
@@ -922,8 +929,14 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     const env: NodeJS.ProcessEnv = buildChildEnv()
 
     if (this.kind === 'claude') {
-      const hook = req.approveCliTool ? await startApprovalHook(req.approveCliTool) : null
-      const args = buildClaudeArgs({ model: req.model, effort: req.effort, strict: isStrict, settingsPath: hook?.settingsPath })
+      const hook = req.approveCliTool ? await startApprovalHook(req.approveCliTool, req.cliTools) : null
+      const args = buildClaudeArgs({
+        model: req.model,
+        effort: req.effort,
+        strict: isStrict,
+        settingsPath: hook?.settingsPath,
+        mcpConfigPath: hook?.mcpConfigPath
+      })
       let finalText = ''
       let streamedText = ''
       let isErr = false

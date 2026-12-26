@@ -5,7 +5,7 @@ import path from 'node:path'
 import { decideCliTool } from './cli-approval'
 import { resolveSafePath } from './builtin-tools'
 import type { CheckpointManager, TurnChangesSummary } from './checkpoints'
-import { compactMessages, type LoopAttachment, type LoopMessage } from './compaction'
+import { compactMessages, estimateMessageChars, type LoopAttachment, type LoopMessage } from './compaction'
 import { DESKTOP_TOOL_NAMES, isDesktopIntent } from './desktop-tools'
 import { classifyError, HarnessError, type LlmErrorCode } from './errors'
 import type { MemoryStore } from './memory'
@@ -33,6 +33,17 @@ const CHECKPOINTED_TOOLS = new Set([
   'media_generate_audio',
   'media_generate_video'
 ])
+
+const TOOL_PICTURE_NOTE = '[Picture from the last tool]'
+const MAX_PICTURES_IN_CONTEXT = 2
+
+/** Old pictures cost as much as new ones and mislead the model about what is on screen now. */
+export function keepLatestPictures(messages: LoopMessage[], keep: number): void {
+  const pictures = messages.flatMap((m, i) => (m.role === 'user' && m.content === TOOL_PICTURE_NOTE && m.attachments ? [i] : []))
+  for (const i of pictures.slice(0, Math.max(0, pictures.length - keep))) {
+    messages[i] = { role: 'user', content: '[Earlier tool picture removed]' }
+  }
+}
 
 function loadProjectRulesBlock(cwd: string, projects?: ProjectStore): string {
   for (const name of ['AGENTS.md', 'CLAUDE.md']) {
@@ -288,6 +299,8 @@ function rebuildMessagesFromEvents(
 }
 
 const MAX_IDENTICAL_CALLS = 3
+const MIN_COMPACT_CHARS = 12_000
+const KEEP_AFTER_COMPACT_CHARS = 6_000
 
 export class AgentLoop {
   private readonly sessions: SessionStore
@@ -349,6 +362,39 @@ export class AgentLoop {
     if (!queue || queue.length === 0) return []
     this.inboxes.set(sessionId, [])
     return queue
+  }
+
+  /** Later turns start from the summary; the full chat stays in the log. Returns the first event kept as it was. */
+  private recordCheckpoint(sessionId: string, summary: string, keptSeqs: Array<number | null>): number {
+    const { events } = this.sessions.readEvents(sessionId)
+    const lastSeq = events[events.length - 1]?.seq ?? 1
+    const keptSeq = keptSeqs.find((s): s is number => typeof s === 'number')
+    const keptFromSeq = keptSeq ?? lastSeq + 1
+    const replacedUpToSeq = keptSeq ? Math.max(0, keptSeq - 1) : lastSeq
+    this.sessions.append(sessionId, { type: 'compaction/checkpoint', summary, replacedUpToSeq, keptFromSeq })
+    return keptFromSeq
+  }
+
+  /** How full the chat is, out of 100; at 100 the older part is summarised without asking. */
+  contextPercent(sessionId: string): number {
+    const { messages } = rebuildMessagesFromEvents(this.sessions.readEvents(sessionId).events, this.defaultSystemPrompt)
+    const used = messages.reduce((sum, m) => sum + estimateMessageChars(m), 0)
+    return Math.min(100, Math.round((used / this.maxContextChars) * 100))
+  }
+
+  /** What was said in a chat, from its latest summary on; tool output is left out. */
+  chatText(sessionId: string): string {
+    const { messages } = rebuildMessagesFromEvents(this.sessions.readEvents(sessionId).events, '')
+    return messages.flatMap((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() ? [`${m.role.toUpperCase()}: ${m.content}`] : []).join('\n\n')
+  }
+
+  /** Summarises all but the latest exchange now. False when the chat is too short to gain from it. */
+  async compactNow(sessionId: string, summarize: (messages: LoopMessage[]) => Promise<string>): Promise<boolean> {
+    const { messages, msgSeqs } = rebuildMessagesFromEvents(this.sessions.readEvents(sessionId).events, this.defaultSystemPrompt)
+    const result = await compactMessages(messages, { maxChars: MIN_COMPACT_CHARS, keepRecentChars: KEEP_AFTER_COMPACT_CHARS, summarize })
+    if (!result.compacted || !result.summary) return false
+    this.recordCheckpoint(sessionId, result.summary, msgSeqs.slice(result.cutIndex))
+    return true
   }
 
   isRunning(sessionId: string): boolean {
@@ -547,17 +593,7 @@ export class AgentLoop {
         })
         if (compacted.compacted && compacted.summary) {
           const cutIdx = compacted.cutIndex ?? messages.length
-          const allEvents = this.sessions.readEvents(sessionId).events
-          const lastSeq = allEvents[allEvents.length - 1]?.seq ?? 1
-          const keptSeq = msgSeqs.slice(cutIdx).find((s): s is number => typeof s === 'number')
-          const effectiveKeptFromSeq = keptSeq ?? lastSeq + 1
-          const effectiveReplacedUpTo = keptSeq ? Math.max(0, keptSeq - 1) : lastSeq
-          this.sessions.append(sessionId, {
-            type: 'compaction/checkpoint',
-            summary: compacted.summary,
-            replacedUpToSeq: effectiveReplacedUpTo,
-            keptFromSeq: effectiveKeptFromSeq
-          })
+          const effectiveKeptFromSeq = this.recordCheckpoint(sessionId, compacted.summary, msgSeqs.slice(cutIdx))
           let sysEnd = 0
           while (sysEnd < messages.length && messages[sysEnd].role === 'system') sysEnd += 1
           msgSeqs = [...msgSeqs.slice(0, sysEnd), null, ...msgSeqs.slice(cutIdx)]
@@ -602,6 +638,40 @@ export class AgentLoop {
                   })
                   return outcome === 'allow'
                 }),
+              // Connector tools the owner switched on for this chat work the same with every model.
+              cliTools: opts.extraTools?.length
+                ? {
+                    tools: opts.extraTools,
+                    run: async (name, args) => {
+                      const callId = `cli_${randomUUID().slice(0, 8)}`
+                      const outcome =
+                        permMode === 'auto'
+                          ? 'allow'
+                          : await this.permissions.checkAndAwait({
+                              mode: permMode,
+                              sessionId,
+                              turnId,
+                              callId,
+                              toolName: name,
+                              parsedArgs: args,
+                              signal: controller.signal,
+                              onRequest: (ev) => this.emit(sessionId, ev),
+                              onResolved: (ev) => this.emit(sessionId, ev)
+                            })
+                      if (outcome === 'deny') {
+                        return { content: 'The owner did not approve this in Alto.', isError: true, errorCode: 'PERMISSION_DENIED', durationMs: 0 }
+                      }
+                      return this.tools.execute(name, args, {
+                        signal: controller.signal,
+                        sessionId,
+                        callId,
+                        cwd: effectiveCwd,
+                        spillDir,
+                        extraTools: opts.extraTools
+                      })
+                    }
+                  }
+                : undefined,
               onDelta: (delta) => this.emit(sessionId, { type: 'stream/delta', turnId, delta }),
               onCliToolEvent: (ev) => {
                 if (ev.phase === 'start') {
@@ -728,6 +798,7 @@ export class AgentLoop {
         }
 
         let stuckInjected = false
+        const pictures: string[] = []
         for (const call of response.toolCalls) {
           toolCallsCount += 1
           this.sessions.append(sessionId, {
@@ -859,6 +930,7 @@ export class AgentLoop {
 
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result.content })
           msgSeqs.push(toolResultEv.seq)
+          if (result.image) pictures.push(result.image)
 
           if (result.isError) {
             const sig = errorSignature(call.name, result.content)
@@ -869,6 +941,17 @@ export class AgentLoop {
             lastSig = ''
             repeatCount = 0
           }
+        }
+
+        // Tool answers carry text only, so a picture follows them as a message of its own.
+        if (pictures.length > 0) {
+          keepLatestPictures(messages, MAX_PICTURES_IN_CONTEXT - 1)
+          messages.push({
+            role: 'user',
+            content: TOOL_PICTURE_NOTE,
+            attachments: [{ name: 'tool-picture', mimeType: 'image/*', kind: 'image', data: pictures[pictures.length - 1] }]
+          })
+          msgSeqs.push(null)
         }
 
         if (refusedRepeats >= MAX_IDENTICAL_CALLS) {

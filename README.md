@@ -54,6 +54,9 @@ curl -fsSL https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/sc
 
 - **منسّق متعدد المزوّدين**: حسابات CLI الشخصية (Claude وChatGPT Codex وGemini) ومزوّدين API (OpenRouter وAPInex وNVIDIA NIM وGemini وDeepSeek وOllama، وأي رابط متوافق مع OpenAI).
 - **فرز النماذج**: تبويب بيفرز نماذجك حسب قدرتها (صور، صوت، مستندات...)، وبتخلي كل قدرة تلقائية أو بتربطها بنموذج واحد.
+- **نسخة احتياطية**: صدّر كل بياناتك بملف مقفول بكلمة سر، واستوردها على أي جهاز.
+- **ضغط المشروع**: مؤشر لامتلاء المحادثة، وزر بيلخّص المشروع بذاكرتو.
+- **نوتس**: مكان لأفكارك، وبتعلّم عليها لما تخلص.
 - **خطة ثم تنفيذ**: خطوات واضحة، وفحص للنتيجة، وعرض للتعديلات مع زر تراجع.
 - **موافقة قبل التنفيذ**: بطاقة صلاحيات قبل العمليات الحساسة.
 - **ذاكرة ومهارات**: ذاكرة عامة وذاكرة لكل مشروع، ومهارات `SKILL.md` بتستورد من GitHub.
@@ -87,6 +90,9 @@ curl -fsSL https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/sc
 
 - **Multi-provider orchestrator**: personal CLI accounts (Claude, ChatGPT Codex, Gemini) and API providers (OpenRouter, APInex, NVIDIA NIM, Gemini, DeepSeek, Ollama, any OpenAI-compatible endpoint).
 - **Models by ability**: a tab sorts your models by what they can do (images, audio, documents...); leave each on Auto or tie it to one model.
+- **Backup**: export everything to one password-locked file and import it on any computer.
+- **Compact the project**: see how full a chat is, and summarise the project into its memory.
+- **Notes**: a place for ideas; tick them off when done.
 - **Plan, then execute**: visible steps, result checks, and per-turn diffs with Undo.
 - **Approval first**: a permission card before sensitive actions.
 - **Memory and skills**: global and per-project memory, plus `SKILL.md` skills with GitHub import.

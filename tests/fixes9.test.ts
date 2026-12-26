@@ -261,3 +261,27 @@ test('deleting a chat names the files that go with it', async () => {
   assert.match(ask(['a', 'b', 'c', 'd', 'e', 'f', 'g']), /\(7\)[\s\S]*• a\n[\s\S]*• e\nand 2 more/)
   assert.match(ask(null), /could not be read/)
 })
+
+test('notes survive a restart, and a damaged file is set aside instead of overwritten', async () => {
+  const dir = mkTmp()
+  const withServer = async (work: (call: (body?: unknown) => Promise<Response>) => Promise<void>): Promise<void> => {
+    const srv = new HarnessServer({ sessionsRoot: path.join(dir, 'sessions'), includeVirtualCli: false })
+    const { url, token } = await srv.start()
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+    try {
+      await work((body) => fetch(`${url}/v1/notes`, { method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined }))
+    } finally {
+      await srv.stop()
+    }
+  }
+  const idea = { id: '1', text: 'لعبة شطرنج' }
+  await withServer(async (call) => {
+    assert.deepEqual(await (await call()).json(), { notes: [] })
+    assert.deepEqual(await (await call({ notes: [idea, { id: '2', text: '  ' }, null] })).json(), { notes: [idea] })
+    assert.equal((await call({ notes: 'x' })).status, 400)
+  })
+  await withServer(async (call) => assert.deepEqual(await (await call()).json(), { notes: [idea] }))
+  fs.writeFileSync(path.join(dir, 'notes.json'), '{broken')
+  await withServer(async (call) => assert.deepEqual(await (await call()).json(), { notes: [] }))
+  assert.ok(fs.readdirSync(dir).some((name) => name.startsWith('notes.json.corrupt-')))
+})

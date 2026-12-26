@@ -4,6 +4,7 @@ import { AboutModal } from './components/AboutModal'
 import { ChatView, type LiveToolCard } from './components/ChatView'
 import { DesignOptionsCard } from './components/DesignOptionsCard'
 import { McpModal } from './components/McpModal'
+import { ContextMeter } from './components/ContextMeter'
 import { MemoryModal } from './components/MemoryModal'
 import { OwnerAskCard } from './components/OwnerAskCard'
 import { SettingsModal } from './components/SettingsModal'
@@ -1240,6 +1241,9 @@ export function App(): ReactElement {
               <ListChecks size={12} />
               <span style={{ fontSize: 11.5 }}>{ui.stepsPanelToggle}</span>
             </button>
+            {activeSession && activeEvents.length > 0 && (
+              <ContextMeter sessionId={activeSession.id} version={activeEvents.length} disabled={activeRunState.running} lang={lang} />
+            )}
             {activeSession && activeEvents.length > 0 && (
               <button
                 className="btn btn-sm"

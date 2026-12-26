@@ -96,6 +96,8 @@ export interface ToolExecutionContext {
 
 export type StructuredToolOutput = {
   content: string
+  /** A picture for the model, as a data URL. */
+  image?: string
   isError?: boolean
   exitCode?: number
   errorCode?: ToolErrorCode
@@ -122,6 +124,7 @@ export type ToolErrorCode =
 
 export interface ToolExecutionResult {
   content: string
+  image?: string
   isError: boolean
   exitCode?: number
   errorCode?: ToolErrorCode
@@ -302,6 +305,7 @@ export class ToolRegistry {
           : String(rawOutcome ?? '')
       const structErr = isStructured ? Boolean((rawOutcome as StructuredToolOutput).isError) : false
       const structExitCode = isStructured ? (rawOutcome as StructuredToolOutput).exitCode : undefined
+      const image = isStructured ? (rawOutcome as StructuredToolOutput).image : undefined
       const structErrCode = isStructured ? (rawOutcome as StructuredToolOutput).errorCode : undefined
       const rawOutput =
         !structErr && (UNTRUSTED_TOOL_NAMES.has(def.name) || def.name.startsWith('mcp__'))
@@ -316,6 +320,7 @@ export class ToolRegistry {
         })
         return {
           content: spilled.text,
+          ...(image ? { image } : {}),
           isError: structErr,
           ...(structExitCode !== undefined ? { exitCode: structExitCode } : {}),
           ...(structErrCode ? { errorCode: structErrCode } : structErr ? { errorCode: 'TOOL_ERROR' as const } : {}),
@@ -327,6 +332,7 @@ export class ToolRegistry {
 
       return {
         content: rawOutput,
+        ...(image ? { image } : {}),
         isError: structErr,
         ...(structExitCode !== undefined ? { exitCode: structExitCode } : {}),
         ...(structErrCode ? { errorCode: structErrCode } : structErr ? { errorCode: 'TOOL_ERROR' as const } : {}),

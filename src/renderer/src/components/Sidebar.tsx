@@ -2,6 +2,7 @@ import { Brain, Folder, FolderPlus, Info, Layers, MessageSquare, MessageSquarePl
 import type { ReactElement } from 'react'
 import altoIcon from '../assets/icon.png'
 import { getUiStrings, type UiLang } from '../lib/i18n'
+import { Notes } from './Notes'
 import type { ProjectRecord, SessionMeta, ThemeMode } from '../types'
 
 interface SidebarProps {
@@ -225,6 +226,7 @@ export function Sidebar({
             <span>{s.providers}</span>
           </button>
         </div>
+        <Notes lang={lang} />
         <button
           type="button"
           className={`sidebar-about-btn ${updateAvailableVersion ? 'has-update' : ''}`}

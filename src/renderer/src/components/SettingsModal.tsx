@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, CheckCircle2, ExternalLink, ListFilter, LogIn, Mic,
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import { getUiStrings, type UiLang } from '../lib/i18n'
+import { BackupTab } from './BackupTab'
 import { CapabilitiesTab } from './CapabilitiesTab'
 import {
   PRESET_META,
@@ -76,7 +77,7 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({})
   const [fetchedModels, setFetchedModels] = useState<Record<string, FetchedModelState>>({})
   const [saving, setSaving] = useState(false)
-  const [tab, setTab] = useState<'providers' | 'capabilities'>('providers')
+  const [tab, setTab] = useState<'providers' | 'capabilities' | 'backup'>('providers')
   const [saveMsg, setSaveMsg] = useState('')
   const [cliEngines, setCliEngines] = useState<CliEngineStatus[]>([])
   const [cliMsg, setCliMsg] = useState('')
@@ -341,8 +342,12 @@ export function SettingsModal({ initial, lang, onChangeLang, onSaved, onClose }:
             <button type="button" className={`tab-btn ${tab === 'capabilities' ? 'active' : ''}`} onClick={() => setTab('capabilities')}>
               {s.capTab}
             </button>
+            <button type="button" className={`tab-btn ${tab === 'backup' ? 'active' : ''}`} onClick={() => setTab('backup')}>
+              {s.backupTab}
+            </button>
           </div>
           {tab === 'capabilities' && <CapabilitiesTab lang={lang} />}
+          {tab === 'backup' && <BackupTab lang={lang} />}
           {tab === 'providers' && (
             <>
           <div className="auto-learn-bar">

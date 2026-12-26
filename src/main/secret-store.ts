@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { app, safeStorage } from 'electron'
+import type { BackupSecrets } from './backup'
 import type { ConfiguredProviderProfile, ModelCostTier, ProviderPreset, ProviderRole } from '../harness/providers'
 
 interface StoredProfile {
@@ -132,6 +133,19 @@ function readStored(): StoredConfig {
   } catch {
     return { profiles: [] }
   }
+}
+
+export function readBackupSecrets(): BackupSecrets {
+  const providerKeys = Object.fromEntries(readStored().profiles.map((p) => [p.id, decryptKey(p.apiKey).value]))
+  return { providerKeys, mcpKeyHex: getOrCreateMcpSecretKeyHex() }
+}
+
+/** Locks the keys of a restored backup to this computer. */
+export function sealBackupSecrets(secrets: BackupSecrets): void {
+  const stored = readStored()
+  const profiles = stored.profiles.map((p) => ({ ...p, apiKey: encryptKey(secrets.providerKeys[p.id] ?? '') }))
+  if (profiles.length > 0) writeAtomic(configPath(), JSON.stringify({ ...stored, profiles }, null, 2))
+  if (secrets.mcpKeyHex) writeAtomic(mcpKeyPath(), encryptKey(secrets.mcpKeyHex))
 }
 
 export function loadRuntimeProviders(): { activeId?: string; profiles: ConfiguredProviderProfile[] } {

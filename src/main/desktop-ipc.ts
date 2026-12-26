@@ -1,5 +1,7 @@
+import fs from 'node:fs'
 import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
-import { getPublicProviders, loadRuntimeProviders, saveProviders, type SaveProfileInput } from './secret-store'
+import { createBackup, openBackup, restoreBackup } from './backup'
+import { getPublicProviders, loadRuntimeProviders, readBackupSecrets, saveProviders, sealBackupSecrets, type SaveProfileInput } from './secret-store'
 import type { HarnessSupervisor } from './supervisor'
 
 let registered = false
@@ -8,7 +10,6 @@ export function registerDesktopIpc(supervisor: HarnessSupervisor, getMainWin: ()
   if (registered) return
   registered = true
 
-  // Exactly 10 clean desktop IPC channels:
   ipcMain.handle('alto-clean:runtime-info', () => supervisor.getRuntimeInfo())
 
   ipcMain.handle('alto-clean:restart-harness', async () => {
@@ -36,6 +37,33 @@ export function registerDesktopIpc(supervisor: HarnessSupervisor, getMainWin: ()
     })
     await supervisor.syncProviders(loadRuntimeProviders())
     return saved
+  })
+
+  const backupFilter = [{ name: 'Alto backup', extensions: ['altobackup'] }]
+
+  ipcMain.handle('alto-clean:backup-export', async (_e, password: unknown) => {
+    const data = createBackup(app.getPath('userData'), readBackupSecrets(), String(password ?? ''))
+    const picked = await dialog.showSaveDialog({
+      defaultPath: `alto-${new Date().toISOString().slice(0, 10)}.altobackup`,
+      filters: backupFilter
+    })
+    if (picked.canceled || !picked.filePath) return null
+    fs.writeFileSync(picked.filePath, data, { mode: 0o600 })
+    return { path: picked.filePath }
+  })
+
+  ipcMain.handle('alto-clean:backup-import', async (_e, password: unknown) => {
+    const picked = await dialog.showOpenDialog({ properties: ['openFile'], filters: backupFilter })
+    if (picked.canceled || !picked.filePaths[0]) return null
+    // Opened before anything stops, so a wrong password changes nothing.
+    const content = openBackup(fs.readFileSync(picked.filePaths[0]), String(password ?? ''))
+    await supervisor.stop()
+    try {
+      return { path: restoreBackup(app.getPath('userData'), content, sealBackupSecrets) }
+    } finally {
+      await supervisor.start()
+      await supervisor.syncProviders(loadRuntimeProviders())
+    }
   })
 
   ipcMain.handle('alto-clean:open-external', async (_e, rawUrl: unknown) => {

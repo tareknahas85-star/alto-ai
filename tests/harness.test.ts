@@ -2220,7 +2220,8 @@ rl.on('line', (line) => {
     const tools = await mcp.getToolsForSession(['srv_img'])
     assert.equal(tools.length, 1)
     assert.equal(tools[0].timeoutMs, 60_000)
-    const out = await tools[0].execute({}, { sessionId: 's1', callId: 'c1', cwd: workDir })
+    const { content: out, image } = (await tools[0].execute({}, { sessionId: 's1', callId: 'c1', cwd: workDir })) as { content: string; image?: string }
+    assert.ok(image?.startsWith('data:image/'), 'the model gets the picture itself too')
     assert.ok(out.includes('captured'))
     const match = out.match(/\[Screenshot saved: ([^\]]+)\]/)
     assert.ok(match, `Expected screenshot saved message, got: ${out}`)
@@ -2364,7 +2365,7 @@ rl.on('line', (line) => {
     assert.equal(tools[0].parameters.required, undefined)
     assert.ok(tools[0].description.includes('alice@gmail.com'))
     const callOut = await tools[0].execute({}, { sessionId: 's1', callId: 'c1' })
-    assert.equal(callOut, 'CAL_FOR:alice@gmail.com')
+    assert.deepEqual(callOut, { content: 'CAL_FOR:alice@gmail.com' })
 
     await mcp.disconnectAll()
   } finally {

@@ -219,6 +219,23 @@ export interface UiStrings {
   cliNeedsLogin: string
   cliAlreadyAdded: (label: string) => string
   cliAddedMsg: (label: string) => string
+  notes: string
+  notesPlaceholder: string
+  notesAdd: string
+  notesEmpty: string
+  notesUndo: string
+  contextTitle: (percent: number) => string
+  contextConfirm: (percent: number) => string
+  contextBusy: string
+  backupTab: string
+  backupIntro: string
+  backupPassword: string
+  backupPasswordNote: string
+  backupExport: string
+  backupImport: string
+  backupConfirmImport: string
+  backupExported: (path: string) => string
+  backupImported: (path: string) => string
   providersTab: string
   capTab: string
   capIntro: string
@@ -637,6 +654,23 @@ const AR: UiStrings = {
   cliNeedsLogin: 'بدو دخول',
   cliAlreadyAdded: (label) => `"${label}" موجود أصلاً بقائمتك وحدّدناه كأساسي.`,
   cliAddedMsg: (label) => `انضاف "${label}". اكبس «احفظ وزامن» ليتفعّل.`,
+  notes: 'النوتس',
+  notesPlaceholder: 'اكتب فكرة أو تعديل بدك تعملو...',
+  notesAdd: 'ضيف',
+  notesEmpty: 'ما في نوتس. اكتب أول فكرة.',
+  notesUndo: 'رجّع آخر وحدة علّمت عليها',
+  contextTitle: (percent) => `المحادثة ممتلية ${percent}%. اكبس لتضغطها.`,
+  contextConfirm: (percent) => `المحادثة ممتلية ${percent}%. رح يتلخّص القديم منها ويضل آخر الكلام متل ما هو. وإذا إلها مشروع، بيتلخّص المشروع كلو (ملفاتو ومحادثاتو) وبينحفظ بذاكرتو، فأي محادثة جديدة بتفهمو دغري. كل محادثاتك بتضل ظاهرة إلك. نضغط؟`,
+  contextBusy: 'عم يلخّص...',
+  backupTab: 'نسخة احتياطية',
+  backupIntro: 'ملف واحد فيه كل شي إلك: المفاتيح، أدوات MCP، الذاكرة، السكيلز، النوتس، المحادثات وملفاتها. احفظو برّا الجهاز، ورجّعو بعد الفورمات أو على جهاز تاني.',
+  backupPassword: 'كلمة سر للملف (8 أحرف أو أكتر)',
+  backupPasswordNote: 'الملف فيه مفاتيحك، فهو مقفول بهالكلمة. إذا نسيتها ما في طريقة تفتحو. ومجلدات مشاريعك ما بتنحفظ فيه، انسخها لحالها.',
+  backupExport: 'صدّر',
+  backupImport: 'استورد',
+  backupConfirmImport: 'رح تتبدّل كل بيانات Alto الحالية بالنسخة، ورح توقف المحادثات الشغّالة. البيانات الحالية بتنحط بمجلد جنبها وما بتنمسح. نكمّل؟',
+  backupExported: (path) => `انحفظت النسخة: ${path}`,
+  backupImported: (path) => `رجعت بياناتك. البيانات القديمة صارت هون: ${path}`,
   providersTab: 'المزوّدين',
   capTab: 'فرز النماذج',
   capIntro: 'نماذجك مفروزة حسب شو بتعرف تعمل. «تلقائي» يعني Alto بيختار. وإذا اخترت نموذج، الشغلة بتروح إلو حصراً، وإذا فشل بيقلك السبب وما بيجرّب مفتاح تاني.',
@@ -1064,6 +1098,23 @@ const EN: UiStrings = {
   cliNeedsLogin: 'Needs login',
   cliAlreadyAdded: (label) => `"${label}" is already in your list and set as primary.`,
   cliAddedMsg: (label) => `Added "${label}". Click "Save & Sync" to enable it.`,
+  notes: 'Notes',
+  notesPlaceholder: 'Write an idea or a change to make...',
+  notesAdd: 'Add',
+  notesEmpty: 'No notes yet. Write your first idea.',
+  notesUndo: 'Bring back the last one you ticked',
+  contextTitle: (percent) => `This chat is ${percent}% full. Press to compact it.`,
+  contextConfirm: (percent) => `This chat is ${percent}% full. The older part is summarised and the latest messages stay as they are. If it belongs to a project, the whole project (files and chats) is summarised into its memory, so any new chat understands it at once. You still see all your chats. Compact?`,
+  contextBusy: 'Summarising...',
+  backupTab: 'Backup',
+  backupIntro: 'One file with everything of yours: keys, MCP tools, memory, skills, notes, chats and their files. Keep it off this computer and bring it back after a reinstall or on another one.',
+  backupPassword: 'Password for the file (8 characters or more)',
+  backupPasswordNote: 'The file holds your keys, so this password locks it. If you forget it, nothing can open the file. Your project folders are not in it; copy them yourself.',
+  backupExport: 'Export',
+  backupImport: 'Import',
+  backupConfirmImport: 'This replaces all current Alto data with the backup and stops running chats. The current data is moved to a folder beside it, not deleted. Continue?',
+  backupExported: (path) => `Backup saved: ${path}`,
+  backupImported: (path) => `Your data is back. The previous data is now in: ${path}`,
   providersTab: 'Providers',
   capTab: 'Models by ability',
   capIntro: 'Your models, sorted by what they can do. "Auto" lets Alto choose. If you pick a model, that work goes only to it; if it fails you see why, and no other key is tried.',

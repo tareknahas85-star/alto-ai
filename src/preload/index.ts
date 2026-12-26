@@ -6,6 +6,8 @@ const altoClean = Object.freeze({
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('alto-clean:pick-folder'),
   getProviders: () => ipcRenderer.invoke('alto-clean:providers-get'),
   saveProviders: (payload: unknown) => ipcRenderer.invoke('alto-clean:providers-save', payload),
+  exportBackup: (password: string): Promise<{ path: string } | null> => ipcRenderer.invoke('alto-clean:backup-export', password),
+  importBackup: (password: string): Promise<{ path: string } | null> => ipcRenderer.invoke('alto-clean:backup-import', password),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('alto-clean:open-external', url),
   getAppInfo: () => ipcRenderer.invoke('alto-clean:app-info')
 })

@@ -153,6 +153,8 @@ export interface LlmCompletionRequest {
   onCliToolEvent?: (ev: CliToolStreamEvent) => void
   /** Asked by CLI engines before a command or write; absent means the CLI may not change anything. */
   approveCliTool?: import('./cli-approval').CliToolApprover
+  /** Alto's own tools offered to a CLI engine, which cannot take them through `tools`. */
+  cliTools?: import('./cli-approval').CliToolset
 }
 
 export interface LlmCompletionResponse {

@@ -416,6 +416,8 @@ declare global {
       pickFolder: () => Promise<string | null>
       getProviders: () => Promise<PublicProviderState>
       saveProviders: (payload: { activeId?: string; profiles: SaveProfileInput[] }) => Promise<PublicProviderState>
+      exportBackup: (password: string) => Promise<{ path: string } | null>
+      importBackup: (password: string) => Promise<{ path: string } | null>
       openExternal: (url: string) => Promise<boolean>
       getAppInfo: () => Promise<{ name: string; version: string; platform: string; arch: string; electronVersion: string }>
     }
@@ -632,4 +634,9 @@ export interface CapabilityOption extends CapabilityChoice {
 export interface CapabilityState {
   options: Record<Capability, CapabilityOption[]>
   choices: Partial<Record<Capability, CapabilityChoice>>
+}
+
+export interface OwnerNote {
+  id: string
+  text: string
 }

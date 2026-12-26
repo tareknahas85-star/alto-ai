@@ -1,4 +1,4 @@
-import type { Capability, CapabilityChoice, CapabilityState } from '../types'
+import type { Capability, CapabilityChoice, CapabilityState, OwnerNote } from '../types'
 import type {
   ApprovalDecision,
   AttachmentInput,
@@ -673,6 +673,32 @@ class HarnessClient {
       method: 'DELETE'
     })
     return Array.isArray(data.projects) ? data.projects : []
+  }
+
+  private async context(sessionId: string, method: 'GET' | 'POST'): Promise<number> {
+    const { data } = await this.req<{ percent?: number; error?: string }>(`/v1/sessions/${encodeURIComponent(sessionId)}/context`, { method })
+    if (typeof data.percent !== 'number') throw new Error(data.error ?? 'Context is not available.')
+    return data.percent
+  }
+
+  getContextPercent(sessionId: string): Promise<number> {
+    return this.context(sessionId, 'GET')
+  }
+
+  compactSession(sessionId: string): Promise<number> {
+    return this.context(sessionId, 'POST')
+  }
+
+  async getNotes(): Promise<OwnerNote[]> {
+    const { status, data } = await this.req<{ notes?: OwnerNote[] }>('/v1/notes')
+    if (status !== 200 || !data.notes) throw new Error(`HTTP ${status}`)
+    return data.notes
+  }
+
+  async saveNotes(notes: OwnerNote[]): Promise<OwnerNote[]> {
+    const { status, data } = await this.req<{ notes?: OwnerNote[] }>('/v1/notes', { method: 'POST', body: JSON.stringify({ notes }) })
+    if (status !== 200 || !data.notes) throw new Error(`HTTP ${status}`)
+    return data.notes
   }
 
   async getCapabilities(): Promise<CapabilityState> {

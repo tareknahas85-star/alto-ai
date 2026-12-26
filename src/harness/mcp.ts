@@ -410,7 +410,12 @@ class McpStdioConnection {
     return discovered
   }
 
-  async callTool(toolName: string, args: Record<string, unknown>, signal?: AbortSignal, saveDir?: string): Promise<string> {
+  async callTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    saveDir?: string
+  ): Promise<{ content: string; image?: string }> {
     const res = (await this.request(
       'tools/call',
       { name: toolName, arguments: args },
@@ -421,6 +426,7 @@ class McpStdioConnection {
       content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string; resource?: { uri?: string; text?: string } }>
     }
     const parts: string[] = []
+    let image: string | undefined
     if (Array.isArray(res?.content)) {
       const baseDir = this.cfg.cwd?.trim() || process.cwd()
       for (const item of res.content) {
@@ -430,6 +436,7 @@ class McpStdioConnection {
         } else if (item.type === 'resource' && item.resource?.text) parts.push(item.resource.text)
         else if (item.type === 'image') {
           if (typeof item.data === 'string' && item.data.trim()) {
+            image = `data:${item.mimeType ?? 'image/png'};base64,${item.data.trim()}`
             try {
               const dir = saveDir?.trim()
                 ? path.join(ensureProjectAltoDir(saveDir.trim()), 'screenshots')
@@ -452,7 +459,7 @@ class McpStdioConnection {
     }
     const output = parts.join('\n').trim() || JSON.stringify(res ?? {})
     if (res?.isError) throw new Error(output)
-    return output
+    return { content: output, ...(image ? { image } : {}) }
   }
 
   async close(): Promise<void> {
@@ -778,8 +785,8 @@ export class McpManager {
     serverIds: string[],
     opts: { maxPerServer?: number; maxTotal?: number } = {}
   ): Promise<ToolDefinition[]> {
-    const maxPerServer = opts.maxPerServer ?? 12
-    const maxTotal = opts.maxTotal ?? 24
+    const maxPerServer = opts.maxPerServer ?? 20
+    const maxTotal = opts.maxTotal ?? 40
     const uniqueIds = [...new Set(serverIds.map((s) => s.trim()).filter(Boolean))]
 
     const connected: Array<{ cfg: McpServerConfig; conn: McpStdioConnection; candidates: McpDiscoveredTool[] }> = []
