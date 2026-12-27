@@ -5,6 +5,7 @@
 
 <p align="center">
   <a href="https://github.com/tareknahas85-star"><img src="https://img.shields.io/badge/TaNa_Lab-Open_Source-0B192C?style=for-the-badge&logo=github&logoColor=00B4D8" alt="TaNa Lab"></a>
+  <a href="https://www.youtube.com/playlist?list=PLYxfE-BY1WZ8"><img src="https://img.shields.io/badge/YouTube-Playlist-F15A24?style=for-the-badge&logo=youtube&logoColor=white" alt="YouTube Playlist"></a>
   <a href="https://github.com/tareknahas85-star/alto-ai/releases/latest"><img src="https://img.shields.io/badge/Download-Latest_Release-00B4D8?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release"></a>
 </p>
 <!-- TANA-LAB-BRAND-V2-END -->
