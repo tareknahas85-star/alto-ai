@@ -15,6 +15,7 @@
 # Alto
 
 **وكيل ذكاء اصطناعي على كمبيوترك: بيخطط، بينفّذ، وما بيعمل شي حساس بلا موافقتك.**
+
 *A desktop AI agent for Windows and Ubuntu that plans, builds, and asks before it acts.*
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-D84A32.svg)](LICENSE)
@@ -29,6 +30,7 @@
 ## ⚡ التثبيت بسطر واحد · One-line install
 
 **ويندوز** — افتح PowerShell والصق:
+
 ***Windows** — open PowerShell and paste:*
 
 ```powershell
@@ -36,6 +38,7 @@ irm https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/scripts/i
 ```
 
 **أوبونتو / ديبيان** — بالتيرمينال:
+
 ***Ubuntu / Debian** — in a terminal:*
 
 ```bash
@@ -43,6 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/tareknahas85-star/alto-ai/master/sc
 ```
 
 بينزّل آخر نسخة من [الإصدارات](https://github.com/tareknahas85-star/alto-ai/releases/latest)، بيتأكد من بصمة SHA-256، وبيثبّتها.
+
 *It downloads the latest release, checks its SHA-256, and installs it.*
 
 ---
