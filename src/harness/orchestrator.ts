@@ -71,12 +71,13 @@ export function switchNotice(
   mode: string,
   manualModel: string | undefined,
   orchestratorModel: string | undefined,
-  usedModel: string
+  usedModel: string,
+  reason?: string
 ): string | undefined {
   const chosen = mode === 'manual' ? manualModel : orchestratorModel
   // A bare alias ("sonnet") resolves to a versioned name; only a versioned choice can be compared.
   if (!chosen || !/\d/.test(chosen) || !usedModel || usedModel === chosen) return undefined
-  return `⚠️ الموديل اللي اخترتو (${chosen}) ما كان متاح، فاشتغل ${usedModel}.`
+  return `⚠️ الموديل اللي اخترتو (${chosen}) ما كان متاح، فاشتغل ${usedModel}.${reason ? ` السبب: ${reason}` : ''}`
 }
 
 const NATIVE_TOOL_NAME_RE = /\b(?:doc_write|media_analyze|media_generate_\w+)\b/i

@@ -42,6 +42,29 @@ export interface CliEngineStatus {
 const isWin = process.platform === 'win32'
 
 const CLI_IDLE_TIMEOUT_MS = 600_000 // 10 minutes smart idle timeout (ن1)
+
+/** What the CLI has started and not finished. It prints nothing meanwhile, so silence alone is not a hang. */
+class RunningWork {
+  private readonly tools = new Set<string>()
+  private backgroundTasks = 0
+
+  started(toolId: string | undefined): void {
+    if (toolId) this.tools.add(toolId)
+  }
+
+  finished(toolId: string | undefined): void {
+    if (toolId) this.tools.delete(toolId)
+  }
+
+  setBackgroundTasks(count: number): void {
+    this.backgroundTasks = count
+  }
+
+  get active(): boolean {
+    return this.tools.size > 0 || this.backgroundTasks > 0
+  }
+}
+
 export const CLI_MAX_TOTAL_MS = 3 * 60 * 60 * 1000 // 3 hours hard wall-clock cap
 const CLI_CACHE_TTL_MS = 10 * 60_000 // 10 minutes cache
 
@@ -570,6 +593,11 @@ function isAuthErrorText(text: string): boolean {
   )
 }
 
+/** The request never reached the vendor: the account is fine, the network is not. */
+function isNetworkBlockedText(text: string): boolean {
+  return /blocked before it reached|network this request came from isn't allowed/i.test(text)
+}
+
 function isRateLimitText(text: string): boolean {
   return /429|rate limit|too many requests|quota|overloaded|usage limit|hit your usage limit|spending cap|billing|credit/i.test(text)
 }
@@ -591,6 +619,13 @@ function readableCliError(msg: string): string {
 
 export function makeCliFailureError(kind: CliEngineKind, providerId: string, rawMsg: string): HarnessError {
   const msg = readableCliError(rawMsg)
+  if (isNetworkBlockedText(msg)) {
+    return new HarnessError(
+      'TRANSPORT',
+      'الشبكة الحالية مرفوضة من مزوّد النموذج (غالباً VPN أو منطقة غير مدعومة). حسابك سليم وما في داعي تسجّل دخول من جديد.',
+      { retryable: false, status: 403, provider: providerId }
+    )
+  }
   if (isAuthErrorText(msg)) {
     const label =
       kind === 'claude'
@@ -725,6 +760,8 @@ export function runCliProcess(opts: {
   didMutate?: () => boolean
   /** True while the CLI is blocked on the owner; silence then is not a hang. */
   isWaiting?: () => boolean
+  /** True while something the CLI started still runs. Unlike waiting on the owner, it does not lift the hard limit. */
+  isWorking?: () => boolean
   onLine: (line: string) => void
 }): Promise<{ code: number | null; stderr: string; stdout: string }> {
   return new Promise((resolve, reject) => {
@@ -786,24 +823,26 @@ export function runCliProcess(opts: {
       abortAndReject(new HarnessError('ABORTED', 'CLI run aborted by user', { retryable: false }))
     }
 
-    const expire = (message: string, ms: number, rearm: (t: NodeJS.Timeout) => void): NodeJS.Timeout =>
+    const isQuietForAReason = (): boolean => Boolean(opts.isWaiting?.() || opts.isWorking?.())
+    const expire = (message: string, ms: number, excused: () => boolean | undefined, rearm: (t: NodeJS.Timeout) => void): NodeJS.Timeout =>
       setTimeout(() => {
-        if (opts.isWaiting?.()) rearm(expire(message, ms, rearm))
+        if (excused()) rearm(expire(message, ms, excused, rearm))
         else void abortAndReject(makeTimeoutErr(message))
       }, ms)
 
     let totalTimer: NodeJS.Timeout = expire(
       `CLI run hit hard limit (${Math.round(maxTotalMs / 60_000)}m)`,
       maxTotalMs,
+      () => opts.isWaiting?.(),
       (t) => (totalTimer = t)
     )
     const idleMessage = 'CLI run timed out waiting for output'
-    let timer: NodeJS.Timeout = expire(idleMessage, idleMs, (t) => (timer = t))
+    let timer: NodeJS.Timeout = expire(idleMessage, idleMs, isQuietForAReason, (t) => (timer = t))
 
     const bump = (): void => {
       if (settled) return
       clearTimeout(timer)
-      timer = expire(idleMessage, idleMs, (t) => (timer = t))
+      timer = expire(idleMessage, idleMs, isQuietForAReason, (t) => (timer = t))
     }
 
     opts.signal?.addEventListener('abort', onAbort, { once: true })
@@ -860,10 +899,13 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     maxContextTokens: 128_000
   }
 
-  constructor(opts: { id: string; name: string; kind: CliEngineKind }) {
+  private readonly idleTimeoutMs?: number
+
+  constructor(opts: { id: string; name: string; kind: CliEngineKind; idleTimeoutMs?: number }) {
     this.id = opts.id
     this.name = opts.name
     this.kind = opts.kind
+    this.idleTimeoutMs = opts.idleTimeoutMs
   }
 
   async complete(req: LlmCompletionRequest, signal?: AbortSignal): Promise<LlmCompletionResponse> {
@@ -885,6 +927,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
     const isStrict = req.permissionMode === 'strict'
     const prompt = buildCliPrompt(req.messages, cwd)
     const env: NodeJS.ProcessEnv = buildChildEnv()
+    const work = new RunningWork()
 
     if (this.kind === 'claude') {
       const hook = req.approveCliTool ? await startApprovalHook(req.approveCliTool, req.cliTools) : null
@@ -909,11 +952,15 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         env: claudeEnv(env),
         signal,
         didMutate: () => didMutate,
+        timeoutMs: this.idleTimeoutMs,
         isWaiting: () => (hook?.pending() ?? 0) > 0,
+        isWorking: () => work.active,
         onLine: (line) => {
           try {
             const j = JSON.parse(line) as {
               type?: string
+              subtype?: string
+              tasks?: unknown[]
               is_error?: boolean
               result?: string
               message?: {
@@ -938,6 +985,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
                   req.onDelta?.(part.text)
                 } else if (part.type === 'tool_use' && part.name) {
                   didMutate = true
+                  work.started(part.id)
                   req.onCliToolEvent?.({
                     phase: 'start',
                     callId: part.id || `cli_${randomUUID().slice(0, 8)}`,
@@ -949,6 +997,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
             } else if (j.type === 'user') {
               for (const part of j.message?.content ?? []) {
                 if (part.type === 'tool_result') {
+                  work.finished(part.tool_use_id)
                   req.onCliToolEvent?.({
                     phase: 'end',
                     callId: part.tool_use_id || '',
@@ -958,6 +1007,8 @@ export class CliProviderAdapter implements LlmProviderAdapter {
                   })
                 }
               }
+            } else if (j.type === 'system' && j.subtype === 'background_tasks_changed') {
+              work.setBackgroundTasks(j.tasks?.length ?? 0)
             } else if (j.type === 'result') {
               if (typeof j.result === 'string') finalText = j.result
               isErr = Boolean(j.is_error)
@@ -1000,6 +1051,8 @@ export class CliProviderAdapter implements LlmProviderAdapter {
         env,
         signal,
         didMutate: () => didMutate,
+        timeoutMs: this.idleTimeoutMs,
+        isWorking: () => work.active,
         onLine: (line) => {
           try {
             const j = JSON.parse(line) as {
@@ -1018,6 +1071,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
             if (j.type === 'item.started' && j.item) {
               if (j.item.type === 'command_execution' || j.item.type === 'file_change' || j.item.type === 'mcp_tool_call') {
                 didMutate = true
+                work.started(j.item.id)
                 req.onCliToolEvent?.({
                   phase: 'start',
                   callId: j.item.id || `codex_${randomUUID().slice(0, 8)}`,
@@ -1026,6 +1080,7 @@ export class CliProviderAdapter implements LlmProviderAdapter {
                 })
               }
             } else if (j.type === 'item.completed' && j.item) {
+              work.finished(j.item.id)
               if (j.item.type === 'agent_message' && j.item.text) {
                 lastMsg = j.item.text
               } else if (j.item.type === 'command_execution' || j.item.type === 'file_change' || j.item.type === 'mcp_tool_call') {

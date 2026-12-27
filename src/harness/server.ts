@@ -1308,7 +1308,15 @@ export class HarnessServer {
           throw err
         }
         // A hand-picked model that could not be used (quota, outage) must not change silently.
-        const swapped = switchNotice(mode, preferredModelId, reroutedToNative ? undefined : orchestratorModelId, result.model)
+        const chosenModel = mode === 'manual' ? preferredModelId : orchestratorModelId
+        const skipped = this.router.getHealth().find((h) => chosenModel && h.key.endsWith(`:${chosenModel}`) && h.lastErrorMessage)
+        const swapped = switchNotice(
+          mode,
+          preferredModelId,
+          reroutedToNative ? undefined : orchestratorModelId,
+          result.model,
+          skipped?.lastErrorMessage
+        )
         if (swapped) notices.push(swapped)
         for (const text of notices) {
           this.sessions.append(sessionId, {
