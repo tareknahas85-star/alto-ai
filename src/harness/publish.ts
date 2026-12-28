@@ -4,14 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { writeAtomicText } from './atomic-write'
 import { buildChildEnv } from './child-env'
-import { isBinaryFile } from './checkpoints'
-import { SECRET_LEAK_RE } from './memory'
-
-export interface SecretFinding {
-  file: string
-  line: number
-  label: string
-}
+import { scanFiles, type ScanResult, type SecretFinding } from './secret-scan'
 
 export interface PublishPreview {
   ok: boolean
@@ -21,6 +14,7 @@ export interface PublishPreview {
   files: string[]
   existingOrigin?: string
   secretFindings: SecretFinding[]
+  unscannedFiles?: string[]
   willIgnore: string[]
 }
 
@@ -32,18 +26,10 @@ export interface PublishResult {
   repoUrl?: string
   visibility: 'private' | 'public'
   secretFindings: SecretFinding[]
+  unscannedFiles?: string[]
 }
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.alto'])
-const MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024
-
-const EXTRA_SECRET_PATTERNS: Array<{ label: string; re: RegExp }> = [
-  { label: 'private_key', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/ },
-  { label: 'aws_secret', re: /AWS_SECRET_ACCESS_KEY\s*[:=]\s*['"]?[A-Za-z0-9/+=]{20,}/ },
-  { label: 'github_env_token', re: /(?:GH_TOKEN|GITHUB_TOKEN)\s*[:=]\s*['"]?[A-Za-z0-9_-]{16,}/ },
-  { label: 'openai_env_key', re: /OPENAI_API_KEY\s*[:=]\s*['"]?[A-Za-z0-9_-]{16,}/ },
-  { label: 'gemini_env_key', re: /GEMINI_API_KEY\s*[:=]\s*['"]?[A-Za-z0-9_-]{16,}/ }
-]
 
 const REQUIRED_GITIGNORE_ENTRIES = ['.alto/', '.env', '.env.*', 'node_modules/']
 
@@ -140,59 +126,50 @@ function getExistingOriginSync(root: string): string | undefined {
   return undefined
 }
 
+/** Names exactly as they are on disk; without -z git quotes and escapes Arabic ones. Undefined when git fails. */
+function gitListFiles(root: string, args: string[]): string[] | undefined {
+  const res = spawnSync('git', ['ls-files', '-z', ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 256 * 1024 * 1024
+  })
+  return res.status === 0 ? [...new Set(res.stdout.split('\0').filter(Boolean))] : undefined
+}
+
 function listPublishableFilesSync(root: string): string[] {
   if (fs.existsSync(path.join(root, '.git'))) {
-    const res = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], {
-      cwd: root,
-      encoding: 'utf8',
-      windowsHide: true
-    })
-    if (res.status === 0 && typeof res.stdout === 'string') {
-      return [...new Set(res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))]
-    }
+    // The required entries may not be in .gitignore yet; a preview must not write them.
+    const ignored = REQUIRED_GITIGNORE_ENTRIES.map((entry) => `--exclude=${entry}`)
+    const listed = gitListFiles(root, ['--cached', '--others', '--exclude-standard', ...ignored])
+    // Git still lists files deleted since the last commit; they are not published.
+    if (listed) return listed.filter((file) => fs.lstatSync(path.join(root, file), { throwIfNoEntry: false }))
   }
   const files: string[] = []
   walkProjectFiles(root, '', files, loadIgnoreMatchers(root))
   return files
 }
 
-export function scanFilesForSecrets(cwd: string, files: string[]): SecretFinding[] {
+export function scanWorkspaceForSecrets(cwd: string): SecretFinding[] {
   const root = path.resolve(cwd)
-  const findings: SecretFinding[] = []
-
-  for (const rel of files) {
-    const full = path.join(root, rel)
-    try {
-      const stat = fs.statSync(full)
-      if (!stat.isFile() || stat.size > MAX_SCAN_FILE_BYTES) continue
-      const buf = fs.readFileSync(full)
-      if (isBinaryFile(full, buf)) continue
-      const lines = buf.toString('utf8').split(/\r?\n/)
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]
-        if (SECRET_LEAK_RE.test(line)) {
-          findings.push({ file: rel, line: i + 1, label: 'api_key_or_token' })
-          continue
-        }
-        for (const p of EXTRA_SECRET_PATTERNS) {
-          if (p.re.test(line)) {
-            findings.push({ file: rel, line: i + 1, label: p.label })
-            break
-          }
-        }
-      }
-    } catch {
-      /* skip unreadable */
-    }
-  }
-
-  return findings
+  return scanFiles(root, listPublishableFilesSync(root)).findings
 }
 
-export function scanWorkspaceForSecrets(cwd: string, files?: string[]): SecretFinding[] {
-  const root = path.resolve(cwd)
-  const targetFiles = files ?? listPublishableFilesSync(root)
-  return scanFilesForSecrets(root, targetFiles)
+/** The refusal to publish, or undefined when every file was read and is clean. */
+function refusal(scan: ScanResult, visibility: PublishResult['visibility']): PublishResult | undefined {
+  if (scan.findings.length + scan.unscanned.length === 0) return undefined
+  const reasons = [
+    scan.findings.length > 0 ? `Blocked publish: secret detected in ${scan.findings.map((f) => `${f.file}:${f.line}`).join(', ')}` : '',
+    scan.unscanned.length > 0 ? `وقّفنا النشر لأن هالملفات ما قدرنا نفحصها: ${scan.unscanned.join('، ')}` : ''
+  ]
+  return {
+    ok: false,
+    blocked: true,
+    reason: reasons.filter(Boolean).join('\n'),
+    visibility,
+    secretFindings: scan.findings,
+    ...(scan.unscanned.length > 0 ? { unscannedFiles: scan.unscanned } : {})
+  }
 }
 
 function ensureGitignore(cwd: string): void {
@@ -236,15 +213,16 @@ export function previewPublish(cwd: string, repoName?: string): PublishPreview {
   const root = path.resolve(cwd)
   const files = listPublishableFilesSync(root)
   const existingOrigin = getExistingOriginSync(root)
-  const secretFindings = scanFilesForSecrets(root, files)
+  const { findings: secretFindings, unscanned } = scanFiles(root, files)
   return {
-    ok: secretFindings.length === 0,
+    ok: secretFindings.length + unscanned.length === 0,
     visibility: 'private',
     repoName: sanitizeRepoName(repoName || path.basename(root)),
     fileCount: files.length,
     files: files.slice(0, 200),
     ...(existingOrigin ? { existingOrigin } : {}),
     secretFindings,
+    ...(unscanned.length > 0 ? { unscannedFiles: unscanned } : {}),
     willIgnore: [...REQUIRED_GITIGNORE_ENTRIES]
   }
 }
@@ -278,18 +256,10 @@ export async function publishProjectToGitHub(opts: {
     }
   }
 
-  const preFindings = scanWorkspaceForSecrets(root)
-  if (preFindings.length > 0) {
-    return {
-      ok: false,
-      blocked: true,
-      reason: `Blocked publish: secret detected in ${preFindings.map((f) => `${f.file}:${f.line}`).join(', ')}`,
-      visibility,
-      secretFindings: preFindings
-    }
-  }
-
   ensureGitignore(root)
+  const refused = refusal(scanFiles(root, listPublishableFilesSync(root)), visibility)
+  if (refused) return refused
+
   const repoName = sanitizeRepoName(opts.repoName || path.basename(root))
 
   if (opts.dryRun) {
@@ -305,21 +275,13 @@ export async function publishProjectToGitHub(opts: {
     await runCmd('git', ['init'], root)
   }
   await runCmd('git', ['add', '-A'], root)
-  const staged = await runCmd('git', ['ls-files', '--cached'], root)
-  const stagedFiles = staged.stdout
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-  const stagedFindings = scanFilesForSecrets(root, stagedFiles)
-  if (stagedFindings.length > 0) {
+  const stagedFiles = gitListFiles(root, ['--cached'])
+  const stagedRefusal: PublishResult | undefined = stagedFiles
+    ? refusal(scanFiles(root, stagedFiles), visibility)
+    : { ok: false, blocked: true, reason: 'وقّفنا النشر لأن git ما عطانا قائمة الملفات لنفحصها.', visibility, secretFindings: [] }
+  if (stagedRefusal) {
     await runCmd('git', ['reset'], root)
-    return {
-      ok: false,
-      blocked: true,
-      reason: `Blocked publish: secret detected in ${stagedFindings.map((f) => `${f.file}:${f.line}`).join(', ')}`,
-      visibility,
-      secretFindings: stagedFindings
-    }
+    return stagedRefusal
   }
   await runCmd('git', ['commit', '-m', 'chore: initial commit from Alto'], root)
 

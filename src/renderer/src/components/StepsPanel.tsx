@@ -59,7 +59,14 @@ export function StepsPanel({ cwd, notebook, lang, onNotebookChange, onDesignOpti
       const preview = await harnessClient.previewPublish(cwd)
       if (!preview.ok) {
         setPubPreview(null)
-        setPubError(s.stepsSecretBlocked(preview.secretFindings.length))
+        setPubError(
+          [
+            preview.secretFindings.length > 0 ? s.stepsSecretBlocked(preview.secretFindings.length) : '',
+            preview.unscannedFiles?.length ? s.stepsUnscanned(preview.unscannedFiles.join('، ')) : ''
+          ]
+            .filter(Boolean)
+            .join('\n')
+        )
         return
       }
       setPubPreview(preview)

@@ -442,6 +442,7 @@ export interface UiStrings {
   stepsDesignBtn: string
   stepsPublishPrivateOnly: string
   stepsSecretBlocked: (count: number) => string
+  stepsUnscanned: (files: string) => string
   stepsPublishOk: (url: string) => string
   stepsPublishConfirmBtn: string
   stepsPublishCancelBtn: string
@@ -853,6 +854,7 @@ const AR: UiStrings = {
   stepsDesignBtn: 'اقترح 3 تصاميم',
   stepsPublishPrivateOnly: 'النشر بيكون خاص (Private) تلقائياً وبيفحص الأسرار قبل الرفع.',
   stepsSecretBlocked: (count) => `انحجب النشر: لقينا ${count} سر/مفتاح محتمل جوا الملفات.`,
+  stepsUnscanned: (files) => `انحجب النشر: هالملفات ما قدرنا نفحصها: ${files}`,
   stepsPublishOk: (url) => `انرفع المشروع بشكل خاص: ${url}`,
   stepsPublishConfirmBtn: 'أكّد الرفع',
   stepsPublishCancelBtn: 'إلغاء',
@@ -1299,6 +1301,7 @@ const EN: UiStrings = {
   stepsDesignBtn: 'Suggest 3 designs',
   stepsPublishPrivateOnly: 'Always defaults to Private and runs a secret scan before pushing.',
   stepsSecretBlocked: (count) => `Publish blocked: detected ${count} potential secret(s) in workspace files.`,
+  stepsUnscanned: (files) => `Publish blocked: these files could not be checked: ${files}`,
   stepsPublishOk: (url) => `Published privately: ${url}`,
   stepsPublishConfirmBtn: 'Confirm push',
   stepsPublishCancelBtn: 'Cancel',

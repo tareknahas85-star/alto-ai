@@ -571,6 +571,7 @@ export interface PublishPreview {
   files: string[]
   existingOrigin?: string
   secretFindings: Array<{ file: string; line: number; label: string }>
+  unscannedFiles?: string[]
   willIgnore: string[]
 }
 
@@ -582,6 +583,7 @@ export interface PublishResult {
   repoUrl?: string
   visibility: 'private' | 'public'
   secretFindings: Array<{ file: string; line: number; label: string }>
+  unscannedFiles?: string[]
 }
 
 export interface UpdateCheckResult {
