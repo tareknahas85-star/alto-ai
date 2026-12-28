@@ -21,6 +21,7 @@ const entries = [
   { src: path.join(root, 'tests', 'connectors-backup.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-connectors-backup-tests.cjs') },
   { src: path.join(root, 'tests', 'connectors-turn.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-connectors-turn-tests.cjs') },
   { src: path.join(root, 'tests', 'cli-activity.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-cli-activity-tests.cjs') },
+  { src: path.join(root, 'tests', 'undo-safety.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-undo-safety-tests.cjs') },
   { src: path.join(root, 'tests', 'updater.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-updater-tests.cjs') }
 ]
 

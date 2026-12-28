@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { CheckpointManager } from './checkpoints'
 import type { ModelCard } from './model-registry'
 import type { NotebookManager, NotebookStep } from './notebook'
@@ -59,8 +60,11 @@ export interface StepRunnerDeps {
   isAborted?: () => boolean
 }
 
+/** One runner per plan run. */
 export class StepRunner {
   private readonly deps: StepRunnerDeps
+  /** Every plan numbers its steps s1, s2..., so without this a second plan would reuse, and undo, the first one's checkpoints. */
+  private readonly runId = randomUUID()
 
   constructor(deps: StepRunnerDeps) {
     this.deps = deps
@@ -150,7 +154,7 @@ export class StepRunner {
       }
 
       lastAttemptNum += 1
-      const attemptTurnId = `step_${step.id.replace(/[^a-zA-Z0-9_-]/g, '_')}_${lastAttemptNum}`
+      const attemptTurnId = `step_${this.runId}_${step.id.replace(/[^a-zA-Z0-9_-]/g, '_')}_${lastAttemptNum}`
       attemptTurnIds.push(attemptTurnId)
       const brief = this.deps.notebookManager.buildExecutorBrief(nb, step.id)
 
