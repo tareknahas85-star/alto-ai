@@ -617,7 +617,7 @@ export class AgentLoop {
         )
         const preSnap =
           isExternalCli && this.checkpoints && effectiveCwd
-            ? this.checkpoints.snapshotWorkspaceBeforeExternalRun(sessionId, turnId, effectiveCwd)
+            ? this.checkpoints.snapshotWorkspaceBeforeExternalRun(effectiveCwd)
             : null
         let response
         try {

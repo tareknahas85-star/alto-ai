@@ -35,6 +35,8 @@ export interface StepRunResult {
   resetsAt?: number
   evidencePath?: string
   attempts: number
+  /** Files a failed attempt changed that undo could not bring back. */
+  notRestored?: string[]
 }
 
 export interface StepRunnerDeps {
@@ -70,12 +72,16 @@ export class StepRunner {
     this.deps = deps
   }
 
-  async runStep(opts: {
-    sessionId: string
-    cwd: string
-    stepId: string
-    confidential?: boolean
-  }): Promise<StepRunResult> {
+  async runStep(opts: { sessionId: string; cwd: string; stepId: string; confidential?: boolean }): Promise<StepRunResult> {
+    const notRestored = new Set<string>()
+    const result = await this.attemptStep(opts, notRestored)
+    return notRestored.size > 0 ? { ...result, notRestored: [...notRestored] } : result
+  }
+
+  private async attemptStep(
+    opts: { sessionId: string; cwd: string; stepId: string; confidential?: boolean },
+    notRestored: Set<string>
+  ): Promise<StepRunResult> {
     const nbInitial = this.deps.notebookManager.load(opts.cwd)
     if (!nbInitial) {
       throw new Error('Project notebook not found.')
@@ -99,7 +105,8 @@ export class StepRunner {
 
     const undoAllAttempts = (): void => {
       for (let i = attemptTurnIds.length - 1; i >= 0; i--) {
-        this.deps.checkpoints.undoTurn(opts.sessionId, attemptTurnIds[i], { force: true })
+        const undone = this.deps.checkpoints.undoTurn(opts.sessionId, attemptTurnIds[i], { force: true })
+        for (const file of undone.notRestored) notRestored.add(file)
       }
       attemptTurnIds.length = 0
     }

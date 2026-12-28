@@ -782,8 +782,14 @@ export function ChatView({
       if (res.skippedModified.length === 0) {
         setUndoneTurns((prev) => ({ ...prev, [turnId]: true }))
       }
-      setVoiceNote(ui.undoSuccess(res.restoredCount + res.deletedCount))
-      setTimeout(() => setVoiceNote(''), 3000)
+      const undone = ui.undoSuccess(res.restoredCount + res.deletedCount)
+      if (res.notRestored.length > 0) {
+        // Stays until the next note: these files need the owner's attention.
+        setVoiceNote(`${undone}\n${ui.undoNotRestored(res.notRestored.join('، '))}`)
+      } else {
+        setVoiceNote(undone)
+        setTimeout(() => setVoiceNote(''), 3000)
+      }
     }
   }
 
@@ -939,7 +945,7 @@ export function ChatView({
                 const changes = item.changes
                 const isDiffOpen = tid ? openDiffTurnId === tid : false
                 const diffData = tid ? diffMap[tid] : undefined
-                const isReverted = tid ? Boolean(undoneTurns[tid] || diffData?.files.every((f) => f.reverted)) : false
+                const isReverted = tid ? Boolean(undoneTurns[tid] || (diffData && diffData.files.length > 0 && diffData.files.every((f) => f.reverted))) : false
                 return (
                   <div key={item.key} className="msg msg-assistant">
                     <MarkdownView text={item.text} />
@@ -951,6 +957,7 @@ export function ChatView({
                             <span>{changes.fileCount} {changes.fileCount === 1 ? ui.fileModifiedOne : ui.fileModifiedMany}</span>
                             <span className="diff-add">+{changes.addedLines}</span>
                             <span className="diff-del">-{changes.removedLines}</span>
+                            {changes.unsavedCount ? <span>⚠️ {ui.unsavedFiles(changes.unsavedCount)}</span> : null}
                           </span>
                           <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
                             <button type="button" className="btn btn-sm" onClick={() => void openChangedPath(tid, false)} title={ui.openFile}>
@@ -977,6 +984,7 @@ export function ChatView({
                         </div>
                         {isDiffOpen && diffData && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {diffData.unsaved && diffData.unsaved.length > 0 && <div>⚠️ {ui.undoNotRestored(diffData.unsaved.join('، '))}</div>}
                             {diffData.files.map((f) => (
                               <div key={f.path} className="diff-viewer">
                                 <div className="diff-file-head">

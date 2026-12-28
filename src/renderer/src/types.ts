@@ -159,6 +159,7 @@ export interface TurnChangesSummary {
   fileCount: number
   addedLines: number
   removedLines: number
+  unsavedCount?: number
 }
 
 export interface TurnDiffFile {
@@ -175,6 +176,7 @@ export interface TurnDiffView {
   turnId: string
   totalAdded: number
   totalRemoved: number
+  unsaved?: string[]
   files: TurnDiffFile[]
 }
 

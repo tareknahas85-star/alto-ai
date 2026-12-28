@@ -139,6 +139,8 @@ export interface UiStrings {
   uploadFail: (err: string) => string
   undoSuccess: (count: number) => string
   undoConfirmModified: (files: string) => string
+  undoNotRestored: (files: string) => string
+  unsavedFiles: (count: number) => string
   abortedMsg: string
   planExecLabel: string
   autoModeLabel: string
@@ -576,6 +578,8 @@ const AR: UiStrings = {
   uploadFail: (err) => `فشل رفع الملف: ${err}`,
   undoSuccess: (count) => `↩ رجّعنا ${count} ملف متل ما كانوا`,
   undoConfirmModified: (files) => `هي الملفات تعدّلت بإيدك بعد ما الأداة كتبتها:\n${files}\n\nأكيد بدك تستبدلها وترجّع النسخة القديمة؟`,
+  undoNotRestored: (files) => `هالملفات ما فينا نرجّعها، لأن نسختها القديمة مو محفوظة عند Alto: ${files}`,
+  unsavedFiles: (count) => `${count} ملف تغيّر وما فينا نرجّعو`,
   abortedMsg: '⏹ وقّفنا المهمة.',
   planExecLabel: 'خطة ← تنفيذ',
   autoModeLabel: 'تلقائي',
@@ -1020,6 +1024,8 @@ const EN: UiStrings = {
   uploadFail: (err) => `Upload failed: ${err}`,
   undoSuccess: (count) => `↩ Reverted ${count} file(s)`,
   undoConfirmModified: (files) => `These files were manually edited after the tool wrote them:\n${files}\n\nOverwrite them and restore the previous version?`,
+  undoNotRestored: (files) => `These files cannot be brought back, because Alto has no saved copy of how they were: ${files}`,
+  unsavedFiles: (count) => `${count} changed file(s) cannot be restored`,
   abortedMsg: '⏹ Task stopped.',
   planExecLabel: 'Plan → Execute',
   autoModeLabel: 'Auto',

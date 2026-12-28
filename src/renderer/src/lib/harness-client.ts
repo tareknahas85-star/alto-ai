@@ -255,14 +255,14 @@ class HarnessClient {
     | { status: 'completed'; result: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number } }
     | { status: 'needs_design'; options: import('../types').DesignOption[] }
     | { status: 'ask_owner'; pick: Extract<import('../types').OrchestratorStateResponse['pick'], { kind: 'ask_owner' }> }
-    | { status: 'step_blocked'; title: string; reason: string }
+    | { status: 'step_blocked'; title: string; reason: string; notRestored: string[] }
   > {
     const { status, data } = await this.req<{
       status?: 'needs_design' | 'ask_owner'
       options?: import('../types').DesignOption[]
       pick?: Extract<import('../types').OrchestratorStateResponse['pick'], { kind: 'ask_owner' }>
       result?: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }
-      stepResult?: { reason?: string; step: { title: string } }
+      stepResult?: { reason?: string; step: { title: string }; notRestored?: string[] }
       error?: string
       code?: string
     }>(`/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
@@ -276,7 +276,7 @@ class HarnessClient {
       return { status: 'ask_owner', pick: data.pick }
     }
     if (status === 200 && data.status === 'ask_owner' && data.stepResult) {
-      return { status: 'step_blocked', title: data.stepResult.step.title, reason: data.stepResult.reason ?? '' }
+      return { status: 'step_blocked', title: data.stepResult.step.title, reason: data.stepResult.reason ?? '', notRestored: data.stepResult.notRestored ?? [] }
     }
     if (status !== 200 || !data.result) {
       const err = new Error(data.error ?? `Request failed (${status})`) as Error & { code?: string }
@@ -814,13 +814,14 @@ class HarnessClient {
     sessionId: string,
     turnId: string,
     opts?: { force?: boolean }
-  ): Promise<{ ok: boolean; restoredCount: number; deletedCount: number; files: string[]; skippedModified: string[] }> {
+  ): Promise<{ ok: boolean; restoredCount: number; deletedCount: number; files: string[]; skippedModified: string[]; notRestored: string[] }> {
     const { status, data } = await this.req<{
       ok?: boolean
       restoredCount?: number
       deletedCount?: number
       files?: string[]
       skippedModified?: string[]
+      notRestored?: string[]
     }>(`/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/undo`, {
       method: 'POST',
       body: JSON.stringify({ force: opts?.force === true })
@@ -830,7 +831,8 @@ class HarnessClient {
       restoredCount: data.restoredCount ?? 0,
       deletedCount: data.deletedCount ?? 0,
       files: Array.isArray(data.files) ? data.files : [],
-      skippedModified: Array.isArray(data.skippedModified) ? data.skippedModified : []
+      skippedModified: Array.isArray(data.skippedModified) ? data.skippedModified : [],
+      notRestored: Array.isArray(data.notRestored) ? data.notRestored : []
     }
   }
 
