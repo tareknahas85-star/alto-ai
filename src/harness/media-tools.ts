@@ -14,9 +14,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { resolveSafePath } from './builtin-tools'
 import { toPng } from './image-png'
-import type { ModelRegistry } from './model-registry'
+import { isFreeAccount, type ModelRegistry } from './model-registry'
 import type { ConfiguredProviderProfile } from './providers'
-import type { ToolRegistry } from './tools'
+import type { ToolExecutionContext, ToolRegistry } from './tools'
 import { transcribeWithGoogleOrFallback } from './voice'
 
 const MAX_INLINE_MEDIA_BYTES = 3.5 * 1024 * 1024
@@ -391,6 +391,9 @@ function synthesizeWindowsWav(text: string, outPath: string): Promise<void> {
   })
 }
 
+const FREE_NEEDS_APPROVAL =
+  'ما بقي إلا حساب مجاني لهالشغلة، وما بستعملو بلا موافقتك. اختارو من الإعدادات ← فرز النماذج، أو حدّد إن المفتاح مدفوع إذا هو مدفوع.'
+
 export function registerMediaTools(
   registry: ToolRegistry,
   getProfiles: (cwd?: string) => ConfiguredProviderProfile[],
@@ -399,22 +402,38 @@ export function registerMediaTools(
     modelRegistry?: ModelRegistry
     isConfidential?: (cwd?: string) => boolean
     capabilityDefault?: (capability: Capability) => CapabilityChoice | undefined
+    /** Whether the owner let this chat use a free account; no account means the key in GEMINI_API_KEY, whose cost is unknown. */
+    isFreeApproved?: (sessionId: string, accountId?: string) => boolean
   } = {}
 ): void {
-  /** With a model chosen by hand, its account is the only one a tool sees and `pinnedModel` the only model it tries. */
+  /**
+   * With a model chosen by hand, its account is the only one a tool sees and `pinnedModel` the only model it tries.
+   * Otherwise paid accounts come first, and free ones only once approved; `freeRefused` says some were left out.
+   */
   const resolveAllowed = (
-    cwd: string | undefined,
+    { cwd, sessionId }: Pick<ToolExecutionContext, 'cwd' | 'sessionId'>,
     capability: Capability
-  ): { profiles: ConfiguredProviderProfile[]; confidential: boolean; pinnedModel?: string; envKeyAllowed: boolean } => {
+  ): { profiles: ConfiguredProviderProfile[]; confidential: boolean; pinnedModel?: string; envKeyAllowed: boolean; freeRefused: boolean } => {
     const confidential = Boolean(deps.isConfidential?.(cwd))
     const profiles = getProfiles(cwd)
     const choice = deps.capabilityDefault?.(capability)
-    if (!choice) return { profiles, confidential, envKeyAllowed: !confidential }
+    if (!choice) {
+      const mayUse = (accountId?: string): boolean => deps.isFreeApproved?.(sessionId, accountId) ?? true
+      const allowed = profiles
+        .filter((p) => !isFreeAccount(p) || mayUse(p.id))
+        .sort((a, b) => Number(isFreeAccount(a)) - Number(isFreeAccount(b)))
+      const envKeyAllowed = !confidential && mayUse()
+      const freeRefused =
+        profiles.some((p) => p.enabled !== false && p.apiKey.trim() && !allowed.includes(p)) ||
+        (!confidential && !envKeyAllowed && Boolean(process.env.GEMINI_API_KEY?.trim()))
+      return { profiles: allowed, confidential, envKeyAllowed, freeRefused }
+    }
     return {
       profiles: [pinnedProfile(profiles, capability, choice)],
       confidential,
       pinnedModel: choice.modelId,
-      envKeyAllowed: false
+      envKeyAllowed: false,
+      freeRefused: false
     }
   }
   const doFetch = deps.fetchImpl ?? fetch
@@ -456,7 +475,7 @@ export function registerMediaTools(
               ? 'حلّل محتوى هذا الفيديو (الصورة والصوت)، مع ذكر المشاهد الرئيسية وتفريغ أي كلام مسموع.'
               : 'صف وحلّل هذه الصورة بدقة واستخرج أي نص واضح فيها.'
 
-      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx.cwd, isAudio ? 'audio' : 'vision')
+      const { profiles, confidential, pinnedModel, envKeyAllowed, freeRefused } = resolveAllowed(ctx, isAudio ? 'audio' : 'vision')
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_analyze.')
       }
@@ -620,6 +639,7 @@ export function registerMediaTools(
       if (isVideo && pinnedModel) {
         throw new Error(`النموذج اللي اخترتو (${pinnedModel}) ما بيقرا فيديو. اختار نموذج Gemini من الإعدادات ← فرز النماذج.`)
       }
+      if (freeRefused) throw new Error(FREE_NEEDS_APPROVAL)
       if (isVideo) {
         return 'لتحليل ملفات الفيديو (الصورة والصوت)، أضف مفتاح Gemini API المجاني من Google AI Studio داخل الإعدادات.'
       }
@@ -651,7 +671,7 @@ export function registerMediaTools(
           : path.join('generated-images', `img-${Date.now()}.png`)
       const outPath = resolveSafePath(relOut, ctx.cwd)
       const aspectRatio = typeof args.aspectRatio === 'string' ? args.aspectRatio.trim() : '1:1'
-      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx.cwd, 'image')
+      const { profiles, confidential, pinnedModel, envKeyAllowed, freeRefused } = resolveAllowed(ctx, 'image')
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_generate_image.')
       }
@@ -799,6 +819,7 @@ export function registerMediaTools(
         }
       }
 
+      if (!lastError && !geminiKey && !openai && freeRefused) throw new Error(FREE_NEEDS_APPROVAL)
       throw new Error(
         lastError
           ? `تعذّر توليد الصورة. السبب من المزوّد: ${lastError}`
@@ -826,7 +847,7 @@ export function registerMediaTools(
       const text = typeof args.text === 'string' ? args.text.trim() : ''
       if (!text) throw new Error('text is required')
       const voice = typeof args.voice === 'string' && args.voice.trim() ? args.voice.trim() : 'Kore'
-      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx.cwd, 'speech')
+      const { profiles, confidential, pinnedModel, envKeyAllowed, freeRefused } = resolveAllowed(ctx, 'speech')
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_generate_audio.')
       }
@@ -950,6 +971,7 @@ export function registerMediaTools(
         return `Generated audio saved: ${outPath} (${(size / 1024).toFixed(1)} KB, engine: windows-speech)`
       }
 
+      if (freeRefused) throw new Error(FREE_NEEDS_APPROVAL)
       throw new Error('لا يوجد محرك توليد صوت متاح. أضف مفتاح Gemini API أو OpenAI API داخل الإعدادات.')
     }
   })
@@ -982,13 +1004,11 @@ export function registerMediaTools(
           : path.join('generated-videos', `video-${Date.now()}.mp4`)
       const outPath = resolveSafePath(relOut, ctx.cwd)
       const aspectRatio = typeof args.aspectRatio === 'string' && args.aspectRatio.trim() ? args.aspectRatio.trim() : '16:9'
-      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx.cwd, 'video')
+      const { profiles, confidential, pinnedModel, envKeyAllowed } = resolveAllowed(ctx, 'video')
       if (confidential && !profiles.some((p) => p.enabled !== false)) {
         throw new Error('Confidential mode blocked free/unverified providers for media_generate_video.')
       }
-      // Google sells video on paid keys only, so a paid account goes first.
-      const paidFirst = [...profiles].sort((a, b) => Number(b.costTier === 'paid_key') - Number(a.costTier === 'paid_key'))
-      const geminiKey = getGeminiKey(paidFirst, envKeyAllowed)
+      const geminiKey = getGeminiKey(profiles, envKeyAllowed)
       if (!geminiKey) throw new Error('توليد الفيديو بدو مفتاح Gemini مدفوع. ضيفو من الإعدادات.')
 
       const model = pinnedModel ?? OMNI_VIDEO_MODEL

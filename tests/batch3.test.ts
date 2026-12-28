@@ -2354,7 +2354,7 @@ test('v2.2.1: live Claude /v1/models, active model identity, strict manual mode,
         activeId: '__cli_claude__',
         profiles: [
           { id: '__cli_claude__', label: 'Claude', preset: 'cli_claude', baseURL: 'local-cli', apiKey: '', model: 'claude-opus-5-6', enabled: true },
-          { id: 'gem-1', label: 'Gemini', preset: 'gemini', baseURL: `http://127.0.0.1:${gemPort}/v1`, apiKey: 'fake-gem', model: 'gemini-3.5-flash-lite', enabled: true, costTier: 'free', streaming: false }
+          { id: 'gem-1', label: 'Gemini', preset: 'gemini', baseURL: `http://127.0.0.1:${gemPort}/v1`, apiKey: 'fake-gem', model: 'gemini-3.5-flash-lite', enabled: true, costTier: 'paid_key', streaming: false }
         ]
       })
     })

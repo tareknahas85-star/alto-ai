@@ -22,7 +22,7 @@ import { McpManager, type McpServerSaveInput } from './mcp'
 import { registerMediaTools } from './media-tools'
 import { loadNotes, parseNotes, saveNotes } from './owner-notes'
 import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
-import { ModelRegistry, type ModelCard } from './model-registry'
+import { isFreeAccount, ModelRegistry, type ModelCard } from './model-registry'
 import { newestFirstWithinFamily } from './model-order'
 import { NotebookManager } from './notebook'
 import { registerOfficeTools } from './office-tools'
@@ -90,6 +90,9 @@ export function resolveOpenPathAction(
   }
   return { mode: 'reveal_folder', target }
 }
+
+/** The free model offered on the card that asks the owner. */
+type FreeOption = Pick<ModelCard, 'key' | 'provider' | 'modelId'>
 
 export interface HarnessServerOptions {
   sessionsRoot: string
@@ -221,6 +224,8 @@ export class HarnessServer {
   private readonly designOptionsCache = new Map<string, DesignOption[]>()
   /** One per chat, from the moment a request arrives: Stop must work before the model is asked, too. */
   private readonly activeRuns = new Map<string, AbortController>()
+  /** Per chat, what its latest message allowed: every free account, or only the one named by hand. */
+  private readonly freeConsent = new Map<string, { all: boolean; accountId?: string }>()
   private profiles: ConfiguredProviderProfile[] = []
   private activeProfileId: string | undefined
   private server: http.Server | null = null
@@ -256,7 +261,11 @@ export class HarnessServer {
     registerMediaTools(this.registry, (cwd) => this.getAllowedProfiles(cwd).profiles, {
       modelRegistry: this.modelRegistry,
       isConfidential: (cwd) => this.getAllowedProfiles(cwd).confidential,
-      capabilityDefault: (capability) => this.capabilityDefaults.get(capability)
+      capabilityDefault: (capability) => this.capabilityDefaults.get(capability),
+      isFreeApproved: (sessionId, accountId) => {
+        const consent = this.freeConsent.get(sessionId)
+        return consent !== undefined && (consent.all || consent.accountId === accountId)
+      }
     })
     registerOfficeTools(this.registry)
     registerDesktopTools(this.registry)
@@ -392,16 +401,40 @@ export class HarnessServer {
     }
   }
 
-  /** Who runs a request that needs Alto's own tools: only the chosen model for documents, else API models in order. */
-  private nativeExecutors(text: string, profiles: ConfiguredProviderProfile[]): ProviderCandidate[] {
+  private isFreeModel(providerId: string, model: string, profiles: ConfiguredProviderProfile[]): boolean {
+    const card = this.modelRegistry.getCard(`${providerId}:${model}`)
+    if (card) return card.cost === 'free'
+    const profile = profiles.find((p) => p.id === providerId)
+    return !profile || isFreeAccount(profile)
+  }
+
+  /**
+   * Who runs a request that needs Alto's own tools: only the chosen model for documents, else API models, paid first.
+   * `freeOption` means the work needs a free account the owner has not approved, so nothing may run yet.
+   */
+  private nativeExecutors(
+    text: string,
+    profiles: ConfiguredProviderProfile[],
+    freeApproved: boolean
+  ): { candidates: ProviderCandidate[]; freeOption?: FreeOption } {
     const capability = requestedCapability(text)
     const choice = capability && this.capabilityDefaults.get(capability)
-    if (!choice) return nativeToolCandidates(profiles)
-    if (capability === 'documents') return nativeToolCandidates([pinnedProfile(profiles, capability, choice)])
-    // The tool itself uses the chosen model; let the same account pay for the chat around it.
-    return nativeToolCandidates(profiles).sort(
-      (a, b) => Number(b.providerId === choice.profileId) - Number(a.providerId === choice.profileId)
-    )
+    if (choice && capability === 'documents') {
+      return { candidates: nativeToolCandidates([pinnedProfile(profiles, capability, choice)]) }
+    }
+    const all = nativeToolCandidates(profiles)
+    const isFree = (c: ProviderCandidate): boolean => this.isFreeModel(c.providerId, c.model, profiles)
+    // Choosing an account for this kind of work in Settings is itself the approval.
+    const isChosen = (c: ProviderCandidate): boolean => c.providerId === choice?.profileId
+    const candidates = all
+      .filter((c) => freeApproved || isChosen(c) || !isFree(c))
+      .sort((a, b) => Number(isChosen(b)) - Number(isChosen(a)) || Number(isFree(a)) - Number(isFree(b)))
+    // Any model can write a document, but only these accounts can make or read media.
+    const needsMedia = capability !== undefined && capability !== 'documents'
+    const canDoIt = (c: ProviderCandidate): boolean =>
+      !needsMedia || profiles.some((p) => p.id === c.providerId && (p.preset === 'gemini' || p.preset === 'openai'))
+    const free = candidates.some(canDoIt) ? undefined : all.find(canDoIt)
+    return { candidates, ...(free ? { freeOption: { key: `${free.providerId}:${free.model}`, provider: free.providerId, modelId: free.model } } : {}) }
   }
 
   private hasDocumentChoice(text: string): boolean {
@@ -754,6 +787,12 @@ export class HarnessServer {
           return
         }
 
+        const freeApproved =
+          body.allowFreeOrchestrator === true ||
+          (mode === 'plan_execute' && effectiveCwd !== undefined && this.notebook.load(effectiveCwd)?.orchestrator.freeApproved === true)
+        // Naming a model for the chat is also consent for the tools this chat calls on the same account.
+        this.freeConsent.set(sessionId, { all: freeApproved, accountId: mode === 'manual' ? preferredId : orchestratorProviderId })
+
         // Addition A: offer 3 design direction options before first UI build if DESIGN.md does not exist
         if (
           body.checkDesign === true &&
@@ -912,14 +951,7 @@ export class HarnessServer {
               for (const c of candidates) {
                 const ck = `${c.providerId}:${c.model}`
                 if (ck === orchKey) continue
-                const card = this.modelRegistry.getCard(ck)
-                const isPaid = card
-                  ? card.cost !== 'free'
-                  : (() => {
-                      const cp = effectiveProfiles.find((p) => p.id === c.providerId)
-                      return cp ? cp.preset !== 'openrouter' && cp.preset !== 'apinex' && cp.preset !== 'nvidia' && cp.preset !== 'ollama' : false
-                    })()
-                if (isPaid) paidOnlyMap.set(ck, c)
+                if (!this.isFreeModel(c.providerId, c.model, effectiveProfiles)) paidOnlyMap.set(ck, c)
               }
               // Other open paid/account models, strongest first: a failed first choice must fall
               // to the next best one, not to whatever the profile happens to list.
@@ -971,7 +1003,14 @@ export class HarnessServer {
               router: this.router,
               intentOverride: 'planning'
             })
-            plannerCandidates = planDecision.candidates.length > 0 ? planDecision.candidates : candidates
+            // A free model plans only when the owner approved free ones or named it as the orchestrator.
+            const planners = planDecision.candidates.filter(
+              (c) =>
+                freeApproved ||
+                (hasExplicitOrch && c.providerId === orchestratorProviderId && (!orchestratorModelId || c.model === orchestratorModelId)) ||
+                !this.isFreeModel(c.providerId, c.model, effectiveProfiles)
+            )
+            plannerCandidates = planners.length > 0 ? planners : candidates
             if (!hasExplicitOrch && pickedOrchCard?.kind === 'use') {
               plannerCandidates = putFirst(plannerCandidates, candidates[0])
             }
@@ -1078,6 +1117,7 @@ export class HarnessServer {
                 confidentialOk: true
               }))
 
+            let freeNeeded: FreeOption | undefined
             const getCards = (): ModelCard[] => {
               if (this.candidatesResolver) return synthCardsFromCandidates()
               const activeAccountIds = new Set(effectiveProfiles.filter((p) => p.enabled !== false).map((p) => p.id))
@@ -1112,7 +1152,12 @@ export class HarnessServer {
                   this.hasDocumentChoice(brief) ||
                   (stepCand?.providerId.startsWith('__cli_') && !isConfidential && needsNativeMediaTools(brief))
                 ) {
-                  stepCand = this.nativeExecutors(brief, effectiveProfiles)[0] ?? stepCand
+                  const native = this.nativeExecutors(brief, effectiveProfiles, nb.orchestrator.freeApproved === true)
+                  if (native.freeOption) {
+                    freeNeeded = native.freeOption
+                    return { ok: false, aborted: true }
+                  }
+                  stepCand = native.candidates[0] ?? stepCand
                 }
                 if (!stepCand) {
                   return { ok: false, error: `No adapter available for ${card.key}` }
@@ -1179,6 +1224,10 @@ export class HarnessServer {
                 confidential: isConfidential
               })
               lastStepResult = stepRes
+              if (freeNeeded && !run.signal.aborted) {
+                sendJson(req, res, 200, { status: 'ask_owner', pick: { kind: 'ask_owner', freeOption: freeNeeded, reason: stepRes.step.title } })
+                return
+              }
               if (stepRes.outcome === 'aborted') {
                 planAborted()
                 return
@@ -1235,7 +1284,14 @@ export class HarnessServer {
             (pickedOrchCard?.kind === 'use' && pickedOrchCard.card.accountId.startsWith('__cli_'))
           )
           if (topIsCli || documentChoice) {
-            const nativeExecutors = this.nativeExecutors(userText, effectiveProfiles)
+            const { candidates: nativeExecutors, freeOption } = this.nativeExecutors(userText, effectiveProfiles, freeApproved)
+            if (freeOption) {
+              sendJson(req, res, 200, {
+                status: 'ask_owner',
+                pick: { kind: 'ask_owner', freeOption, reason: 'هالطلب بدو أدوات Alto، وما في إلا حساب مجاني بيقدر يعملو.' }
+              })
+              return
+            }
             if (nativeExecutors.length > 0) {
                 reroutedToNative = true
                 const orchModel = pickedOrchCard?.kind === 'use' ? pickedOrchCard.card.modelId : undefined

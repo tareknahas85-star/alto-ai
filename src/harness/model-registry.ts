@@ -60,6 +60,13 @@ export function resolveCostTier(profile: ConfiguredProviderProfile, modelIsFree:
   return profile.costTier ?? 'paid_key'
 }
 
+const FREE_PRESETS = new Set(['apinex', 'openrouter', 'nvidia', 'ollama'])
+
+/** Whether an account counts as free when nothing more precise is known about the model. */
+export function isFreeAccount(profile: ConfiguredProviderProfile): boolean {
+  return resolveCostTier(profile, FREE_PRESETS.has(profile.preset)) === 'free'
+}
+
 export function inferModalities(modelId: string, preset: string): {
   input: ModelCard['input']
   output: ModelCard['output']
@@ -171,13 +178,7 @@ export class ModelRegistry {
         models: [
           {
             id: p.model.trim(),
-            isFree:
-              p.preset === 'apinex' ||
-              p.preset === 'openrouter' ||
-              p.preset === 'nvidia' ||
-              p.preset === 'ollama' ||
-              (p.preset === 'gemini' && (p.costTier ?? 'free') === 'free') ||
-              (p.preset === 'custom' && p.costTier === 'free')
+            isFree: isFreeAccount(p)
           }
         ]
       }))
