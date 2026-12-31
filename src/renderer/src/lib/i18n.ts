@@ -240,6 +240,28 @@ export interface UiStrings {
   backupImported: (path: string) => string
   providersTab: string
   capTab: string
+  modelListTab: string
+  modelPickTab: string
+  modelSource: (date: string) => string
+  modelNoScores: string
+  modelRefresh: string
+  modelLoading: string
+  modelEmpty: string
+  modelSortLabel: string
+  modelSorts: Record<'strength' | 'coding' | 'price', string>
+  modelFilterLabel: string
+  modelFilters: Record<'all' | 'account' | 'paid_key' | 'free', string>
+  modelTools: string
+  modelNoTools: string
+  modelUnknown: string
+  modelReads: Record<'image' | 'audio' | 'video' | 'file', string>
+  modelMakes: Record<'image' | 'speech' | 'video', string>
+  modelPriceIn: string
+  modelPriceOut: string
+  modelContext: (size: string) => string
+  modelStrength: (score: number) => string
+  modelMakersTitle: (count: number) => string
+  modelUnratedTitle: (count: number) => string
   capIntro: string
   capLoading: string
   capAuto: string
@@ -678,6 +700,28 @@ const AR: UiStrings = {
   backupImported: (path) => `رجعت بياناتك. البيانات القديمة صارت هون: ${path}`,
   providersTab: 'المزوّدين',
   capTab: 'فرز النماذج',
+  modelListTab: 'قائمة النماذج',
+  modelPickTab: 'اختيار لكل شغلة',
+  modelSource: (date) => `العلامات من Artificial Analysis عبر OpenRouter، والأعلى أقوى. الأسعار تقريبية.${date ? ` آخر تحديث: ${date}` : ''}`,
+  modelNoScores: 'ما قدرنا نجيب العلامات هلأ. تأكد من النت واكبس «حدّث».',
+  modelRefresh: 'حدّث',
+  modelLoading: 'عم يحدّث...',
+  modelEmpty: 'ما في نماذج بهالفلتر.',
+  modelSortLabel: 'رتّب حسب:',
+  modelSorts: { strength: 'القوة', coding: 'البرمجة', price: 'السعر' },
+  modelFilterLabel: 'اعرض:',
+  modelFilters: { all: 'الكل', account: 'حسابي', paid_key: 'مدفوع', free: 'مجاني' },
+  modelTools: 'أدوات',
+  modelNoTools: 'بلا أدوات',
+  modelUnknown: 'ميزاتو مو معروفة',
+  modelReads: { image: 'صور', audio: 'صوت', video: 'فيديو', file: 'ملفات' },
+  modelMakes: { image: 'بيولّد صور', speech: 'بيولّد صوت', video: 'بيولّد فيديو' },
+  modelPriceIn: 'المليون داخل',
+  modelPriceOut: 'طالع',
+  modelContext: (size) => `محادثة لحد ${size}`,
+  modelStrength: (score) => `القوة ${score}`,
+  modelMakersTitle: (count) => `توليد صور وصوت وفيديو (${count}) · ما إلها علامة قوة عامة`,
+  modelUnratedTitle: (count) => `بلا تقييم (${count})`,
   capIntro: 'نماذجك مفروزة حسب شو بتعرف تعمل. «تلقائي» يعني Alto بيختار. وإذا اخترت نموذج، الشغلة بتروح إلو حصراً، وإذا فشل بيقلك السبب وما بيجرّب مفتاح تاني.',
   capLoading: 'عم يفرز نماذجك...',
   capAuto: 'تلقائي',
@@ -1125,6 +1169,28 @@ const EN: UiStrings = {
   backupImported: (path) => `Your data is back. The previous data is now in: ${path}`,
   providersTab: 'Providers',
   capTab: 'Models by ability',
+  modelListTab: 'Model list',
+  modelPickTab: 'Pick per task',
+  modelSource: (date) => `Scores by Artificial Analysis via OpenRouter; higher is stronger. Prices are approximate.${date ? ` Updated: ${date}` : ''}`,
+  modelNoScores: 'The scores could not be downloaded. Check your connection and press Refresh.',
+  modelRefresh: 'Refresh',
+  modelLoading: 'Refreshing...',
+  modelEmpty: 'No models match this filter.',
+  modelSortLabel: 'Sort by:',
+  modelSorts: { strength: 'Strength', coding: 'Coding', price: 'Price' },
+  modelFilterLabel: 'Show:',
+  modelFilters: { all: 'All', account: 'My account', paid_key: 'Paid', free: 'Free' },
+  modelTools: 'Tools',
+  modelNoTools: 'No tools',
+  modelUnknown: 'Features unknown',
+  modelReads: { image: 'Images', audio: 'Audio', video: 'Video', file: 'Files' },
+  modelMakes: { image: 'Makes images', speech: 'Makes speech', video: 'Makes video' },
+  modelPriceIn: 'Per million in',
+  modelPriceOut: 'out',
+  modelContext: (size) => `Up to ${size} context`,
+  modelStrength: (score) => `Strength ${score}`,
+  modelMakersTitle: (count) => `Image, speech and video makers (${count}) · no general score covers them`,
+  modelUnratedTitle: (count) => `Not rated (${count})`,
   capIntro: 'Your models, sorted by what they can do. "Auto" lets Alto choose. If you pick a model, that work goes only to it; if it fails you see why, and no other key is tried.',
   capLoading: 'Sorting your models...',
   capAuto: 'Auto',

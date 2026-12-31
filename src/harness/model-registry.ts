@@ -1,5 +1,7 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { quarantineCorruptFile, writeJsonAtomic } from './atomic-write'
+import { ModelFactsStore } from './model-facts'
 import type { ConfiguredProviderProfile, LlmProviderAdapter, ModelCostTier } from './providers'
 
 export interface ModelCard {
@@ -125,10 +127,13 @@ export function inferToolSupport(modelId: string, preset: string, explicit?: boo
 export class ModelRegistry {
   readonly filePath: string
   private readonly cards = new Map<string, ModelCard>()
-  private lastBenchmarksFetchAt = 0
+  /** Public scores and features, kept beside the cards. */
+  readonly facts: ModelFactsStore
+  private readonly presets = new Map<string, string>()
 
   constructor(filePath: string) {
     this.filePath = filePath
+    this.facts = new ModelFactsStore(path.join(path.dirname(filePath), 'model-facts.json'))
     this.load()
   }
 
@@ -137,10 +142,6 @@ export class ModelRegistry {
       if (!fs.existsSync(this.filePath)) return
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as {
         cards?: unknown
-        lastBenchmarksFetchAt?: unknown
-      }
-      if (typeof raw.lastBenchmarksFetchAt === 'number') {
-        this.lastBenchmarksFetchAt = raw.lastBenchmarksFetchAt
       }
       if (Array.isArray(raw.cards)) {
         for (const item of raw.cards) {
@@ -157,7 +158,6 @@ export class ModelRegistry {
 
   private persist(): void {
     writeJsonAtomic(this.filePath, {
-      lastBenchmarksFetchAt: this.lastBenchmarksFetchAt,
       cards: [...this.cards.values()]
     })
   }
@@ -207,6 +207,7 @@ export class ModelRegistry {
         enabled: true
       }
       if (profile.enabled === false) continue
+      this.presets.set(group.providerId, group.preset)
       for (const m of group.models) {
         const key = `${group.providerId}:${m.id}`
         const prev = this.cards.get(key)
@@ -241,7 +242,7 @@ export class ModelRegistry {
           releasedAt: prev?.releasedAt,
           firstSeenAt: prev?.firstSeenAt ?? nowIso,
           expiresAt: prev?.expiresAt,
-          scores: prev?.scores ?? {},
+          scores: this.scoresOf(m.id, group.preset) ?? prev?.scores ?? {},
           exam: prev?.exam,
           params: inferParams(m.id),
           confidentialOk
@@ -253,60 +254,21 @@ export class ModelRegistry {
     return this.listCards()
   }
 
-  async refreshOpenRouterBenchmarks(
-    apiKey?: string,
-    fetchImpl: typeof fetch = fetch
-  ): Promise<{ updated: number; skipped?: boolean }> {
-    const dayMs = 24 * 60 * 60_000
-    if (Date.now() - this.lastBenchmarksFetchAt < dayMs && this.lastBenchmarksFetchAt > 0) {
-      return { updated: 0, skipped: true }
-    }
-    try {
-      const headers: Record<string, string> = { accept: 'application/json' }
-      if (apiKey?.trim()) headers.authorization = `Bearer ${apiKey.trim()}`
-      const res = await fetchImpl('https://openrouter.ai/api/v1/benchmarks', {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(10_000)
-      })
-      if (!res.ok) return { updated: 0 }
-      const json = (await res.json()) as {
-        data?: Array<{
-          model_id?: string
-          id?: string
-          intelligence_index?: number
-          coding_index?: number
-          agentic_index?: number
-        }>
-      }
-      const rows = Array.isArray(json.data) ? json.data : []
-      const asOf = new Date().toISOString()
-      let updated = 0
+  /** Public scores for a card. A local copy is usually a shrunken one, so they are not about it. */
+  private scoresOf(modelId: string, preset: string): ModelCard['scores'] | undefined {
+    const facts = preset === 'ollama' ? undefined : this.facts.find(modelId)
+    if (facts?.strength === undefined && facts?.coding === undefined) return undefined
+    return { intelligence: facts.strength, coding: facts.coding, agentic: facts.agentic, asOf: new Date(this.facts.updatedAt).toISOString() }
+  }
 
-      for (const row of rows) {
-        const refId = (row.model_id ?? row.id ?? '').toLowerCase().trim()
-        if (!refId) continue
-        const bareRef = refId.replace(/^[^/]+\//, '')
-        for (const card of this.cards.values()) {
-          const cardId = card.modelId.toLowerCase()
-          const bareCard = cardId.replace(/^[^/]+\//, '')
-          if (cardId === refId || bareCard === bareRef) {
-            card.scores = {
-              intelligence: typeof row.intelligence_index === 'number' ? row.intelligence_index : card.scores.intelligence,
-              coding: typeof row.coding_index === 'number' ? row.coding_index : card.scores.coding,
-              agentic: typeof row.agentic_index === 'number' ? row.agentic_index : card.scores.agentic,
-              asOf
-            }
-            updated += 1
-          }
-        }
-      }
-      this.lastBenchmarksFetchAt = Date.now()
-      this.persist()
-      return { updated }
-    } catch {
-      return { updated: 0 }
+  /** Downloads the public scores at most once a day; `force` does it now. */
+  async refreshFacts(opts: { fetchImpl?: typeof fetch; force?: boolean } = {}): Promise<boolean> {
+    if (!(await this.facts.refresh(opts))) return false
+    for (const card of this.cards.values()) {
+      card.scores = this.scoresOf(card.modelId, this.presets.get(card.accountId) ?? '') ?? card.scores
     }
+    this.persist()
+    return true
   }
 
   /**

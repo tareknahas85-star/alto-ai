@@ -1,4 +1,4 @@
-import type { Capability, CapabilityChoice, CapabilityState, OwnerNote } from '../types'
+import type { Capability, CapabilityChoice, CapabilityState, ModelListState, OwnerNote } from '../types'
 import type {
   ApprovalDecision,
   AttachmentInput,
@@ -699,6 +699,15 @@ class HarnessClient {
     const { status, data } = await this.req<{ notes?: OwnerNote[] }>('/v1/notes', { method: 'POST', body: JSON.stringify({ notes }) })
     if (status !== 200 || !data.notes) throw new Error(`HTTP ${status}`)
     return data.notes
+  }
+
+  async getModelList(refresh: boolean): Promise<ModelListState> {
+    const { status, data } = await this.req<ModelListState & { error?: string }>(
+      refresh ? '/v1/models/list/refresh' : '/v1/models/list',
+      refresh ? { method: 'POST', body: '{}' } : undefined
+    )
+    if (status !== 200) throw new Error(data.error ?? `HTTP ${status}`)
+    return data
   }
 
   async getCapabilities(): Promise<CapabilityState> {

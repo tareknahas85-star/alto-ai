@@ -36,7 +36,24 @@ export function extractModelVersion(modelId: string): number {
   return Number(`${m[1]}.${m[2] ?? '0'}`)
 }
 
-function rankStrength(a: ModelCard, b: ModelCard, intent: 'orchestrator' | 'coding' | 'general' = 'orchestrator'): number {
+type Intent = 'orchestrator' | 'coding' | 'general'
+
+/**
+ * The public score, or for an unscored model the lowest one in its own class (same vendor and size),
+ * so a new strong model does not fall behind an old light one just because nobody measured it yet.
+ */
+function scorer(cards: ModelCard[], intent: Intent): (card: ModelCard) => number {
+  const measured = (c: ModelCard): number | undefined => (intent === 'coding' ? c.scores.coding : c.scores.intelligence)
+  const classOf = (c: ModelCard): string => `${c.provider}:${modelWeight(c.modelId)}`
+  const lowest = new Map<string, number>()
+  for (const card of cards) {
+    const score = measured(card)
+    if (score !== undefined) lowest.set(classOf(card), Math.min(score, lowest.get(classOf(card)) ?? score))
+  }
+  return (card) => measured(card) ?? lowest.get(classOf(card)) ?? -1
+}
+
+function rankStrength(a: ModelCard, b: ModelCard, intent: Intent, scoreOf: (card: ModelCard) => number): number {
   // Latest Opus always leads for Claude orchestrators
   if (intent === 'orchestrator') {
     const aOpus = a.provider === 'claude' && /opus/i.test(a.modelId) ? 1 : 0
@@ -49,11 +66,9 @@ function rankStrength(a: ModelCard, b: ModelCard, intent: 'orchestrator' | 'codi
     }
   }
 
-  const primaryA =
-    intent === 'coding' ? a.scores.coding : a.scores.intelligence
-  const primaryB =
-    intent === 'coding' ? b.scores.coding : b.scores.intelligence
-  if ((primaryA ?? -1) !== (primaryB ?? -1)) return (primaryB ?? -1) - (primaryA ?? -1)
+  if (scoreOf(a) !== scoreOf(b)) return scoreOf(b) - scoreOf(a)
+  const isMeasured = (c: ModelCard): number => Number((intent === 'coding' ? c.scores.coding : c.scores.intelligence) !== undefined)
+  if (isMeasured(a) !== isMeasured(b)) return isMeasured(b) - isMeasured(a)
 
   const secondaryA = a.scores.agentic ?? -1
   const secondaryB = b.scores.agentic ?? -1
@@ -87,9 +102,10 @@ function rankStrength(a: ModelCard, b: ModelCard, intent: 'orchestrator' | 'codi
   return tierHint(b) - tierHint(a)
 }
 
-function strongest(cards: ModelCard[], intent: 'orchestrator' | 'coding' | 'general' = 'orchestrator'): ModelCard | undefined {
+function strongest(cards: ModelCard[], intent: Intent = 'orchestrator'): ModelCard | undefined {
   if (cards.length === 0) return undefined
-  return [...cards].sort((a, b) => rankStrength(a, b, intent))[0]
+  const scoreOf = scorer(cards, intent)
+  return [...cards].sort((a, b) => rankStrength(a, b, intent, scoreOf))[0]
 }
 
 /** Every paid model, in the order to try them: provider order first, strongest first inside it. */
@@ -98,9 +114,9 @@ export function rankPaidFallbacks(cards: ModelCard[], providerOrder: string[]): 
     const i = providerOrder.indexOf(c.provider)
     return i >= 0 ? i : providerOrder.length
   }
-  return cards
-    .filter((c) => c.cost !== 'free' && !MEDIA_MODEL_RE.test(c.modelId))
-    .sort((a, b) => place(a) - place(b) || rankStrength(a, b, 'orchestrator'))
+  const paid = cards.filter((c) => c.cost !== 'free' && !MEDIA_MODEL_RE.test(c.modelId))
+  const scoreOf = scorer(paid, 'orchestrator')
+  return paid.sort((a, b) => place(a) - place(b) || rankStrength(a, b, 'orchestrator', scoreOf))
 }
 
 export function pickOrchestrator(

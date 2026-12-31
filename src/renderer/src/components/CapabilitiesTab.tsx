@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react'
 import { harnessClient } from '../lib/harness-client'
 import { getUiStrings, type UiLang } from '../lib/i18n'
+import { ModelList } from './ModelList'
 import { CAPABILITY_ORDER, type Capability, type CapabilityChoice, type CapabilityOption, type CapabilityState } from '../types'
 
 function groupByProvider(options: CapabilityOption[]): Array<{ id: string; label: string; options: CapabilityOption[] }> {
@@ -16,8 +17,27 @@ function groupByProvider(options: CapabilityOption[]): Array<{ id: string; label
 const isSame = (a: CapabilityChoice | undefined, b: CapabilityChoice): boolean =>
   a?.profileId === b.profileId && a.modelId === b.modelId
 
-/** The owner's models sorted by what they can do, each capability automatic or tied to one model. */
+/** What the owner's models are, and which one does what. */
 export function CapabilitiesTab({ lang }: { lang: UiLang }): ReactElement {
+  const s = getUiStrings(lang)
+  const [view, setView] = useState<'list' | 'pick'>('list')
+  return (
+    <>
+      <div className="cap-tabs">
+        <button type="button" className={`tab-btn ${view === 'list' ? 'active' : ''}`} onClick={() => setView('list')}>
+          {s.modelListTab}
+        </button>
+        <button type="button" className={`tab-btn ${view === 'pick' ? 'active' : ''}`} onClick={() => setView('pick')}>
+          {s.modelPickTab}
+        </button>
+      </div>
+      {view === 'list' ? <ModelList lang={lang} /> : <CapabilityPicker lang={lang} />}
+    </>
+  )
+}
+
+/** The owner's models sorted by what they can do, each capability automatic or tied to one model. */
+function CapabilityPicker({ lang }: { lang: UiLang }): ReactElement {
   const s = getUiStrings(lang)
   const [state, setState] = useState<CapabilityState | null>(null)
   const [error, setError] = useState('')

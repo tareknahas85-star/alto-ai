@@ -22,6 +22,7 @@ import { McpManager, type McpServerSaveInput } from './mcp'
 import { registerMediaTools } from './media-tools'
 import { loadNotes, parseNotes, saveNotes } from './owner-notes'
 import { extractAndSaveAutoMemories, MemoryStore, registerMemoryTools, type MemoryScope } from './memory'
+import { buildModelList, readLocalModels, type ModelListRow } from './model-list'
 import { isFreeAccount, ModelRegistry, type ModelCard } from './model-registry'
 import { newestFirstWithinFamily } from './model-order'
 import { NotebookManager } from './notebook'
@@ -390,8 +391,7 @@ export class HarnessServer {
     const filteredGroups = groups.filter((g) => g.models.length > 0)
     try {
       this.modelRegistry.syncFromProfiles(effective, filteredGroups)
-      const orKey = effective.find((p) => p.preset === 'openrouter' && p.apiKey.trim())?.apiKey.trim()
-      void this.modelRegistry.refreshOpenRouterBenchmarks(orKey).catch(() => {})
+      void this.modelRegistry.refreshFacts().catch(() => {})
     } catch {
       /* keep catalog serving even if registry write fails */
     }
@@ -506,6 +506,16 @@ export class HarnessServer {
           profile.preset === 'gemini' && profile.apiKey.trim() ? await listGeminiModels(profile.apiKey.trim()).catch(() => []) : []
       }))
     )
+  }
+
+  /** Every model of the owner's accounts with its public score and features. */
+  private async modelList(force: boolean): Promise<{ updatedAt: number; models: ModelListRow[] }> {
+    if (force) await this.buildModelCatalog(true)
+    const sources = await this.capabilitySources()
+    // The first list has to wait for the scores; later ones show the saved scores while new ones arrive.
+    if (force || this.modelRegistry.facts.updatedAt === 0) await this.modelRegistry.refreshFacts({ force })
+    const { facts } = this.modelRegistry
+    return { updatedAt: facts.updatedAt, models: buildModelList(sources, facts, await readLocalModels(sources)) }
   }
 
   private publicConfigStatus(): { count: number; enabledCount: number; activeId?: string; activeModel?: string; activeLabel?: string } {
@@ -1553,6 +1563,16 @@ export class HarnessServer {
         }
         this.capabilityDefaults.set(body.capability, choice)
         sendJson(req, res, 200, { choices: this.capabilityDefaults.all() })
+        return
+      }
+
+      if (method === 'GET' && pathname === '/v1/models/list') {
+        sendJson(req, res, 200, await this.modelList(false))
+        return
+      }
+
+      if (method === 'POST' && pathname === '/v1/models/list/refresh') {
+        sendJson(req, res, 200, await this.modelList(true))
         return
       }
 

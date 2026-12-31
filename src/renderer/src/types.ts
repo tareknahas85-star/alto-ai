@@ -632,6 +632,25 @@ export interface CapabilityState {
   choices: Partial<Record<Capability, CapabilityChoice>>
 }
 
+export interface ModelListRow {
+  modelId: string
+  name: string
+  accounts: Array<{ label: string; cost: 'free' | 'account' | 'paid_key' }>
+  strength?: number
+  coding?: number
+  tools: 'yes' | 'no' | 'unknown'
+  reads: Array<'image' | 'audio' | 'video' | 'file'>
+  makes: Array<'image' | 'speech' | 'video'>
+  contextTokens?: number
+  pricePerM?: { input: number; output: number }
+}
+
+export interface ModelListState {
+  /** 0 until the public scores have been downloaded once. */
+  updatedAt: number
+  models: ModelListRow[]
+}
+
 export interface OwnerNote {
   id: string
   text: string
