@@ -854,7 +854,11 @@ export function App(): ReactElement {
       waitingOnOwner = turnResp.status === 'needs_design' || turnResp.status === 'ask_owner'
       if (turnResp.status === 'step_blocked') {
         setPendingPrompt(null)
-        const blocked = ui.noteStepBlocked(turnResp.title, turnResp.reason)
+        const blocked = ui.noteStepBlocked(
+          turnResp.title,
+          turnResp.reason,
+          turnResp.resetsAt ? new Date(turnResp.resetsAt).toLocaleString(lang === 'ar' ? 'ar-SY' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' }) : undefined
+        )
         setGlobalNote(turnResp.notRestored.length > 0 ? `${blocked}\n${ui.undoNotRestored(turnResp.notRestored.join('، '))}` : blocked)
       } else if (turnResp.status === 'needs_design') {
         setDesignOptions(turnResp.options)

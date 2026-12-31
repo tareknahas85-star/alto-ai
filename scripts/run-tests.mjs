@@ -25,6 +25,7 @@ const entries = [
   { src: path.join(root, 'tests', 'publish-scan.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-publish-scan-tests.cjs') },
   { src: path.join(root, 'tests', 'free-consent.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-free-consent-tests.cjs') },
   { src: path.join(root, 'tests', 'model-list.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-model-list-tests.cjs') },
+  { src: path.join(root, 'tests', 'usage-limits.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-usage-limits-tests.cjs') },
   { src: path.join(root, 'tests', 'updater.test.ts'), out: path.join(os.tmpdir(), 'alto-clean-updater-tests.cjs') }
 ]
 

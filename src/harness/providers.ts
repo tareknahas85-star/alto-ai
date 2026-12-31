@@ -1,7 +1,8 @@
 import OpenAI from 'openai'
 import { CliProviderAdapter, detectCliStatuses, detectCliStatusesAsync, type CliEngineKind } from './cli-providers'
 import type { LoopMessage, LoopToolCall } from './compaction'
-import { HarnessError, classifyError, type LlmErrorCode } from './errors'
+import { HarnessError, classifyError, type LlmErrorCode, SPENDING_CAP_RE } from './errors'
+import { shortTime, usageLimitScope } from './usage-limits'
 import { checkNetworkOnline } from './net-health'
 import { OpenAIResponsesAdapter } from './openai-responses'
 import type { QuotaLedger } from './quota-ledger'
@@ -661,6 +662,27 @@ function withActiveModelIdentity(messages: LoopMessage[], candidate: ProviderCan
 
 const DEGRADED_SERVER_RE = /degraded|cannot be invoked|not found|no longer available/i
 
+interface UsedUpAccount {
+  label: string
+  until: number
+  reason: string
+}
+
+/** One line per account: who ran out, and when to expect it back. */
+function describeUsedUp(accounts: UsedUpAccount[], now: number): string {
+  const byLabel = new Map<string, UsedUpAccount>()
+  for (const account of accounts) {
+    const known = byLabel.get(account.label)
+    if (!known || account.until < known.until) byLabel.set(account.label, account)
+  }
+  const lines = [...byLabel.values()].map(({ label, until, reason }) =>
+    SPENDING_CAP_RE.test(reason)
+      ? `• ${label}: وصل لسقف الصرف الشهري عند Google. منجرّبو من جديد ${shortTime(until, now)}`
+      : `• ${label}: وصل لحدّو، وبيرجع ${shortTime(until, now)}`
+  )
+  return `ما في نموذج متاح هلأ:\n${lines.join('\n')}`
+}
+
 export class ProviderRouter {
   private readonly maxChainLength: number
   private readonly maxRateLimitWaitMs: number
@@ -719,7 +741,7 @@ export class ProviderRouter {
     if (err.code === 'AUTH' || err.code === 'BILLING') {
       blockedUntil = this.now() + 5 * 60 * 1000
     } else if (err.code === 'RATE_LIMIT') {
-      blockedUntil = this.now() + (err.retryAfterMs && err.retryAfterMs > 0 ? err.retryAfterMs : 60_000)
+      blockedUntil = this.now() + (err.retryAfterMs && err.retryAfterMs > 0 ? err.retryAfterMs : SPENDING_CAP_RE.test(err.message) ? 120_000 : 60_000)
     } else if (err.code === 'TIMEOUT') {
       blockedUntil = this.now() + 2 * 60 * 1000
     } else if (err.code === 'TRANSPORT' && (!err.retryable || /econnrefused|connection refused|proxy|firewall/i.test(err.message))) {
@@ -760,7 +782,7 @@ export class ProviderRouter {
       const kind =
         err.code === 'AUTH' || shouldRecordTransportOrCliServer
           ? 'auth'
-          : err.code === 'BILLING'
+          : err.code === 'BILLING' || /requires usage credits/i.test(err.message)
             ? 'credits'
             : /week|weekly/i.test(err.message)
               ? 'week'
@@ -785,14 +807,16 @@ export class ProviderRouter {
         source: err.retryAfterMs && !shouldRecordTransportOrCliServer ? 'provider' : 'estimate',
         reason: err.message
       })
-      // Block the entire virtual CLI account on account-level failures so we never waste minutes retrying sibling aliases.
-      const isAccountLevelCliFail =
-        key.startsWith('__cli_') &&
+      const limit = usageLimitScope(err.message)
+      // Close the whole account on account-level failures so we never waste minutes retrying its other models.
+      const isAccountLevelFail =
+        (err.code === 'RATE_LIMIT' && SPENDING_CAP_RE.test(err.message)) ||
+        (key.startsWith('__cli_') &&
         (err.code === 'AUTH' ||
           err.code === 'BILLING' ||
-          (err.code === 'RATE_LIMIT' && /usage limit|week|day|spending cap/i.test(err.message)) ||
-          (err.code === 'TRANSPORT' && (!err.retryable || /econnrefused|connection refused|proxy/i.test(err.message))))
-      if (isAccountLevelCliFail && accountId !== key) {
+          (err.code === 'RATE_LIMIT' && (limit ? limit === 'account' : /usage limit|week|day/i.test(err.message))) ||
+          (err.code === 'TRANSPORT' && (!err.retryable || /econnrefused|connection refused|proxy/i.test(err.message)))))
+      if (isAccountLevelFail && accountId !== key) {
         this.quotaLedger.recordLimit({
           key: accountId,
           accountId,
@@ -899,6 +923,7 @@ export class ProviderRouter {
     }
 
     const reasons: string[] = []
+    const usedUp: UsedUpAccount[] = []
     let lastError: HarnessError | undefined
     let attempted = 0
     let shortestRateLimit: { candidate: ProviderCandidate; key: string; waitMs: number } | null = null
@@ -912,6 +937,7 @@ export class ProviderRouter {
       if (this.quotaLedger && !this.quotaLedger.isOpen({ key, accountId: candidate.providerId }, currentNow)) {
         const rec = this.quotaLedger.getActiveRecord({ key, accountId: candidate.providerId }, currentNow)
         const waitMs = rec ? Math.max(0, rec.resetsAt - currentNow) : 60_000
+        if (rec && rec.kind !== 'auth') usedUp.push({ label: candidate.providerLabel ?? candidate.providerId, until: rec.resetsAt, reason: rec.reason })
         reasons.push(`${key}: skipped (quota ledger ${rec?.kind ?? 'limit'}, resets in ${Math.ceil(waitMs / 1000)}s)`)
         continue
       }
@@ -919,6 +945,9 @@ export class ProviderRouter {
       if (entry?.blockedUntil && entry.blockedUntil > currentNow) {
         const waitMs = entry.blockedUntil - currentNow
         reasons.push(`${key}: skipped (cooldown ${Math.ceil(waitMs / 1000)}s after ${entry.lastErrorCode ?? 'ERROR'})`)
+        if (entry.lastErrorCode === 'RATE_LIMIT') {
+          usedUp.push({ label: candidate.providerLabel ?? candidate.providerId, until: entry.blockedUntil, reason: entry.lastErrorMessage ?? '' })
+        }
         if (entry.lastErrorCode === 'RATE_LIMIT' && (!shortestRateLimit || waitMs < shortestRateLimit.waitMs)) {
           shortestRateLimit = { candidate, key, waitMs }
         }
@@ -958,6 +987,7 @@ export class ProviderRouter {
         if (classified.code === 'RATE_LIMIT') {
           const updated = this.health.get(key)
           const waitMs = updated?.blockedUntil ? Math.max(0, updated.blockedUntil - this.now()) : 15_000
+          usedUp.push({ label: candidate.providerLabel ?? candidate.providerId, until: this.now() + waitMs, reason: classified.message })
           if (!shortestRateLimit || waitMs < shortestRateLimit.waitMs) {
             shortestRateLimit = { candidate, key, waitMs }
           }
@@ -1004,6 +1034,15 @@ export class ProviderRouter {
       }
     }
 
+    if (usedUp.length > 0 && usedUp.length === reasons.length) {
+      const soonest = Math.min(...usedUp.map((a) => a.until))
+      throw new HarnessError('RATE_LIMIT', describeUsedUp(usedUp, this.now()), {
+        retryable: false,
+        status: 429,
+        retryAfterMs: Math.max(1, soonest - this.now()),
+        cause: lastError
+      })
+    }
     throw new HarnessError(
       lastError?.code ?? 'UNKNOWN',
       `All providers failed or were skipped: ${reasons.join(' | ') || 'none available'}`,

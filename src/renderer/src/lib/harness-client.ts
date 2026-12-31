@@ -255,14 +255,14 @@ class HarnessClient {
     | { status: 'completed'; result: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number } }
     | { status: 'needs_design'; options: import('../types').DesignOption[] }
     | { status: 'ask_owner'; pick: Extract<import('../types').OrchestratorStateResponse['pick'], { kind: 'ask_owner' }> }
-    | { status: 'step_blocked'; title: string; reason: string; notRestored: string[] }
+    | { status: 'step_blocked'; title: string; reason: string; resetsAt?: number; notRestored: string[] }
   > {
     const { status, data } = await this.req<{
       status?: 'needs_design' | 'ask_owner'
       options?: import('../types').DesignOption[]
       pick?: Extract<import('../types').OrchestratorStateResponse['pick'], { kind: 'ask_owner' }>
       result?: { turnId: string; text: string; model: string; provider: string; steps: number; toolCallsCount: number }
-      stepResult?: { reason?: string; step: { title: string }; notRestored?: string[] }
+      stepResult?: { reason?: string; resetsAt?: number; step: { title: string }; notRestored?: string[] }
       error?: string
       code?: string
     }>(`/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
@@ -276,7 +276,7 @@ class HarnessClient {
       return { status: 'ask_owner', pick: data.pick }
     }
     if (status === 200 && data.status === 'ask_owner' && data.stepResult) {
-      return { status: 'step_blocked', title: data.stepResult.step.title, reason: data.stepResult.reason ?? '', notRestored: data.stepResult.notRestored ?? [] }
+      return { status: 'step_blocked', title: data.stepResult.step.title, reason: data.stepResult.reason ?? '', resetsAt: data.stepResult.resetsAt, notRestored: data.stepResult.notRestored ?? [] }
     }
     if (status !== 200 || !data.result) {
       const err = new Error(data.error ?? `Request failed (${status})`) as Error & { code?: string }

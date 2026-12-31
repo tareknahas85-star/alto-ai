@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { CheckpointManager } from './checkpoints'
+import { HarnessError } from './errors'
 import type { ModelCard } from './model-registry'
 import type { NotebookManager, NotebookStep } from './notebook'
 import type { OrchestratorBrain } from './orchestrator-brain'
@@ -14,6 +15,8 @@ export interface AttemptOutcome {
   diffSummary?: string
   quotaExhausted?: boolean
   limitKind?: QuotaLimitKind
+  /** The model could not work at all (its account, network or service), so the step itself was not tried. */
+  modelUnavailable?: boolean
   resetsAt?: number
   stoppedAt?: string
   error?: string
@@ -60,6 +63,16 @@ export interface StepRunnerDeps {
   maxTotalFailures?: number
   /** True once the owner pressed Stop; no retry, escalation or next step after that. */
   isAborted?: () => boolean
+}
+
+/** Tells a model that could not work from work that went wrong; only the second counts against the step. */
+export function failedAttempt(err: unknown): AttemptOutcome {
+  const error = err instanceof Error ? err.message : String(err)
+  const code = err instanceof HarnessError ? err.code : undefined
+  if (code === 'RATE_LIMIT' || code === 'BILLING' || (!code && /429|rate limit|quota|spending cap|billing/i.test(error))) {
+    return { ok: false, error, quotaExhausted: true, limitKind: code === 'BILLING' || /spending cap|billing/i.test(error) ? 'credits' : 'minute' }
+  }
+  return { ok: false, error, modelUnavailable: code === 'AUTH' || code === 'TRANSPORT' || code === 'SERVER' }
 }
 
 /** One runner per plan run. */
@@ -184,21 +197,15 @@ export class StepRunner {
           cwd: opts.cwd
         })
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        const looksQuota = /429|rate limit|quota|spending cap|billing/i.test(msg)
-        execOut = {
-          ok: false,
-          error: msg,
-          quotaExhausted: looksQuota,
-          limitKind: /spending cap|billing/i.test(msg) ? 'credits' : 'minute'
-        }
+        execOut = failedAttempt(err)
       }
 
       if (execOut.aborted || this.deps.isAborted?.()) return stopped()
 
       // Stage 8: Mid-step quota exhaustion -> save interrupted + stoppedAt + handoff (refuseDowngrade!)
-      if (execOut.quotaExhausted) {
-        this.deps.quota.recordLimit({
+      if (execOut.quotaExhausted || execOut.modelUnavailable) {
+        // The router usually recorded it already, with the real reset time.
+        if (execOut.quotaExhausted && this.deps.quota.isOpen(card)) this.deps.quota.recordLimit({
           key: card.key,
           accountId: card.accountId,
           modelId: card.modelId,
@@ -219,7 +226,7 @@ export class StepRunner {
         const nbAfter = this.deps.notebookManager.load(opts.cwd)!
         nbAfter.stoppedAt = {
           step: step.id,
-          reason: `Quota exhausted on ${card.modelId}`,
+          reason: `${execOut.quotaExhausted ? 'Quota exhausted' : 'Model unavailable'} on ${card.modelId}`,
           doneSoFar: execOut.stoppedAt ?? execOut.summary ?? 'Partial progress saved in workspace.',
           next: `Resume step ${step.id} at grade >= ${currentGrade} (no downgrade).`
         }
@@ -231,7 +238,7 @@ export class StepRunner {
           stepId: step.id,
           grade: currentGrade,
           model: card.modelId,
-          detail: 'Interrupted by quota; handing off without downgrade.'
+          detail: 'Model unavailable; handing off without downgrade.'
         })
         // Enforce no downgrade on handoff
         minGrade = Math.max(minGrade, currentGrade) as StepGrade

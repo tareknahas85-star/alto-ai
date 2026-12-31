@@ -33,7 +33,7 @@ import { chooseOrchestrator, pickOrchestrator, putFirst, rankPaidFallbacks } fro
 import { PermissionGate, type ApprovalDecision, type PermissionMode } from './permissions'
 import { ensureProjectAltoDir, hashFileContent, ProjectStore } from './projects'
 import { previewPublish, publishProjectToGitHub } from './publish'
-import { StepRunner, type StepRunResult } from './step-runner'
+import { failedAttempt, StepRunner, type StepRunResult } from './step-runner'
 import { verifyStep } from './verifier'
 import {
   createAdapterForProfile,
@@ -1189,17 +1189,7 @@ export class HarnessServer {
                   return { ok: true, summary: turnRes.text }
                 } catch (err) {
                   if (run.signal.aborted) return { ok: false, aborted: true }
-                  const code = err instanceof HarnessError ? err.code : ''
-                  const msg = err instanceof Error ? err.message : String(err)
-                  if (code === 'RATE_LIMIT' || code === 'BILLING') {
-                    return {
-                      ok: false,
-                      quotaExhausted: true,
-                      limitKind: code === 'BILLING' ? 'credits' : 'minute',
-                      error: msg
-                    }
-                  }
-                  return { ok: false, error: msg }
+                  return failedAttempt(err)
                 }
               },
               verify: (step, cwd) =>

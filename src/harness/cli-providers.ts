@@ -10,6 +10,7 @@ import { killProcessTree } from './builtin-tools'
 import { buildChildEnv } from './child-env'
 import type { LoopMessage } from './compaction'
 import { HarnessError } from './errors'
+import { parseResetAt, usageLimitScope } from './usage-limits'
 import type {
   ConfiguredProviderProfile,
   LlmCompletionRequest,
@@ -617,7 +618,10 @@ function readableCliError(msg: string): string {
   return lines.length > 0 ? lines[lines.length - 1].replace(logLine, '') : msg
 }
 
-export function makeCliFailureError(kind: CliEngineKind, providerId: string, rawMsg: string): HarnessError {
+/** How long an account that ran out stays closed when it does not say until when. */
+const UNKNOWN_RESET_MS = 15 * 60_000
+
+export function makeCliFailureError(kind: CliEngineKind, providerId: string, rawMsg: string, now: number = Date.now()): HarnessError {
   const msg = readableCliError(rawMsg)
   if (isNetworkBlockedText(msg)) {
     return new HarnessError(
@@ -625,6 +629,16 @@ export function makeCliFailureError(kind: CliEngineKind, providerId: string, raw
       'الشبكة الحالية مرفوضة من مزوّد النموذج (غالباً VPN أو منطقة غير مدعومة). حسابك سليم وما في داعي تسجّل دخول من جديد.',
       { retryable: false, status: 403, provider: providerId }
     )
+  }
+  const limit = usageLimitScope(msg)
+  if (limit) {
+    const resetsAt = parseResetAt(msg, now)
+    return new HarnessError('RATE_LIMIT', msg.slice(0, 320), {
+      retryable: false,
+      status: 429,
+      retryAfterMs: resetsAt ? resetsAt - now : limit === 'account' ? UNKNOWN_RESET_MS : undefined,
+      provider: providerId
+    })
   }
   if (isAuthErrorText(msg)) {
     const label =
@@ -982,7 +996,8 @@ export class CliProviderAdapter implements LlmProviderAdapter {
               for (const part of j.message?.content ?? []) {
                 if (part.type === 'text' && part.text) {
                   streamedText += part.text
-                  req.onDelta?.(part.text)
+                  // Claude also prints its refusal as if it were the answer; the error that follows reports it.
+                  if (!usageLimitScope(part.text)) req.onDelta?.(part.text)
                 } else if (part.type === 'tool_use' && part.name) {
                   didMutate = true
                   work.started(part.id)

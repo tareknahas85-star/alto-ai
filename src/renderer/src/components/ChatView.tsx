@@ -233,7 +233,7 @@ function buildTimeline(events: SessionEvent[], ui: UiStrings): TimelineItem[] {
         })
       }
     } else if (ev.type === 'turn/failed') {
-      items.push({ kind: 'error', key: `f-${ev.seq}`, text: `[${ev.code ?? 'ERROR'}] ${ev.message ?? ''}` })
+      items.push({ kind: 'error', key: `f-${ev.seq}`, text: ev.code === 'RATE_LIMIT' ? (ev.message ?? '') : `[${ev.code ?? 'ERROR'}] ${ev.message ?? ''}` })
     } else if (ev.type === 'turn/aborted') {
       items.push({ kind: 'error', key: `ab-${ev.seq}`, text: ui.abortedMsg })
     }

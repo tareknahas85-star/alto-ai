@@ -101,6 +101,9 @@ const NETWORK_CODES = new Set([
   'UND_ERR_CONNECT_TIMEOUT'
 ])
 
+/** Google's refusal once a project nears its monthly cap. It covers every model of the key. */
+export const SPENDING_CAP_RE = /spending cap/i
+
 export function classifyError(err: unknown, provider?: string): HarnessError {
   if (err instanceof HarnessError) {
     if (provider && !err.provider) {
@@ -164,7 +167,8 @@ export function classifyError(err: unknown, provider?: string): HarnessError {
   const retryAfterMs = parseRetryAfterMs(obj.headers)
 
   if (status === 429) {
-    return new HarnessError('RATE_LIMIT', message, { retryable: true, status, retryAfterMs, provider, cause: err })
+    // A spending cap does not lift in the seconds a retry would wait.
+    return new HarnessError('RATE_LIMIT', message, { retryable: !SPENDING_CAP_RE.test(message), status, retryAfterMs, provider, cause: err })
   }
   if (status === 401 || status === 403) {
     return new HarnessError('AUTH', message, { retryable: false, status, provider, cause: err })

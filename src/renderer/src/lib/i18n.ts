@@ -172,7 +172,7 @@ export interface UiStrings {
   noteAddProjectFail: (err: string) => string
   noteSendFail: (err: string) => string
   noteAborted: string
-  noteStepBlocked: (title: string, reason: string) => string
+  noteStepBlocked: (title: string, reason: string, resetsAt?: string) => string
   noteInboxQueued: string
   noteInboxClaimed: string
   noteAborting: string
@@ -634,7 +634,13 @@ const AR: UiStrings = {
   noteAddProjectFail: (err) => `ما قدرنا نضيف المشروع: ${err}`,
   noteSendFail: (err) => `ما قدرنا نبعت الرسالة: ${err}`,
   noteAborted: 'وقّفناها.',
-  noteStepBlocked: (title, reason) => `الخطوة «${title}» وقفت وبدها قرارك (${reason}).`,
+  noteStepBlocked: (title, reason, resetsAt) => {
+    if (reason === 'no_model_at_grade') {
+      return `الخطوة «${title}» ناطرة: ما في نموذج مدفوع متاح هلأ.${resetsAt ? ` أول واحد بيرجع: ${resetsAt}.` : ''} شغلك محفوظ، وفيك تكمّل بعدها.`
+    }
+    const why = { grade_4_failed: 'أقوى نموذج جرّبها وما نجح الفحص', too_many_failures: 'فشلت أكتر من مرة' }[reason] ?? reason
+    return `الخطوة «${title}» وقفت وبدها قرارك (${why}).`
+  },
   noteInboxQueued: 'وصلت رسالتك ورح تنضاف بأول الخطوة الجاية...',
   noteInboxClaimed: 'انضافت رسالتك وسط الشغل',
   noteAborting: 'عم يوقّف المهمة والعمليات...',
@@ -1103,7 +1109,13 @@ const EN: UiStrings = {
   noteAddProjectFail: (err) => `Failed to add project: ${err}`,
   noteSendFail: (err) => `Failed to send message: ${err}`,
   noteAborted: 'Stopped.',
-  noteStepBlocked: (title, reason) => `Step "${title}" is blocked and needs your decision (${reason}).`,
+  noteStepBlocked: (title, reason, resetsAt) => {
+    if (reason === 'no_model_at_grade') {
+      return `Step "${title}" is waiting: no paid model is available right now.${resetsAt ? ` The first one is back: ${resetsAt}.` : ''} Your work is saved, and you can continue then.`
+    }
+    const why = { grade_4_failed: 'the strongest model tried and the check still failed', too_many_failures: 'it failed several times' }[reason] ?? reason
+    return `Step "${title}" is blocked and needs your decision (${why}).`
+  },
   noteInboxQueued: 'Message queued — will be injected at the next step...',
   noteInboxClaimed: 'Mid-run message applied',
   noteAborting: 'Stopping task and child processes...',
