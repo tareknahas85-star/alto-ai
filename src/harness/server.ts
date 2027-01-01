@@ -12,7 +12,7 @@ import { CheckpointManager } from './checkpoints'
 import { createVirtualCliProfiles, detectCliStatuses, detectCliStatusesAsync, killAllCliProcesses, launchCliLogin } from './cli-providers'
 import { CapabilityDefaults, isCapability, listGeminiModels, pinnedProfile, sortByCapability, type CapabilityChoice, type CapabilitySource } from './capability-models'
 import type { LoopAttachment } from './compaction'
-import { configureConnector, listConnectorStatuses, removeConnector, type ConnectorConfigureInput } from './connectors'
+import { configureConnector, listConnectorStatuses, prepareConnectorLaunch, removeConnector, type ConnectorConfigureInput } from './connectors'
 import { IDEA_PROMPT } from './design-ideas'
 import { commitDesignChoice, generateDesignOptions, shouldOfferDesignOptions, type DesignOption } from './design-options'
 import { registerDesktopTools, resetUiActionCount } from './desktop-tools'
@@ -251,7 +251,7 @@ export class HarnessServer {
     this.router = opts.router ?? new ProviderRouter({ quotaLedger: this.quotaLedger })
     this.candidatesResolver = opts.candidatesResolver
     this.includeVirtualCli = opts.includeVirtualCli !== false
-    this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'), opts.mcpSecretKeyHex)
+    this.mcp = new McpManager(path.join(dataDir, 'mcp-servers.json'), opts.mcpSecretKeyHex, prepareConnectorLaunch)
     registerJobTools(this.registry, this.jobs)
     this.memory = new MemoryStore(path.join(dataDir, 'memory.json'))
     this.skills = new SkillStore(path.join(dataDir, 'skills'), path.join(dataDir, 'skills-state.json'))

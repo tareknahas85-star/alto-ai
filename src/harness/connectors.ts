@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { HarnessError } from './errors'
-import type { McpManager, McpServerStatus } from './mcp'
+import type { McpManager, McpServerConfig, McpServerStatus } from './mcp'
 
 export type ConnectorId = 'connector_google_workspace' | 'connector_github' | 'connector_playwright'
 
@@ -71,7 +71,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     tagline: 'Gmail · Drive · Calendar · Docs · Sheets (OAuth رسمي)',
     category: 'workspace',
     command: 'uvx',
-    args: ['workspace-mcp==1.5.2', '--single-user', '--tool-tier', 'core', '--tools', 'gmail', 'drive', 'calendar', 'docs', 'sheets'],
+    args: ['workspace-mcp==2.9.0', '--single-user', '--tool-tier', 'core', '--tools', 'gmail', 'drive', 'calendar', 'docs', 'sheets'],
     runtimeBinary: 'uvx',
     runtimeInstallHint: 'ثبّت أداة uv من https://docs.astral.sh/uv/ لتفعيل أمر uvx.',
     setupUrl: 'https://console.cloud.google.com/apis/credentials',
@@ -236,9 +236,12 @@ export function importGhCliToken(): string | null {
 
 const GOOGLE_EMAIL_FILE_RE = /^([^@\s]+@[^@\s]+\.[^@\s]+)\.json$/i
 
+function googleCredentialsDir(): string {
+  return process.env.GOOGLE_MCP_CREDENTIALS_DIR ?? path.join(os.homedir(), '.google_workspace_mcp', 'credentials')
+}
+
 export function detectGoogleWorkspaceEmails(credDir?: string): string[] {
-  const targetDir =
-    credDir ?? process.env.GOOGLE_MCP_CREDENTIALS_DIR ?? path.join(os.homedir(), '.google_workspace_mcp', 'credentials')
+  const targetDir = credDir ?? googleCredentialsDir()
   try {
     if (!fs.existsSync(targetDir)) return []
     const files = fs.readdirSync(targetDir)
@@ -250,6 +253,37 @@ export function detectGoogleWorkspaceEmails(credDir?: string): string[] {
     return emails.sort((a, b) => a.localeCompare(b))
   } catch {
     return []
+  }
+}
+
+/** The OAuth client the account was signed in with. Google needs it again to renew an expired sign-in. */
+function savedGoogleClient(email: string | undefined, credDir: string): Record<string, string> {
+  const accounts = detectGoogleWorkspaceEmails(credDir)
+  const account = email ? accounts.find((a) => a.toLowerCase() === email.toLowerCase()) : accounts[0]
+  if (!account) return {}
+  try {
+    const saved = JSON.parse(fs.readFileSync(path.join(credDir, `${account}.json`), 'utf8')) as Record<string, unknown> | null
+    if (typeof saved?.client_id !== 'string' || typeof saved.client_secret !== 'string') return {}
+    return { GOOGLE_OAUTH_CLIENT_ID: saved.client_id, GOOGLE_OAUTH_CLIENT_SECRET: saved.client_secret }
+  } catch {
+    // Unreadable file: the connector starts without it and says itself what is missing.
+    return {}
+  }
+}
+
+/**
+ * What to start for a saved connector. Older versions of Alto saved workspace-mcp 1.5.2, which takes a
+ * newer version's oauth_states.json for an account and then fails on every call.
+ */
+export function prepareConnectorLaunch(cfg: McpServerConfig, credDir: string = googleCredentialsDir()): McpServerConfig {
+  const preset = getConnectorPreset(cfg.id)
+  if (preset?.id !== 'connector_google_workspace') return cfg
+  const hasOwnClient = Boolean(cfg.env?.GOOGLE_OAUTH_CLIENT_ID || cfg.env?.GOOGLE_OAUTH_CLIENT_SECRET)
+  const client = hasOwnClient ? {} : savedGoogleClient(cfg.env?.USER_GOOGLE_EMAIL?.trim(), credDir)
+  return {
+    ...cfg,
+    args: cfg.args.map((arg) => (arg.startsWith('workspace-mcp==') ? preset.args[0] : arg)),
+    env: { ...cfg.env, ...client }
   }
 }
 

@@ -499,7 +499,12 @@ export class McpManager {
   private readonly runtimes = new Map<string, RuntimeEntry>()
   private readonly inFlightConnects = new Map<string, Promise<McpServerStatus>>()
 
-  constructor(configPath: string, secretKeyHex?: string) {
+  /** `prepareLaunch` adjusts what is started; its changes are never saved or shown. */
+  constructor(
+    configPath: string,
+    secretKeyHex?: string,
+    private readonly prepareLaunch: (cfg: McpServerConfig) => McpServerConfig = (cfg) => cfg
+  ) {
     this.configPath = configPath
     this.keyBuf =
       secretKeyHex && /^[0-9a-f]{64}$/i.test(secretKeyHex.trim())
@@ -747,7 +752,7 @@ export class McpManager {
       if (existing?.conn) await existing.conn.close().catch(() => {})
       this.runtimes.set(id, { status: 'connecting', tools: [] })
       let conn: McpStdioConnection | null = null
-      conn = new McpStdioConnection(cfg, (errMsg) => {
+      conn = new McpStdioConnection(this.prepareLaunch(cfg), (errMsg) => {
         const cur = this.runtimes.get(id)
         if (cur?.conn === conn) {
           this.runtimes.set(id, { status: 'disconnected', tools: [], error: errMsg })
