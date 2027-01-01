@@ -31,7 +31,8 @@ const CHECKPOINTED_TOOLS = new Set([
   'doc_write',
   'media_generate_image',
   'media_generate_audio',
-  'media_generate_video'
+  'media_generate_video',
+  'media_generate_music'
 ])
 
 const TOOL_PICTURE_NOTE = '[Picture from the last tool]'
@@ -185,7 +186,7 @@ export interface AgentLoopOptions {
 }
 
 /** Alto's own tools a CLI model has no counterpart for: adding to the owner's memory, and pictures from an image model. */
-const CLI_ALTO_TOOLS = new Set(['memory_save', 'memory_list', 'memory_delete', 'media_generate_image'])
+const CLI_ALTO_TOOLS = new Set(['memory_save', 'memory_list', 'memory_delete', 'media_generate_image', 'media_generate_music'])
 
 const CONNECTOR_TOOLS_HINT =
   "\n\n[CONNECTOR TOOLS]\nThe owner switched on the connector tools (names starting with mcp__) for this chat. For anything they cover, use them instead of shell commands or scripts. When asked to do something in an app window (open, click, type), do it in that window, then look at the screen again and report only what is visible there."
@@ -347,7 +348,7 @@ export class AgentLoop {
     this.checkpoints = opts.checkpoints
     this.defaultSystemPrompt =
       opts.defaultSystemPrompt ??
-      'You are Alto, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language. Write pure Arabic when replying in Arabic (never mix Korean, Russian, or Chinese words; use English only for code, filenames, and technical terms). Prefer fs_list/fs_read/fs_search over shell commands when inspecting files. When building HTML pages that need real photos/images, ALWAYS call web_image_search first and use ONLY exact image URLs returned by tools (NEVER invent or guess upload.wikimedia.org or other image URLs from memory), and add referrerpolicy="no-referrer" on external <img> tags. For multimedia and documents you have media_analyze (images, audio transcription/analysis, video visual+audio), media_generate_image, media_generate_audio, media_generate_video, doc_read (PDF/DOCX/XLSX/PPTX), and doc_write (create/edit PDF/DOCX/XLSX/PPTX). If the user sends a mid-run inbox correction, you MUST apply it to the actual file using fs_write/fs_edit before reporting it as updated. Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
+      'You are Alto, a disciplined coding and system assistant. Always verify changes with real tools (read files, run tests, check exit codes). Reply clearly and concisely in the user language. Write pure Arabic when replying in Arabic (never mix Korean, Russian, or Chinese words; use English only for code, filenames, and technical terms). Prefer fs_list/fs_read/fs_search over shell commands when inspecting files. When building HTML pages that need real photos/images, ALWAYS call web_image_search first and use ONLY exact image URLs returned by tools (NEVER invent or guess upload.wikimedia.org or other image URLs from memory), and add referrerpolicy="no-referrer" on external <img> tags. For multimedia and documents you have media_analyze (images, audio transcription/analysis, video visual+audio), media_generate_image, media_generate_audio, media_generate_video, media_generate_music, doc_read (PDF/DOCX/XLSX/PPTX), and doc_write (create/edit PDF/DOCX/XLSX/PPTX). If the user sends a mid-run inbox correction, you MUST apply it to the actual file using fs_write/fs_edit before reporting it as updated. Never claim something succeeded without tool evidence. When a shell command or test fails, read the tail of the output (or call read_spill if spilled) to diagnose the exact root cause before editing.'
     this.maxSteps = opts.maxSteps ?? 40
     this.maxContextChars = opts.maxContextChars ?? 160_000
     this.keepRecentChars = opts.keepRecentChars ?? 48_000
@@ -515,7 +516,7 @@ export class AgentLoop {
       const baseTools = this.tools
         .listAll()
         .filter((t) => includeDesktop || !DESKTOP_TOOL_NAMES.has(t.name))
-        .slice(0, opts.maxTools ?? (includeDesktop ? 30 : 26))
+        .slice(0, opts.maxTools ?? (includeDesktop ? 31 : 27))
       const selectedTools = [...baseTools, ...(opts.extraTools ?? [])]
       const cliTools = [...this.tools.listAll().filter((t) => CLI_ALTO_TOOLS.has(t.name)), ...(opts.extraTools ?? [])]
       const spillDir = this.sessions.spillDir(sessionId)

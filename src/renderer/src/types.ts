@@ -614,7 +614,7 @@ export interface UpdateInstallStatus {
   error?: string
 }
 
-export const CAPABILITY_ORDER = ['image', 'speech', 'video', 'audio', 'vision', 'documents'] as const
+export const CAPABILITY_ORDER = ['image', 'speech', 'video', 'music', 'audio', 'vision', 'documents'] as const
 export type Capability = (typeof CAPABILITY_ORDER)[number]
 
 export interface CapabilityChoice {

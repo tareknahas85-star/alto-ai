@@ -156,7 +156,7 @@ test('a CLI model can use Alto memory and image making with no connector on', as
     })
   try {
     await turn(async (req) => {
-      assert.deepEqual(req.cliTools?.tools.map((t) => t.name).sort(), ['media_generate_image', 'memory_delete', 'memory_list', 'memory_save'])
+      assert.deepEqual(req.cliTools?.tools.map((t) => t.name).sort(), ['media_generate_image', 'media_generate_music', 'memory_delete', 'memory_list', 'memory_save'])
       const saved = await req.cliTools!.run('memory_save', { scope: 'global', content: 'The owner likes numbered steps' })
       assert.equal(saved.isError, false, saved.content)
     })

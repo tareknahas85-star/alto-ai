@@ -1289,7 +1289,7 @@ export function ChatView({
 
           <div className="composer-hint">
             <span>{voiceNote || ui.storageHint}</span>
-            <span>{ui.toolsHint(26, activeSkillsCount, activeMcpCount)}</span>
+            <span>{ui.toolsHint(27, activeSkillsCount, activeMcpCount)}</span>
           </div>
         </div>
       </div>

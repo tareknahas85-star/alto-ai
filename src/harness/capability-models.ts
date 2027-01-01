@@ -4,7 +4,7 @@ import { HarnessError } from './errors'
 import { inferModalities, inferToolSupport, resolveCostTier } from './model-registry'
 import { GEMINI_NOT_CHAT_RE, type ConfiguredProviderProfile, type ModelCostTier } from './providers'
 
-export const CAPABILITIES = ['image', 'speech', 'video', 'audio', 'vision', 'documents'] as const
+export const CAPABILITIES = ['image', 'speech', 'video', 'music', 'audio', 'vision', 'documents'] as const
 export type Capability = (typeof CAPABILITIES)[number]
 
 export interface CapabilityChoice {
@@ -33,6 +33,7 @@ const CAPABILITY_LABELS: Record<Capability, string> = {
   image: 'توليد الصور',
   speech: 'تحويل النص لصوت',
   video: 'توليد الفيديو',
+  music: 'توليد الموسيقى',
   audio: 'سماع الصوت',
   vision: 'قراءة الصور والفيديو',
   documents: 'المستندات'
@@ -111,6 +112,8 @@ function mediaCapability(model: GeminiModel): Capability | undefined {
   const can = (method: string): boolean => model.methods.includes(method)
   // The unnumbered preview names no longer answer.
   if (/omni/i.test(model.id)) return /^gemini-omni-\d/i.test(model.id) ? 'video' : undefined
+  // Full songs only: not the 30-second clip model, nor the live one.
+  if (/lyria/i.test(model.id)) return /^lyria-[\d.]+$/i.test(model.id) ? 'music' : undefined
   if (/tts/i.test(model.id)) return can('generateContent') ? 'speech' : undefined
   if (/imagen/i.test(model.id)) return can('predict') ? 'image' : undefined
   if (/image|nano-banana/i.test(model.id)) return can('generateContent') ? 'image' : undefined
@@ -131,7 +134,7 @@ function chatCapabilities(preset: string, model: CapabilitySource['chatModels'][
 
 /** Lists, per capability, only the models Alto's own tools can drive. CLI accounts cannot call those tools. */
 export function sortByCapability(sources: CapabilitySource[]): Record<Capability, CapabilityOption[]> {
-  const sorted: Record<Capability, CapabilityOption[]> = { image: [], speech: [], video: [], audio: [], vision: [], documents: [] }
+  const sorted: Record<Capability, CapabilityOption[]> = { image: [], speech: [], video: [], music: [], audio: [], vision: [], documents: [] }
   for (const { profile, chatModels, mediaModels } of sources) {
     if (profile.preset.startsWith('cli_')) continue
     const add = (capability: Capability, modelId: string, isFree: boolean): void => {
@@ -139,8 +142,8 @@ export function sortByCapability(sources: CapabilitySource[]): Record<Capability
     }
     for (const model of mediaModels) {
       const capability = mediaCapability(model)
-      // Google sells video on paid keys only.
-      if (capability === 'video' && resolveCostTier(profile, false) === 'free') continue
+      // Google sells video and music on paid keys only.
+      if ((capability === 'video' || capability === 'music') && resolveCostTier(profile, false) === 'free') continue
       if (capability) add(capability, model.id, false)
     }
     if (profile.preset === 'openai') {

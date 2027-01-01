@@ -93,12 +93,19 @@ export function needsNativeMediaTools(userText: string): boolean {
   return requestedCapability(userText) !== undefined
 }
 
+const MUSIC_REQUEST_RE =
+  /(?:ولّد|ولد|اعمل|ألّف|ألف|لحّن|لحن|توليد)[^\n]{0,12}(?:[أا]غني|[أا]غاني|موسيق|لحن|مقطوعة)|\b(?:generate|create|compose|make)\b[^\n]{0,25}\b(?:song|music|melody|jingle|soundtrack)\b/i
+// A player, a playlist or a page about songs is ordinary coding work.
+const MUSIC_SOFTWARE_RE = /مشغ|تطبيق|برنامج|قائمة|صفحة|\b(?:player|app|playlist|page|website|library)\b/i
+
 const VIDEO_WORD_RE = /فيديو|مقطع|video|\.(?:mp4|mov|webm|mkv)\b/i
 
 /** Which of Alto's own capabilities the request asks for, if any. */
 export function requestedCapability(userText: string): Capability | undefined {
   const text = userText.trim()
   if (isImageGenerationRequest(text)) return 'image'
+  const music = MUSIC_REQUEST_RE.exec(text)
+  if (music && !/فيديو|\bvideo\b/i.test(music[0]) && !MUSIC_SOFTWARE_RE.test(text) && !CODE_TALK_RE.test(text)) return 'music'
   const generated = MEDIA_TOOL_EXTRA_RE.exec(text)
   if (generated) return VIDEO_WORD_RE.test(generated[0]) ? 'video' : 'speech'
   const analyzed = AV_ANALYSIS_RE.exec(text)
@@ -112,7 +119,8 @@ const TOOL_CAPABILITY: Record<string, Capability> = {
   doc_write: 'documents',
   media_analyze: 'vision',
   media_generate_audio: 'speech',
-  media_generate_video: 'video'
+  media_generate_video: 'video',
+  media_generate_music: 'music'
 }
 
 export function isVisionRequest(userText: string, hasAttachments: boolean = false): boolean {

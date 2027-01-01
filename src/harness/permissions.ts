@@ -1,3 +1,4 @@
+import { SONG_COST } from './lyria-music'
 import { clampVideoSeconds, estimatedVideoCost } from './omni-video'
 import { randomUUID } from 'node:crypto'
 
@@ -253,6 +254,15 @@ export class PermissionGate {
         needed: true,
         risk: 'medium',
         summary: `توليد فيديو ${clampVideoSeconds(parsedArgs.durationSeconds)} ثواني — حوالي ${estimatedVideoCost(parsedArgs.durationSeconds)} من رصيد Gemini`,
+        details: typeof parsedArgs.prompt === 'string' ? parsedArgs.prompt : JSON.stringify(parsedArgs)
+      }
+    }
+
+    if (toolName === 'media_generate_music') {
+      return {
+        needed: true,
+        risk: 'medium',
+        summary: `توليد أغنية — حوالي ${SONG_COST} من رصيد Gemini`,
         details: typeof parsedArgs.prompt === 'string' ? parsedArgs.prompt : JSON.stringify(parsedArgs)
       }
     }

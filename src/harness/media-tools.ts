@@ -6,6 +6,7 @@ import {
   MIN_VIDEO_SECONDS,
   OMNI_VIDEO_MODEL
 } from './omni-video'
+import { generateSong, LYRIA_MODEL } from './lyria-music'
 import { OPENAI_IMAGE_MODEL, OPENAI_SPEECH_MODEL, pinnedProfile, type Capability, type CapabilityChoice } from './capability-models'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -1025,6 +1026,47 @@ export function registerMediaTools(
       })
       writeAtomicBinary(outPath, video)
       return `Generated video saved: ${outPath} (${(video.length / 1024).toFixed(1)} KB, ${seconds}s, engine: ${model})`
+    }
+  })
+
+  registry.register({
+    name: 'media_generate_music',
+    description:
+      'Generate one full song or instrumental (45 seconds to 5 minutes, MP3) with Google Lyria. Costs real money per request on a paid Gemini key, edits included: call it once per requested song and never retry on your own.',
+    category: 'core',
+    timeoutMs: 330_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description:
+            'Style, mood, instruments, vocals and length, e.g. "A 90-second calm oud piece. Instrumental only." Put the user\'s own lyrics here under [Verse] and [Chorus] tags, in their language.'
+        },
+        outputPath: { type: 'string', description: 'Optional output MP3 path inside workspace.' },
+        editOf: { type: 'string', description: 'To change an earlier song: the song id its result gave. The prompt then says what to change.' }
+      },
+      required: ['prompt']
+    },
+    execute: async (args, ctx) => {
+      const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
+      if (!prompt) throw new Error('prompt is required')
+      const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
+      const outPath = resolveSafePath(text(args.outputPath) ?? path.join('generated-music', `song-${Date.now()}.mp3`), ctx.cwd)
+      const { profiles, pinnedModel } = resolveAllowed(ctx, 'music')
+      const apiKey = getGeminiKey(profiles.filter((p) => !isFreeAccount(p)), false)
+      if (!apiKey) throw new Error('توليد الموسيقى بدو مفتاح Gemini مدفوع. ضيفو من الإعدادات.')
+
+      const model = pinnedModel ?? LYRIA_MODEL
+      const song = await generateSong({ apiKey, model, prompt, editOf: text(args.editOf), fetchImpl: doFetch, signal: ctx.signal })
+      writeAtomicBinary(outPath, song.mp3)
+      return [
+        `Generated song saved: ${outPath} (${(song.mp3.length / 1024).toFixed(1)} KB, engine: ${model})`,
+        song.id ? `Song id, for editOf: ${song.id}` : '',
+        song.lyrics
+      ]
+        .filter(Boolean)
+        .join('\n')
     }
   })
 }

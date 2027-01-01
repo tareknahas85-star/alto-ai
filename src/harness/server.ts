@@ -432,7 +432,7 @@ export class HarnessServer {
     // Any model can write a document, but only these accounts can make or read media.
     const needsMedia = capability !== undefined && capability !== 'documents'
     const canDoIt = (c: ProviderCandidate): boolean =>
-      !needsMedia || profiles.some((p) => p.id === c.providerId && (p.preset === 'gemini' || p.preset === 'openai'))
+      !needsMedia || profiles.some((p) => p.id === c.providerId && (p.preset === 'gemini' || (p.preset === 'openai' && capability !== 'music')))
     const free = candidates.some(canDoIt) ? undefined : all.find(canDoIt)
     return { candidates, ...(free ? { freeOption: { key: `${free.providerId}:${free.model}`, provider: free.providerId, modelId: free.model } } : {}) }
   }

@@ -739,6 +739,7 @@ const AR: UiStrings = {
     image: 'توليد الصور',
     speech: 'تحويل النص لصوت',
     video: 'توليد الفيديو',
+    music: 'توليد الموسيقى',
     audio: 'سماع الصوت',
     vision: 'قراءة ملفات الصور والفيديو',
     documents: 'المستندات (Word · PDF · Excel)'
@@ -747,6 +748,7 @@ const AR: UiStrings = {
     image: 'صور ولوغوهات وبوسترات.',
     speech: 'قراءة نص بصوت.',
     video: 'مقاطع من 3 لـ 15 ثانية. بدها مفتاح Gemini مدفوع، حوالي $0.07 للثانية.',
+    music: 'أغاني كاملة لحد 5 دقايق، مع غناء أو بلا. بدها مفتاح Gemini مدفوع، حوالي $0.10 للأغنية.',
     audio: 'تفريغ الملفات الصوتية والمايكروفون.',
     vision: 'ملفات على جهازك. الصورة الملصوقة بالمحادثة بيقراها نموذج المحادثة نفسو. الفيديو بيقراه Gemini بس.',
     documents: 'النموذج اللي بيكتب المستند وبيستعمل أدوات Alto.'
@@ -1214,6 +1216,7 @@ const EN: UiStrings = {
     image: 'Create images',
     speech: 'Text to speech',
     video: 'Create video',
+    music: 'Create music',
     audio: 'Hear audio',
     vision: 'Read image and video files',
     documents: 'Documents (Word · PDF · Excel)'
@@ -1222,6 +1225,7 @@ const EN: UiStrings = {
     image: 'Pictures, logos and posters.',
     speech: 'Reads text aloud.',
     video: 'Clips of 3 to 15 seconds. Needs a paid Gemini key, about $0.07 per second.',
+    music: 'Full songs up to 5 minutes, sung or instrumental. Needs a paid Gemini key, about $0.10 per song.',
     audio: 'Transcribes audio files and the microphone.',
     vision: 'Files on your computer. A picture pasted into a chat is read by the chat model itself. Only Gemini reads video.',
     documents: 'The model that writes the document using Alto\'s tools.'
